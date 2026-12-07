@@ -1,5 +1,7 @@
 #include "ui_state.hpp"
 
+#include "ktm/elevated_privilege_launcher.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -27,6 +29,12 @@ ktm::SampleMask mask_for_page(const std::string& page_id) noexcept {
 } // namespace
 
 int main(int argc, char** argv) {
+    // Elevated SYSTEM / TrustedInstaller relay: this process was started by the
+    // CMSTPLUA launcher at Administrator level. Handle it before any UI/COM work.
+    if (ktm::ElevatedPrivilegeLauncher::handle_elevated_helper(argc, argv)) {
+        return 0;
+    }
+
     bool smoke_pages = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--smoke-pages") == 0) {
@@ -35,6 +43,10 @@ int main(int argc, char** argv) {
     }
 
     const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+
+    // Route Administrator / SYSTEM / TrustedInstaller launches through the
+    // ICMLuaUtil based launcher so low-privilege sessions can elevate silently.
+    ktm::ElevatedPrivilegeLauncher::install();
 
     ktui::Application app;
 

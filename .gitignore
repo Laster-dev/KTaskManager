@@ -46,5 +46,6 @@ MinSizeRel/
 .vscode/
 .idea/
 .cache/
+.workbuddy-ai/
 *.log
 *.tmp

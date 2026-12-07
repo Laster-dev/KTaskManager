@@ -57,6 +57,7 @@ add_library(ktm_core STATIC
     core/src/service_collector.cpp
     core/src/connection_collector.cpp
     core/src/controllers.cpp
+    core/src/elevated_privilege_launcher.cpp
     core/src/query.cpp
     core/src/engine.cpp
 )

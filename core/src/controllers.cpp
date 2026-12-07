@@ -1033,11 +1033,20 @@ Status SystemController::run_new_task(const std::string& file, const std::string
     if (privilege == RunPrivilegeLevel::Low) {
         return launch_low_integrity_process(wfile, wargs);
     }
-    if (privilege == RunPrivilegeLevel::System || privilege == RunPrivilegeLevel::TrustedInstaller) {
+    if (privilege == RunPrivilegeLevel::Administrator ||
+        privilege == RunPrivilegeLevel::System ||
+        privilege == RunPrivilegeLevel::TrustedInstaller) {
+        // A registered elevated launcher (CMSTPLUA based) handles all high
+        // integrity levels. For SYSTEM / TrustedInstaller it relays through an
+        // elevated helper before falling back to the in-process token route.
         if (g_elevated_launcher) {
             return g_elevated_launcher(wfile, wargs, privilege);
         }
-        return launch_system_or_trusted_installer(wfile, wargs, privilege);
+        if (privilege == RunPrivilegeLevel::System ||
+            privilege == RunPrivilegeLevel::TrustedInstaller) {
+            return launch_system_or_trusted_installer(wfile, wargs, privilege);
+        }
+        // No launcher for Administrator: fall through to ShellExecuteExW("runas").
     }
 
     std::wstring exec_file = wfile;

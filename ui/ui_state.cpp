@@ -296,8 +296,8 @@ void show_run_new_task_dialog(UiAppState& state) {
                     ktui::ComboBoxItem("低权限 (Low Integrity)"),
                     ktui::ComboBoxItem("标准用户 (Medium)"),
                     ktui::ComboBoxItem("管理员 (Administrator)"),
-                    ktui::ComboBoxItem("SYSTEM (NT AUTHORITY\\SYSTEM)", !is_admin),
-                    ktui::ComboBoxItem("TrustedInstaller (NT SERVICE\\TrustedInstaller)", !is_admin)
+                    ktui::ComboBoxItem("SYSTEM (NT AUTHORITY\\SYSTEM)"),
+                    ktui::ComboBoxItem("TrustedInstaller (NT SERVICE\\TrustedInstaller)")
                 })
                 .bind_two_way(priv_idx)
             }
@@ -309,18 +309,19 @@ void show_run_new_task_dialog(UiAppState& state) {
     .align_items(ktui::AlignItems::Stretch);
 
     ktui::ContentDialog("创建新任务")
-        .content(is_admin
-                     ? "请输入程序、文件夹、文档或 Internet 资源的名称，并选择目标权限等级。"
-                     : "请输入程序、文件夹、文档或 Internet 资源的名称，并选择目标权限等级（当前非管理员，SYSTEM 及以上已禁用）。")
+        .content("请输入程序、文件夹、文档或 Internet 资源的名称，并选择目标权限等级。")
         .content_widget(std::move(body))
         .primary_button("确定")
         .close_button("取消")
         .width(480.0f)
-        .on_result([cmd_text, priv_idx, is_admin](ktui::ContentDialogResult res) {
+        .on_result([cmd_text, priv_idx](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Primary) {
                 std::string cmd = cmd_text.get();
                 if (!cmd.empty()) {
-                    const int max_idx = is_admin ? 4 : 2;
+                    // All five levels are selectable regardless of the current
+                    // token: elevated levels are routed through the registered
+                    // CMSTPLUA launcher (or the token relay for SYSTEM/TI).
+                    constexpr int max_idx = 4;
                     const int idx = std::clamp(priv_idx.get(), 0, max_idx);
                     auto level = static_cast<ktm::RunPrivilegeLevel>(idx);
                     auto st = ktm::SystemController::run_new_task(cmd, {}, level);

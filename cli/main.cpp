@@ -1,4 +1,5 @@
 #include "ktm/engine.hpp"
+#include "ktm/elevated_privilege_launcher.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -144,6 +145,12 @@ void print_startup(const SystemSnapshot& s) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // Elevated SYSTEM / TrustedInstaller relay entry point.
+    if (ktm::ElevatedPrivilegeLauncher::handle_elevated_helper(argc, argv)) {
+        return 0;
+    }
+    ktm::ElevatedPrivilegeLauncher::install();
+
     ::SetConsoleOutputCP(CP_UTF8);
 
     bool show_summary = false;
