@@ -45,7 +45,6 @@ if (MSVC)
             $<$<CONFIG:Release>:/OPT:REF>
             $<$<CONFIG:Release>:/OPT:ICF>
             $<$<CONFIG:Release>:/OPT:LLDLTO=3>
-            $<$<CONFIG:Release>:/mllvm:-enable-machine-outliner=always>
             $<$<CONFIG:Release>:/mllvm:-enable-merge-functions>
             $<$<CONFIG:Release>:/DEBUG:NONE>
         )
