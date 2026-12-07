@@ -110,6 +110,12 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // Elevated relay to launch native Windows Task Manager when IFEO Debugger is active.
+    if (argc >= 2 && std::strcmp(argv[1], "--open-native-taskmgr") == 0) {
+        (void)ktm::SystemController::open_native_task_manager();
+        return 0;
+    }
+
     bool smoke_pages = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--smoke-pages") == 0) {
@@ -139,12 +145,20 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (!smoke_pages && !ktm::win32_tray::acquire_single_instance_mutex()) {
+        ktm::win32_tray::notify_existing_instance();
+        if (SUCCEEDED(com_hr)) ::CoUninitialize();
+        return 0;
+    }
+
+    state->replace_system_taskmgr.set(ktm::SystemController::is_replacing_system_task_manager());
+
     app.set_theme(state->is_dark.get() ? ktui::Theme::dark() : ktui::Theme::light());
 
     ktui::WindowDesc desc;
     desc.title = "任务管理器";
     desc.size = {state->saved_normal_width, state->saved_normal_height};
-    desc.min_size = {920.0f, 600.0f};
+    desc.min_size = {920.0f, 700.0f};
     desc.custom_titlebar = true;
 
     auto win = app.create_window(desc);
@@ -481,6 +495,7 @@ int main(int argc, char** argv) {
     }
     state->engine.unsubscribe(sub_token);
     state->engine.stop();
+    ktm::win32_tray::release_single_instance_mutex();
     if (SUCCEEDED(com_hr)) {
         ::CoUninitialize();
     }

@@ -1,5 +1,6 @@
 #include "ui_state.hpp"
 
+#include <Windows.h>
 #include <algorithm>
 #include <cstdio>
 #include <unordered_map>
@@ -24,12 +25,10 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
     auto visible_app_names = std::make_shared<std::vector<std::string>>();
     auto update_rows = [&state, visible_app_names](ktui::RenderDataGrid& grid) {
         if (!state.snapshot) return;
-        const bool show_all = state.app_history_show_all.get();
         const std::string q = lower_copy(state.search_query.get());
         std::vector<const ktm::AppHistoryEntry*> list;
         list.reserve(state.snapshot->app_history.size());
         for (const auto& e : state.snapshot->app_history) {
-            if (!show_all && !e.is_packaged) continue;
             if (!q.empty() && lower_copy(e.app_name).find(q) == std::string::npos &&
                 lower_copy(e.package_family_name).find(q) == std::string::npos &&
                 lower_copy(e.publisher).find(q) == std::string::npos) {
@@ -106,20 +105,21 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
         return "自 " + dt + " 以来，当前用户和系统账户的资源使用情况。";
     };
 
+    auto reset_usage_history = [&state]() {
+        state.engine.reset_app_history();
+        state.app_history_reset_time_ft = state.engine.app_history_reset_time_ft();
+        save_ui_config(state);
+    };
+
     return ktui::VStack {
         ktui::Box {
             ktui::VStack {
-                ktui::Text(format_since(state))
-                    .font_size(12.0f)
-                    .color(ktui::ThemeContext::current().colors.text_secondary)
-                    .bind(state.rev, [&state, format_since](ktui::RenderText& t, uint64_t) {
-                        t.set_text(format_since(state));
-                    }),
                 ktui::HStack {
-                    ktui::Button("删除使用情况历史记录")
-                        .variant(ktui::ButtonVariant::Subtle)
-                        .on_click([&state]() {
-                            state.engine.reset_app_history();
+                    ktui::Text(format_since(state))
+                        .font_size(12.0f)
+                        .color(ktui::ThemeContext::current().colors.text_secondary)
+                        .bind(state.rev, [&state, format_since](ktui::RenderText& t, uint64_t) {
+                            t.set_text(format_since(state));
                         }),
                     ktui::Visibility {
                         ktui::HyperlinkButton("提权加载系统历史库 (SRUDB)")
@@ -145,17 +145,14 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                                       state.snapshot->is_elevated && !state.snapshot->srum_status.empty());
                     }),
                     ktui::Spacer(),
-                    ktui::Checkbox("显示所有进程的历史记录")
-                        .checked(state.app_history_show_all.get())
-                        .on_change([&state](bool v) {
-                            state.app_history_show_all.set(v);
-                        })
+                    ktui::HyperlinkButton("删除使用情况历史记录")
+                        .on_click(reset_usage_history)
                 }
                 .align_items(ktui::AlignItems::Center)
                 .spacing(12.0f)
             }
             .spacing(2.0f)
-            .align_items(ktui::AlignItems::FlexStart)
+            .align_items(ktui::AlignItems::Stretch)
         }
         .padding(8.0f, 14.0f),
         ktui::Expanded {
@@ -170,7 +167,7 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                 .row_height(30.0f)
                 .tabular_nums(true)
                 .style(RealIconDataGridStyle(state.app_history_row_icons))
-                .context_menu_builder([&state, visible_app_names](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
+                .context_menu_builder([reset_usage_history, visible_app_names](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
                     std::string app_name;
                     if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < visible_app_names->size()) {
                         app_name = (*visible_app_names)[static_cast<size_t>(ev.vis_row)];
@@ -182,14 +179,11 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                         }));
                         items.push_back(ktui::MenuFlyoutItem::separator());
                     }
-                    items.push_back(ktui::MenuFlyoutItem("删除使用历史记录").on_click([&state]() {
-                        state.engine.reset_app_history();
-                    }));
+                    items.push_back(ktui::MenuFlyoutItem("删除使用历史记录").on_click(reset_usage_history));
                     return items;
                 })
                 .bind(state.rev, [update_rows](ktui::RenderDataGrid& g, uint64_t) { update_rows(g); })
                 .bind(state.search_query, [update_rows](ktui::RenderDataGrid& g, const std::string&) { update_rows(g); })
-                .bind(state.app_history_show_all, [update_rows](ktui::RenderDataGrid& g, bool) { update_rows(g); })
         }
     }
     .align_items(ktui::AlignItems::Stretch)
@@ -334,7 +328,6 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                 })
                 .bind(state.rev, [update_rows](ktui::RenderDataGrid& g, uint64_t) { update_rows(g); })
                 .bind(state.search_query, [update_rows](ktui::RenderDataGrid& g, const std::string&) { update_rows(g); })
-                .bind(state.app_history_show_all, [update_rows](ktui::RenderDataGrid& g, bool) { update_rows(g); })
         }
     }
     .align_items(ktui::AlignItems::Stretch)
@@ -602,17 +595,35 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
 
         state.service_row_names.clear();
         state.service_row_pids.clear();
+        state.service_row_icons->clear();
         state.service_row_names.reserve(list.size());
         state.service_row_pids.reserve(list.size());
 
-        static constexpr const char* kServiceGearSvg =
-            "M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.37 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z";
+        static const std::string kSystemServiceIconPath = []() -> std::string {
+            wchar_t sys_dir[MAX_PATH]{};
+            const UINT len = ::GetSystemDirectoryW(sys_dir, MAX_PATH);
+            if (len > 0 && len < MAX_PATH) {
+                std::wstring full(sys_dir, len);
+                if (!full.empty() && full.back() != L'\\') full += L'\\';
+                full += L"filemgmt.dll";
+                int need = ::WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                if (need > 1) {
+                    std::string out(static_cast<size_t>(need - 1), '\0');
+                    ::WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, out.data(), need, nullptr, nullptr);
+                    return out;
+                }
+            }
+            return "C:\\Windows\\System32\\filemgmt.dll";
+        }();
+        const CachedRowIcon svc_icon = resolve_row_icon(state.engine.icon_cache(), kSystemServiceIconPath);
 
         std::vector<ktui::DataGridRow> rows;
         rows.reserve(list.size());
         for (const auto* s : list) {
             state.service_row_names.push_back(s->name);
             state.service_row_pids.push_back(s->pid);
+            std::string sid = "svc:" + s->name;
+            (*state.service_row_icons)[sid] = svc_icon;
             ktui::DataGridRow r({
                 s->name,
                 s->pid > 0 ? std::to_string(s->pid) : "",
@@ -620,8 +631,8 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 service_state_label(s->state),
                 s->group
             });
-            r.id("svc:" + s->name);
-            r.icon_svg(kServiceGearSvg);
+            r.id(std::move(sid));
+            r.icon_svg("M0 0");
             rows.push_back(std::move(r));
         }
         grid.set_tree_rows(std::move(rows));
@@ -662,6 +673,7 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
             })
             .row_height(28.0f)
             .tabular_nums(true)
+            .style(RealIconDataGridStyle(state.service_row_icons))
             .on_row_selected([&state](size_t idx) { state.selected_service_idx.set(static_cast<int>(idx)); })
             .context_menu_builder([&state, svc_action](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
                 if (ev.vis_row >= 0) state.selected_service_idx.set(ev.vis_row);
@@ -872,6 +884,41 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                                 save_ui_config(state);
                             })
                             .bind_two_way(state.auto_elevate_on_startup)
+                    ),
+
+                ktui::SettingsCard("替换系统任务管理器")
+                    .description("启用后，按 Ctrl+Shift+Esc、任务栏右键等系统入口将自动打开本任务管理器（需要管理员权限）")
+                    .child(
+                        ktui::ToggleSwitch()
+                            .checked(state.replace_system_taskmgr.get())
+                            .on_change([&state](bool enable) {
+                                auto st = ktm::SystemController::set_replace_system_task_manager(enable);
+                                if (!st.ok()) {
+                                    notify_status("替换系统任务管理器", st);
+                                    const bool actual = ktm::SystemController::is_replacing_system_task_manager();
+                                    if (state.app) {
+                                        state.app->dispatcher().post_task([&state, actual]() {
+                                            state.replace_system_taskmgr.set(actual);
+                                        });
+                                    } else {
+                                        state.replace_system_taskmgr.set(actual);
+                                    }
+                                }
+                            })
+                            .bind_two_way(state.replace_system_taskmgr)
+                    ),
+
+                ktui::SettingsCard("打开原生任务管理器")
+                    .description("直接启动 Windows 自带的任务管理器（即使已启用替换系统任务管理器也可正常打开）")
+                    .child(
+                        ktui::Button("打开原生任务管理器")
+                            .variant(ktui::ButtonVariant::Standard)
+                            .on_click([]() {
+                                auto st = ktm::SystemController::open_native_task_manager();
+                                if (!st.ok()) {
+                                    notify_status("打开原生任务管理器", st);
+                                }
+                            })
                     ),
 
                 ktui::SettingsCard("权限状态")

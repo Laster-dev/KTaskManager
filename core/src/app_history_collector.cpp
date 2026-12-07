@@ -2,19 +2,31 @@
 #include "ktm/win_utils.hpp"
 
 #include <Windows.h>
+#include <objbase.h>
 #include <powrprof.h>
+#include <shlobj.h>
 #include <shlwapi.h>
-#ifndef JET_UNICODE
-#define JET_UNICODE
-#endif
-#include <esent.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <unordered_set>
 
 namespace ktm {
 
 namespace {
+
+constexpr uint64_t kOleEpochFileTime = 94353120000000000ULL; // 1899-12-30 00:00:00 UTC
+
+uint64_t current_utc_filetime() noexcept {
+    FILETIME ft{};
+    ::GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli{};
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    return uli.QuadPart;
+}
 
 // Extract friendly package base name from PackageFullName (Name_Version_Arch_ResourceId_PublisherId)
 std::string extract_package_base_name(const std::string& full_name) {
@@ -84,6 +96,15 @@ bool file_exists_w(const std::wstring& p) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
+std::wstring to_lower_w(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& c : out) {
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    return out;
+}
+
+// Fast single-glob UWP logo resolver (1-2 syscalls instead of 11+ sequential probes)
 std::wstring find_best_uwp_logo(const std::wstring& root_dir, const std::string& rel_logo) {
     if (root_dir.empty() || rel_logo.empty()) return {};
     std::wstring rel_w = win::utf8_to_wide(rel_logo);
@@ -98,7 +119,17 @@ std::wstring find_best_uwp_logo(const std::wstring& root_dir, const std::string&
     const std::wstring stem = full.substr(0, dot);
     const std::wstring ext = full.substr(dot);
 
-    const wchar_t* suffixes[] = {
+    const size_t slash = stem.find_last_of(L'\\');
+    const std::wstring dir = (slash == std::wstring::npos) ? root_dir : stem.substr(0, slash);
+    const std::wstring base_stem_lower = to_lower_w((slash == std::wstring::npos) ? stem : stem.substr(slash + 1));
+    const std::wstring ext_lower = to_lower_w(ext);
+
+    std::wstring glob = stem + L"*" + ext;
+    WIN32_FIND_DATAW fd{};
+    HANDLE hf = ::FindFirstFileW(glob.c_str(), &fd);
+    if (hf == INVALID_HANDLE_VALUE) return {};
+
+    static constexpr const wchar_t* kPreferredSuffixes[] = {
         L".targetsize-24_altform-unplated",
         L".targetsize-16_altform-unplated",
         L".targetsize-24",
@@ -110,23 +141,33 @@ std::wstring find_best_uwp_logo(const std::wstring& root_dir, const std::string&
         L".scale-100_contrast-black",
         L".scale-100_contrast-white",
     };
-    for (const wchar_t* suf : suffixes) {
-        std::wstring cand = stem + suf + ext;
-        if (file_exists_w(cand)) return cand;
-    }
 
-    // Fallback glob under logo stem directory
-    std::wstring glob = stem + L"*" + ext;
-    WIN32_FIND_DATAW fd{};
-    HANDLE hf = ::FindFirstFileW(glob.c_str(), &fd);
-    if (hf != INVALID_HANDLE_VALUE) {
-        const size_t slash = stem.find_last_of(L'\\');
-        std::wstring dir = (slash == std::wstring::npos) ? root_dir : stem.substr(0, slash);
-        std::wstring found = dir + L"\\" + fd.cFileName;
-        ::FindClose(hf);
-        if (file_exists_w(found)) return found;
-    }
-    return {};
+    int best_rank = 999;
+    std::wstring best_file;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+        std::wstring fname(fd.cFileName);
+        std::wstring fl = to_lower_w(fname);
+        int rank = 100;
+        if (fl.size() > base_stem_lower.size() + ext_lower.size() &&
+            fl.compare(0, base_stem_lower.size(), base_stem_lower) == 0 &&
+            fl.compare(fl.size() - ext_lower.size(), ext_lower.size(), ext_lower) == 0) {
+            std::wstring suf = fl.substr(base_stem_lower.size(), fl.size() - base_stem_lower.size() - ext_lower.size());
+            for (int i = 0; i < static_cast<int>(_countof(kPreferredSuffixes)); ++i) {
+                if (suf == kPreferredSuffixes[i]) {
+                    rank = i;
+                    break;
+                }
+            }
+        }
+        if (rank < best_rank) {
+            best_rank = rank;
+            best_file = dir + L"\\" + fname;
+            if (best_rank == 0) break;
+        }
+    } while (::FindNextFileW(hf, &fd));
+    ::FindClose(hf);
+    return best_file;
 }
 
 struct ManifestMeta {
@@ -137,7 +178,7 @@ struct ManifestMeta {
     std::string logo_rel;
 };
 
-ManifestMeta parse_appx_manifest(const std::wstring& root_dir, const std::wstring& full_name) {
+ManifestMeta parse_appx_manifest(const std::wstring& root_dir, const std::wstring& full_name, bool need_display_name) {
     ManifestMeta meta;
     std::wstring mpath = root_dir + L"\\AppxManifest.xml";
     win::UniqueHandle h(::CreateFileW(mpath.c_str(), GENERIC_READ,
@@ -155,19 +196,29 @@ ManifestMeta parse_appx_manifest(const std::wstring& root_dir, const std::wstrin
     }
     xml.resize(rd);
 
+    // Fast reject framework / headless packages BEFORE doing any SHLoadIndirectString work
     const std::string fw = extract_xml_tag(xml, "Framework");
     if (fw == "true" || fw == "True") {
         meta.is_framework = true;
+        return meta;
     }
     meta.has_applications = (xml.find("<Applications") != std::string::npos &&
                              xml.find("<Application ") != std::string::npos);
+    if (!meta.has_applications) {
+        return meta;
+    }
 
-    std::string disp = extract_xml_attr(xml, "<uap:VisualElements", "DisplayName");
-    if (disp.empty()) disp = extract_xml_tag(xml, "DisplayName");
-    meta.display_name = resolve_manifest_indirect(full_name, disp);
+    if (need_display_name) {
+        std::string disp = extract_xml_attr(xml, "<uap:VisualElements", "DisplayName");
+        if (disp.empty()) disp = extract_xml_tag(xml, "DisplayName");
+        meta.display_name = resolve_manifest_indirect(full_name, disp);
+    }
 
+    // Only keep literal PublisherDisplayName (avoid expensive PRI/SHLoadIndirectString calls for unused publisher column)
     std::string pub = extract_xml_tag(xml, "PublisherDisplayName");
-    meta.publisher_display_name = resolve_manifest_indirect(full_name, pub);
+    if (!pub.empty() && pub[0] != '@' && pub.rfind("ms-resource:", 0) != 0) {
+        meta.publisher_display_name = std::move(pub);
+    }
 
     meta.logo_rel = extract_xml_attr(xml, "<uap:VisualElements", "Square44x44Logo");
     if (meta.logo_rel.empty()) {
@@ -229,7 +280,7 @@ std::wstring nt_device_path_to_dos_path(const std::wstring& nt_path) {
             std::wstring root(drives + i);
             i += static_cast<DWORD>(root.size()) + 1;
             if (root.size() >= 2) {
-                std::wstring letter = root.substr(0, 2); // e.g. "C:"
+                std::wstring letter = root.substr(0, 2);
                 wchar_t target[512]{};
                 if (::QueryDosDeviceW(letter.c_str(), target, 512) > 0) {
                     std::wstring dev(target);
@@ -263,19 +314,28 @@ std::wstring nt_device_path_to_dos_path(const std::wstring& nt_path) {
     return {};
 }
 
-AppHistoryEntry* resolve_srum_entry(
+AppHistoryEntry* resolve_srum_id_once(
     std::unordered_map<std::string, AppHistoryEntry>& entries,
+    std::unordered_map<std::wstring, bool>& exists_cache,
     const std::string& raw_app_id,
     uint8_t id_type) {
+    if (id_type == 1) {
+        auto& svchost = entries["win32:svchost.exe"];
+        if (svchost.package_family_name.empty()) {
+            svchost.package_family_name = "win32:svchost.exe";
+            svchost.app_name = "svchost.exe";
+            svchost.is_packaged = false;
+        }
+        return &svchost;
+    }
+
     if (raw_app_id.empty()) return nullptr;
 
     if (id_type == 0) {
-        // Win32 binary path or kernel name (e.g. \Device\HarddiskVolume3\...\svchost.exe [netsvcs])
         std::string trimmed = raw_app_id;
         while (!trimmed.empty() && (trimmed.front() == '!' || trimmed.front() == ' ')) {
             trimmed.erase(trimmed.begin());
         }
-        // Strip service host group suffix like " [netsvcs]" so all svchost instances aggregate together
         if (size_t sp_br = trimmed.find(" ["); sp_br != std::string::npos) {
             trimmed.resize(sp_br);
         }
@@ -284,12 +344,19 @@ AppHistoryEntry* resolve_srum_entry(
         }
         if (trimmed.empty()) return nullptr;
 
-        // Check whether a full device/drive path still exists on disk; deleted/old versions roll into "卸载的进程"
         std::wstring dos_path = nt_device_path_to_dos_path(win::utf8_to_wide(trimmed));
         const bool is_full_path = !dos_path.empty() ||
                                   (trimmed.find('\\') != std::string::npos && trimmed.rfind("\\Device\\", 0) == 0);
         if (is_full_path) {
-            if (dos_path.empty() || !file_exists_w(dos_path)) {
+            bool exists = false;
+            if (!dos_path.empty()) {
+                auto [it, inserted] = exists_cache.emplace(dos_path, false);
+                if (inserted) {
+                    it->second = file_exists_w(dos_path);
+                }
+                exists = it->second;
+            }
+            if (!exists) {
                 auto& uninst = entries["win32:__uninstalled__"];
                 if (uninst.package_family_name.empty()) {
                     uninst.package_family_name = "win32:__uninstalled__";
@@ -320,392 +387,27 @@ AppHistoryEntry* resolve_srum_entry(
         return &ent;
     }
 
-    if (id_type == 1) {
-        // SRUM IdType=1 represents Windows services hosted by svchost.exe (e.g. DoSvc, BITS, wuauserv)
-        auto& svchost = entries["win32:svchost.exe"];
-        if (svchost.package_family_name.empty()) {
-            svchost.package_family_name = "win32:svchost.exe";
-            svchost.app_name = "svchost.exe";
-            svchost.is_packaged = false;
-        }
-        return &svchost;
-    }
-
-    std::string candidate = raw_app_id;
-    size_t bang = candidate.find('!');
-    if (bang != std::string::npos) {
-        candidate = candidate.substr(0, bang);
-    }
-    std::string base = extract_package_base_name(candidate);
-    if (base.empty()) return nullptr;
-    auto it = entries.find(base);
-    if (it != entries.end()) {
-        return &it->second;
-    }
     if (id_type == 2) {
+        std::string candidate = raw_app_id;
+        size_t bang = candidate.find('!');
+        if (bang != std::string::npos) {
+            candidate.resize(bang);
+        }
+        std::string base = extract_package_base_name(candidate);
+        if (base.empty()) return nullptr;
         auto& ent = entries[base];
-        ent.package_family_name = base;
-        ent.app_name = base;
-        ent.is_packaged = true;
+        if (ent.package_family_name.empty()) {
+            ent.package_family_name = base;
+            ent.app_name = base;
+            ent.is_packaged = true;
+        }
         return &ent;
     }
+
     return nullptr;
 }
 
-bool shared_copy_file(const std::wstring& src, const std::wstring& dst, DWORD* out_err = nullptr) {
-    win::UniqueHandle h_src;
-    DWORD last_err = 0;
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        h_src.reset(::CreateFileW(
-            src.c_str(), GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr, OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_SEQUENTIAL_SCAN,
-            nullptr));
-        if (h_src) break;
-        last_err = ::GetLastError();
-        if (last_err != ERROR_SHARING_VIOLATION) break;
-        ::Sleep(150);
-    }
-    if (!h_src) {
-        if (out_err) *out_err = last_err;
-        return false;
-    }
-    win::UniqueHandle h_dst(::CreateFileW(
-        dst.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!h_dst) {
-        if (out_err) *out_err = ::GetLastError();
-        return false;
-    }
-    std::vector<uint8_t> buf(256 * 1024);
-    for (;;) {
-        DWORD rd = 0;
-        if (!::ReadFile(h_src.get(), buf.data(), static_cast<DWORD>(buf.size()), &rd, nullptr)) {
-            if (out_err) *out_err = ::GetLastError();
-            return false;
-        }
-        if (rd == 0) break;
-        DWORD wr = 0;
-        if (!::WriteFile(h_dst.get(), buf.data(), rd, &wr, nullptr) || wr != rd) {
-            if (out_err) *out_err = ::GetLastError();
-            return false;
-        }
-    }
-    return true;
-}
-
-bool run_hidden_process(const std::wstring& cmd_line, DWORD timeout_ms = 20000) {
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-    std::wstring mutable_cmd = cmd_line;
-    if (!::CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
-                          CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        return false;
-    }
-    win::UniqueHandle h_proc(pi.hProcess);
-    win::UniqueHandle h_thr(pi.hThread);
-    if (::WaitForSingleObject(h_proc.get(), timeout_ms) != WAIT_OBJECT_0) {
-        ::TerminateProcess(h_proc.get(), 1);
-        return false;
-    }
-    DWORD exit_code = 1;
-    ::GetExitCodeProcess(h_proc.get(), &exit_code);
-    return exit_code == 0;
-}
-
-bool vss_copy_srudb(const std::wstring& src_db, const std::wstring& dst_db) {
-    wchar_t win_dir[MAX_PATH]{};
-    if (::GetWindowsDirectoryW(win_dir, MAX_PATH) == 0) return false;
-    std::wstring esentutl = std::wstring(win_dir) + L"\\System32\\esentutl.exe";
-    if (!file_exists_w(esentutl)) return false;
-    std::wstring cmd = L"\"" + esentutl + L"\" /y \"" + src_db + L"\" /d \"" + dst_db + L"\" /vss";
-    return run_hidden_process(cmd, 25000) && file_exists_w(dst_db);
-}
-
-bool repair_temp_srudb(const std::wstring& dst_db) {
-    wchar_t win_dir[MAX_PATH]{};
-    if (::GetWindowsDirectoryW(win_dir, MAX_PATH) == 0) return false;
-    std::wstring esentutl = std::wstring(win_dir) + L"\\System32\\esentutl.exe";
-    if (!file_exists_w(esentutl)) return false;
-    std::wstring cmd = L"\"" + esentutl + L"\" /p \"" + dst_db + L"\" /o";
-    return run_hidden_process(cmd, 25000);
-}
-
-void cleanup_temp_dir(const std::wstring& dir) {
-    std::wstring glob = dir + L"*";
-    WIN32_FIND_DATAW fd{};
-    HANDLE hf = ::FindFirstFileW(glob.c_str(), &fd);
-    if (hf != INVALID_HANDLE_VALUE) {
-        do {
-            if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
-                continue;
-            }
-            ::DeleteFileW((dir + fd.cFileName).c_str());
-        } while (::FindNextFileW(hf, &fd));
-        ::FindClose(hf);
-    }
-    ::RemoveDirectoryW(dir.c_str());
-}
-
-// Optional native ESENT reader for Windows SRUDB.dat (works when accessible/elevated).
-// Copies SRUDB.dat + SRU*.log + SRU.chk with full share flags into a private temp folder,
-// runs ESE soft recovery so dirty-shutdown logs replay cleanly, then reads App & Network tables.
-bool try_seed_from_srudb(std::unordered_map<std::string, AppHistoryEntry>& entries, std::string& status_out) {
-    wchar_t win_dir[MAX_PATH]{};
-    if (::GetWindowsDirectoryW(win_dir, MAX_PATH) == 0) return false;
-    std::wstring src_dir = std::wstring(win_dir) + L"\\System32\\sru\\";
-    std::wstring src_db = src_dir + L"SRUDB.dat";
-
-    wchar_t tmp_base[MAX_PATH]{};
-    if (::GetTempPathW(MAX_PATH, tmp_base) == 0) return false;
-    wchar_t sub[64]{};
-    std::swprintf(sub, 64, L"ktm_sru_%lu\\", ::GetCurrentProcessId());
-    std::wstring tmp_dir = std::wstring(tmp_base) + sub;
-    ::CreateDirectoryW(tmp_dir.c_str(), nullptr);
-
-    std::wstring dst_db = tmp_dir + L"SRUDB.dat";
-    DWORD copy_err = 0;
-    bool used_vss = false;
-    if (!shared_copy_file(src_db, dst_db, &copy_err)) {
-        if (copy_err == ERROR_SHARING_VIOLATION && vss_copy_srudb(src_db, dst_db)) {
-            used_vss = true;
-        } else {
-            cleanup_temp_dir(tmp_dir);
-            if (copy_err == ERROR_ACCESS_DENIED) {
-                status_out = "需要管理员权限读取 SRUDB.dat";
-            } else if (copy_err == ERROR_SHARING_VIOLATION) {
-                status_out = "SRUDB.dat 正被系统服务独占占用，当前显示实时会话累计";
-            } else {
-                status_out = "无法读取 SRUDB.dat (Win32=" + std::to_string(copy_err) + ")";
-            }
-            return false;
-        }
-    }
-
-    if (used_vss) {
-        // VSS copy captures SRUDB.dat in dirty-shutdown state; repair our private temp copy cleanly
-        repair_temp_srudb(dst_db);
-    } else {
-        // Copy SRU*.log and SRU.chk for ESE soft-recovery replay
-        shared_copy_file(src_dir + L"SRU.chk", tmp_dir + L"SRU.chk");
-        WIN32_FIND_DATAW fd{};
-        HANDLE hf = ::FindFirstFileW((src_dir + L"SRU*.log").c_str(), &fd);
-        if (hf != INVALID_HANDLE_VALUE) {
-            do {
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                    shared_copy_file(src_dir + fd.cFileName, tmp_dir + fd.cFileName);
-                }
-            } while (::FindNextFileW(hf, &fd));
-            ::FindClose(hf);
-        }
-    }
-
-    HMODULE esent = ::LoadLibraryW(L"esent.dll");
-    if (!esent) {
-        cleanup_temp_dir(tmp_dir);
-        status_out = "esent.dll 加载失败";
-        return false;
-    }
-
-    auto fn_create_inst = reinterpret_cast<decltype(&::JetCreateInstanceW)>(
-        ::GetProcAddress(esent, "JetCreateInstanceW"));
-    auto fn_set_param = reinterpret_cast<decltype(&::JetSetSystemParameterW)>(
-        ::GetProcAddress(esent, "JetSetSystemParameterW"));
-    auto fn_init = reinterpret_cast<decltype(&::JetInit)>(
-        ::GetProcAddress(esent, "JetInit"));
-    auto fn_term = reinterpret_cast<decltype(&::JetTerm)>(
-        ::GetProcAddress(esent, "JetTerm"));
-    auto fn_begin_sess = reinterpret_cast<decltype(&::JetBeginSessionW)>(
-        ::GetProcAddress(esent, "JetBeginSessionW"));
-    auto fn_end_sess = reinterpret_cast<decltype(&::JetEndSession)>(
-        ::GetProcAddress(esent, "JetEndSession"));
-    auto fn_attach_db = reinterpret_cast<decltype(&::JetAttachDatabaseW)>(
-        ::GetProcAddress(esent, "JetAttachDatabaseW"));
-    auto fn_open_db = reinterpret_cast<decltype(&::JetOpenDatabaseW)>(
-        ::GetProcAddress(esent, "JetOpenDatabaseW"));
-    auto fn_open_table = reinterpret_cast<decltype(&::JetOpenTableW)>(
-        ::GetProcAddress(esent, "JetOpenTableW"));
-    auto fn_close_table = reinterpret_cast<decltype(&::JetCloseTable)>(
-        ::GetProcAddress(esent, "JetCloseTable"));
-    auto fn_get_col_info = reinterpret_cast<decltype(&::JetGetColumnInfoW)>(
-        ::GetProcAddress(esent, "JetGetColumnInfoW"));
-    auto fn_move = reinterpret_cast<decltype(&::JetMove)>(
-        ::GetProcAddress(esent, "JetMove"));
-    auto fn_ret_col = reinterpret_cast<decltype(&::JetRetrieveColumn)>(
-        ::GetProcAddress(esent, "JetRetrieveColumn"));
-
-    if (!fn_create_inst || !fn_set_param || !fn_init || !fn_term || !fn_begin_sess || !fn_end_sess ||
-        !fn_attach_db || !fn_open_db || !fn_open_table || !fn_close_table || !fn_get_col_info ||
-        !fn_move || !fn_ret_col) {
-        ::FreeLibrary(esent);
-        cleanup_temp_dir(tmp_dir);
-        return false;
-    }
-
-    bool any_table_read = false;
-    const uint64_t cycles_per_ms = query_cpu_cycles_per_ms();
-
-    JET_INSTANCE inst = 0;
-    JET_ERR err = fn_create_inst(&inst, L"KtmSrumInst");
-    if (err == JET_errSuccess) {
-        fn_set_param(&inst, 0, JET_paramSystemPath, 0, tmp_dir.c_str());
-        fn_set_param(&inst, 0, JET_paramTempPath, 0, tmp_dir.c_str());
-        fn_set_param(&inst, 0, JET_paramLogFilePath, 0, tmp_dir.c_str());
-        fn_set_param(&inst, 0, JET_paramAlternateDatabaseRecoveryPath, 0, tmp_dir.c_str());
-        fn_set_param(&inst, 0, JET_paramBaseName, 0, L"SRU");
-        fn_set_param(&inst, 0, JET_paramRecovery, 0, L"On");
-        fn_set_param(&inst, 0, JET_paramDeleteOutOfRangeLogs, 1, nullptr);
-        fn_set_param(&inst, 0, JET_paramNoInformationEvent, 1, nullptr);
-        fn_set_param(&inst, 0, JET_paramEnableIndexChecking, 0, nullptr);
-        err = fn_init(&inst);
-        if (err == JET_errSuccess) {
-            JET_SESID ses = 0;
-            err = fn_begin_sess(inst, &ses, nullptr, nullptr);
-            if (err == JET_errSuccess) {
-                err = fn_attach_db(ses, dst_db.c_str(), 0);
-                if (err == JET_errSuccess) {
-                    JET_DBID db = 0;
-                    err = fn_open_db(ses, dst_db.c_str(), nullptr, &db, 0);
-                    if (err == JET_errSuccess) {
-                        // Step 1: Load SruDbIdMapTable (IdIndex -> UTF-16 AppId blob + IdType)
-                        struct SrumIdInfo {
-                            std::string name;
-                            uint8_t id_type = 0;
-                        };
-                        std::unordered_map<int32_t, SrumIdInfo> id_to_app;
-                        JET_TABLEID tbl_map = 0;
-                        if (fn_open_table(ses, db, L"SruDbIdMapTable", nullptr, 0, JET_bitDbReadOnly, &tbl_map) == JET_errSuccess) {
-                            JET_COLUMNDEF col_id{}, col_type{}, col_blob{};
-                            col_id.cbStruct = col_type.cbStruct = col_blob.cbStruct = sizeof(JET_COLUMNDEF);
-                            if (fn_get_col_info(ses, db, L"SruDbIdMapTable", L"IdIndex", &col_id, sizeof(col_id), JET_ColInfo) == JET_errSuccess &&
-                                fn_get_col_info(ses, db, L"SruDbIdMapTable", L"IdBlob", &col_blob, sizeof(col_blob), JET_ColInfo) == JET_errSuccess) {
-                                fn_get_col_info(ses, db, L"SruDbIdMapTable", L"IdType", &col_type, sizeof(col_type), JET_ColInfo);
-                                JET_ERR mv = fn_move(ses, tbl_map, JET_MoveFirst, 0);
-                                while (mv == JET_errSuccess) {
-                                    int32_t id_val = 0;
-                                    uint8_t id_type = 0;
-                                    wchar_t blob_w[512]{};
-                                    unsigned long actual_id = 0, actual_tp = 0, actual_blob = 0;
-                                    fn_ret_col(ses, tbl_map, col_id.columnid, &id_val, sizeof(id_val), &actual_id, 0, nullptr);
-                                    if (col_type.columnid != 0) {
-                                        fn_ret_col(ses, tbl_map, col_type.columnid, &id_type, sizeof(id_type), &actual_tp, 0, nullptr);
-                                    }
-                                    if (id_type <= 2 &&
-                                        fn_ret_col(ses, tbl_map, col_blob.columnid, blob_w, sizeof(blob_w) - 2, &actual_blob, 0, nullptr) >= 0 &&
-                                        actual_blob >= 2) {
-                                        std::string utf8 = win::wide_to_utf8(blob_w, static_cast<int>(actual_blob / sizeof(wchar_t)));
-                                        while (!utf8.empty() && utf8.back() == '\0') utf8.pop_back();
-                                        if (!utf8.empty()) {
-                                            id_to_app[id_val] = SrumIdInfo{std::move(utf8), id_type};
-                                        }
-                                    }
-                                    mv = fn_move(ses, tbl_map, JET_MoveNext, 0);
-                                }
-                            }
-                            fn_close_table(ses, tbl_map);
-                        }
-
-                        // Helper to find SRUM table column
-                        auto query_col = [&](const wchar_t* tbl, const wchar_t* col, JET_COLUMNID& cid) -> bool {
-                            JET_COLUMNDEF cd{};
-                            cd.cbStruct = sizeof(cd);
-                            if (fn_get_col_info(ses, db, tbl, col, &cd, sizeof(cd), JET_ColInfo) == JET_errSuccess) {
-                                cid = cd.columnid;
-                                return true;
-                            }
-                            return false;
-                        };
-
-                        // Step 2: {D10CA2FE-6FCF-4F6D-848E-B2E99266FA89} App Resource Usage (CPU cycles)
-                        const wchar_t* kAppResTbl = L"{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}";
-                        JET_TABLEID tbl_app = 0;
-                        if (fn_open_table(ses, db, kAppResTbl, nullptr, 0, JET_bitDbReadOnly, &tbl_app) == JET_errSuccess) {
-                            any_table_read = true;
-                            JET_COLUMNID c_appid = 0, c_fg = 0, c_bg = 0;
-                            if (query_col(kAppResTbl, L"AppId", c_appid) &&
-                                (query_col(kAppResTbl, L"ForegroundCycleTime", c_fg) ||
-                                 query_col(kAppResTbl, L"BackgroundCycleTime", c_bg))) {
-                                query_col(kAppResTbl, L"BackgroundCycleTime", c_bg);
-                                JET_ERR mv = fn_move(ses, tbl_app, JET_MoveFirst, 0);
-                                while (mv == JET_errSuccess) {
-                                    int32_t app_id = 0;
-                                    uint64_t fg = 0, bg = 0;
-                                    unsigned long a0 = 0, a1 = 0, a2 = 0;
-                                    if (fn_ret_col(ses, tbl_app, c_appid, &app_id, sizeof(app_id), &a0, 0, nullptr) >= 0) {
-                                        auto it = id_to_app.find(app_id);
-                                        if (it != id_to_app.end()) {
-                                            if (auto* ent = resolve_srum_entry(entries, it->second.name, it->second.id_type)) {
-                                                if (c_fg) fn_ret_col(ses, tbl_app, c_fg, &fg, sizeof(fg), &a1, 0, nullptr);
-                                                if (c_bg) fn_ret_col(ses, tbl_app, c_bg, &bg, sizeof(bg), &a2, 0, nullptr);
-                                                ent->cpu_time_ms += (fg + bg) / cycles_per_ms;
-                                            }
-                                        }
-                                    }
-                                    mv = fn_move(ses, tbl_app, JET_MoveNext, 0);
-                                }
-                            }
-                            fn_close_table(ses, tbl_app);
-                        }
-
-                        // Step 3: {973F5D5C-1D90-4944-BE8E-24B94231A174} Network Data Usage
-                        const wchar_t* kNetTbl = L"{973F5D5C-1D90-4944-BE8E-24B94231A174}";
-                        JET_TABLEID tbl_net = 0;
-                        if (fn_open_table(ses, db, kNetTbl, nullptr, 0, JET_bitDbReadOnly, &tbl_net) == JET_errSuccess) {
-                            any_table_read = true;
-                            JET_COLUMNID c_appid = 0, c_sent = 0, c_recvd = 0;
-                            if (query_col(kNetTbl, L"AppId", c_appid) &&
-                                (query_col(kNetTbl, L"BytesSent", c_sent) ||
-                                 query_col(kNetTbl, L"BytesRecvd", c_recvd))) {
-                                query_col(kNetTbl, L"BytesRecvd", c_recvd);
-                                JET_ERR mv = fn_move(ses, tbl_net, JET_MoveFirst, 0);
-                                while (mv == JET_errSuccess) {
-                                    int32_t app_id = 0;
-                                    uint64_t snt = 0, rcv = 0;
-                                    unsigned long a0 = 0, a1 = 0, a2 = 0;
-                                    if (fn_ret_col(ses, tbl_net, c_appid, &app_id, sizeof(app_id), &a0, 0, nullptr) >= 0) {
-                                        auto it = id_to_app.find(app_id);
-                                        if (it != id_to_app.end()) {
-                                            if (auto* ent = resolve_srum_entry(entries, it->second.name, it->second.id_type)) {
-                                                if (c_sent) fn_ret_col(ses, tbl_net, c_sent, &snt, sizeof(snt), &a1, 0, nullptr);
-                                                if (c_recvd) fn_ret_col(ses, tbl_net, c_recvd, &rcv, sizeof(rcv), &a2, 0, nullptr);
-                                                ent->network_bytes += (snt + rcv);
-                                            }
-                                        }
-                                    }
-                                    mv = fn_move(ses, tbl_net, JET_MoveNext, 0);
-                                }
-                            }
-                            fn_close_table(ses, tbl_net);
-                        }
-                    }
-                }
-                fn_end_sess(ses, 0);
-            }
-            fn_term(inst);
-        }
-    }
-    ::FreeLibrary(esent);
-    cleanup_temp_dir(tmp_dir);
-    if (!any_table_read && status_out.empty()) {
-        status_out = "SRUM 数据库打开失败 (JET_ERR=" + std::to_string(err) + ")";
-    }
-    return any_table_read;
-}
-
-} // namespace
-
-AppHistoryCollector::AppHistoryCollector() = default;
-
-void AppHistoryCollector::scan_installed_packages() {
-    if (scanned_) {
-        return;
-    }
-    scanned_ = true;
-
+void scan_installed_packages_into(std::unordered_map<std::string, AppHistoryEntry>& out_entries) {
     win::UniqueRegKey root;
     const wchar_t* kPath =
         L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
@@ -726,6 +428,14 @@ void AppHistoryCollector::scan_installed_packages() {
             continue;
         }
 
+        // Skip duplicate package versions if we already have full metadata
+        if (auto existing = out_entries.find(base);
+            existing != out_entries.end() &&
+            !existing->second.icon_path.empty() &&
+            existing->second.app_name != base) {
+            continue;
+        }
+
         win::UniqueRegKey pkg_key;
         if (::RegOpenKeyExW(root.get(), subkey_name, 0, KEY_READ, pkg_key.put()) != ERROR_SUCCESS) {
             continue;
@@ -741,9 +451,26 @@ void AppHistoryCollector::scan_installed_packages() {
             root_dir = val;
         }
 
+        // Check registry DisplayName first so manifest parsing can skip SHLoadIndirectString when already resolved
+        std::string reg_disp_name;
+        val_bytes = sizeof(val);
+        if (::RegQueryValueExW(pkg_key.get(), L"DisplayName", nullptr, &type,
+                               reinterpret_cast<LPBYTE>(val), &val_bytes) == ERROR_SUCCESS &&
+            type == REG_SZ) {
+            std::string resolved = resolve_indirect_string(val);
+            if (!resolved.empty()) {
+                reg_disp_name = std::move(resolved);
+            } else {
+                std::string disp = win::wide_to_utf8(val);
+                if (!disp.empty() && disp[0] != '@' && disp.rfind("ms-resource:", 0) != 0) {
+                    reg_disp_name = std::move(disp);
+                }
+            }
+        }
+
         ManifestMeta meta;
         if (!root_dir.empty()) {
-            meta = parse_appx_manifest(root_dir, full_w);
+            meta = parse_appx_manifest(root_dir, full_w, reg_disp_name.empty());
         }
 
         // Match Task Manager: skip headless UWP framework/resource packages (e.g., VCLibs, Xaml)
@@ -751,32 +478,20 @@ void AppHistoryCollector::scan_installed_packages() {
             continue;
         }
 
-        auto& entry = entries_[base];
+        auto& entry = out_entries[base];
         entry.is_packaged = true;
         if (entry.package_family_name.empty()) {
             entry.package_family_name = base;
             entry.app_name = base;
         }
 
-        val_bytes = sizeof(val);
-        if (::RegQueryValueExW(pkg_key.get(), L"DisplayName", nullptr, &type,
-                               reinterpret_cast<LPBYTE>(val), &val_bytes) == ERROR_SUCCESS &&
-            type == REG_SZ) {
-            std::string resolved = resolve_indirect_string(val);
-            if (!resolved.empty()) {
-                entry.app_name = resolved;
-            } else {
-                std::string disp = win::wide_to_utf8(val);
-                if (!disp.empty() && disp[0] != '@' && disp.rfind("ms-resource:", 0) != 0) {
-                    entry.app_name = disp;
-                }
-            }
-        }
-        if ((entry.app_name.empty() || entry.app_name == base) && !meta.display_name.empty()) {
-            entry.app_name = meta.display_name;
+        if (!reg_disp_name.empty()) {
+            entry.app_name = std::move(reg_disp_name);
+        } else if ((entry.app_name.empty() || entry.app_name == base) && !meta.display_name.empty()) {
+            entry.app_name = std::move(meta.display_name);
         }
         if (entry.publisher.empty() && !meta.publisher_display_name.empty()) {
-            entry.publisher = meta.publisher_display_name;
+            entry.publisher = std::move(meta.publisher_display_name);
         }
 
         if (entry.icon_path.empty() && !root_dir.empty()) {
@@ -794,17 +509,428 @@ void AppHistoryCollector::scan_installed_packages() {
             }
         }
     }
+}
 
-    srum_loaded_ = try_seed_from_srudb(entries_, srum_status_);
+struct SruStatsColumn {
+    uint32_t col_id;
+    uint32_t col_type;
+    uint64_t value;
+    uint64_t reserved;
+};
+
+struct SruStatsRecord {
+    SYSTEMTIME timestamp;
+    uint32_t app_id_type;
+    uint32_t pad0;
+    const wchar_t* app_id;
+    uint32_t user_id_size;
+    uint32_t pad1;
+    const void* user_id;
+    uint32_t column_count;
+    uint32_t pad2;
+    const SruStatsColumn* columns;
+};
+
+struct SruStatsRecordSet {
+    uint32_t record_count;
+    uint32_t pad;
+    const SruStatsRecord* records;
+};
+
+// Fast native SRUM query via srumapi.dll (same live RPC data source as Windows Task Manager, ~30-60ms).
+bool try_seed_from_srum_api(
+    const std::unordered_set<std::string>& known_packages,
+    uint64_t reset_time_ft,
+    std::unordered_map<std::string, AppHistoryEntry>& out_srum_entries,
+    std::string& status_out) {
+    const HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool need_uninit = (co_hr == S_OK || co_hr == S_FALSE);
+
+    HMODULE srum = ::LoadLibraryW(L"srumapi.dll");
+    if (!srum) {
+        if (need_uninit) ::CoUninitialize();
+        return false;
+    }
+
+    using FnSruQueryStats = DWORD(WINAPI*)(DWORD, const SYSTEMTIME*, const SYSTEMTIME*, DWORD, SruStatsRecordSet**);
+    using FnSruFreeRecordSet = void(WINAPI*)(SruStatsRecordSet*);
+    using FnSruUpdateStats = DWORD(WINAPI*)(DWORD);
+
+    auto fn_query = reinterpret_cast<FnSruQueryStats>(::GetProcAddress(srum, "SruQueryStats"));
+    auto fn_free = reinterpret_cast<FnSruFreeRecordSet>(::GetProcAddress(srum, "SruFreeRecordSet"));
+    auto fn_update = reinterpret_cast<FnSruUpdateStats>(::GetProcAddress(srum, "SruUpdateStats"));
+
+    if (!fn_query || !fn_free) {
+        ::FreeLibrary(srum);
+        if (need_uninit) ::CoUninitialize();
+        return false;
+    }
+
+    // Flush live in-memory SRUM counters: 0 = NetworkDataUsage, 1 = AppResourceUsage (CPU)
+    if (fn_update) {
+        fn_update(0);
+        fn_update(1);
+    }
+
+    SYSTEMTIME st_start{}, st_end{};
+    ::GetSystemTime(&st_end);
+    if (reset_time_ft > 0) {
+        FILETIME ft{};
+        ft.dwLowDateTime = static_cast<DWORD>(reset_time_ft & 0xFFFFFFFFULL);
+        ft.dwHighDateTime = static_cast<DWORD>(reset_time_ft >> 32);
+        ::FileTimeToSystemTime(&ft, &st_start);
+    } else {
+        // Default window: 30 days back (matches Windows Task Manager retention window)
+        FILETIME ft_now{};
+        ::SystemTimeToFileTime(&st_end, &ft_now);
+        ULARGE_INTEGER uli{};
+        uli.LowPart = ft_now.dwLowDateTime;
+        uli.HighPart = ft_now.dwHighDateTime;
+        constexpr uint64_t k30Days100ns = 30ULL * 86400ULL * 10'000'000ULL;
+        if (uli.QuadPart > k30Days100ns) uli.QuadPart -= k30Days100ns;
+        ft_now.dwLowDateTime = uli.LowPart;
+        ft_now.dwHighDateTime = uli.HighPart;
+        ::FileTimeToSystemTime(&ft_now, &st_start);
+    }
+
+    const uint64_t cycles_per_ms = query_cpu_cycles_per_ms();
+    std::unordered_map<std::wstring, bool> path_exists_cache;
+    // Cache resolved AppId strings -> AppHistoryEntry* so repeated records avoid string work
+    std::unordered_map<std::wstring, AppHistoryEntry*> app_cache_0;
+    std::unordered_map<std::wstring, AppHistoryEntry*> app_cache_2;
+
+    auto resolve_cached = [&](uint32_t id_type, const wchar_t* raw_w) -> AppHistoryEntry* {
+        if (id_type == 1) {
+            return resolve_srum_id_once(out_srum_entries, path_exists_cache, {}, 1);
+        }
+        if (!raw_w || !raw_w[0] || id_type > 2) return nullptr;
+        auto& cache = (id_type == 0) ? app_cache_0 : app_cache_2;
+        std::wstring key_w(raw_w);
+        auto it = cache.find(key_w);
+        if (it != cache.end()) return it->second;
+        std::string utf8 = win::wide_to_utf8(key_w);
+        AppHistoryEntry* ent = resolve_srum_id_once(out_srum_entries, path_exists_cache, utf8, static_cast<uint8_t>(id_type));
+        cache.emplace(std::move(key_w), ent);
+        return ent;
+    };
+
+    bool any_ok = false;
+
+    // Provider 1: App Resource Usage (CPU cycles) — Flags=2 returns all users/processes
+    SruStatsRecordSet* rs_cpu = nullptr;
+    DWORD qr_cpu = fn_query(1, &st_start, &st_end, 2, &rs_cpu);
+    if (qr_cpu == 0) {
+        any_ok = true;
+        if (rs_cpu && rs_cpu->records) {
+            for (uint32_t i = 0; i < rs_cpu->record_count; ++i) {
+                const auto& rec = rs_cpu->records[i];
+                if (!rec.columns || rec.column_count == 0) continue;
+                if (auto* ent = resolve_cached(rec.app_id_type, rec.app_id)) {
+                    uint64_t fg = 0, bg = 0;
+                    for (uint32_t c = 0; c < rec.column_count; ++c) {
+                        const uint32_t cid = rec.columns[c].col_id;
+                        if (cid == 0) fg = rec.columns[c].value;
+                        else if (cid == 1) bg = rec.columns[c].value;
+                    }
+                    ent->cpu_time_ms += (fg + bg) / cycles_per_ms;
+                }
+            }
+            fn_free(rs_cpu);
+        }
+    }
+
+    // Provider 0: Network Data Usage (BytesSent + BytesRecvd)
+    SruStatsRecordSet* rs_net = nullptr;
+    DWORD qr_net = fn_query(0, &st_start, &st_end, 2, &rs_net);
+    if (qr_net == 0) {
+        any_ok = true;
+        if (rs_net && rs_net->records) {
+            for (uint32_t i = 0; i < rs_net->record_count; ++i) {
+                const auto& rec = rs_net->records[i];
+                if (!rec.columns || rec.column_count == 0) continue;
+                if (auto* ent = resolve_cached(rec.app_id_type, rec.app_id)) {
+                    uint64_t snt = 0, rcv = 0;
+                    for (uint32_t c = 0; c < rec.column_count; ++c) {
+                        const uint32_t cid = rec.columns[c].col_id;
+                        if (cid == 3) snt = rec.columns[c].value;
+                        else if (cid == 4) rcv = rec.columns[c].value;
+                    }
+                    ent->network_bytes += (snt + rcv);
+                }
+            }
+            fn_free(rs_net);
+        }
+    }
+
+    ::FreeLibrary(srum);
+    if (need_uninit) ::CoUninitialize();
+
+    if (any_ok) {
+        // Prune zero-usage non-installed SRUM entries
+        for (auto it = out_srum_entries.begin(); it != out_srum_entries.end();) {
+            const auto& e = it->second;
+            if (e.cpu_time_ms == 0 && e.network_bytes == 0 && e.metered_network_bytes == 0 && e.tile_updates_bytes == 0 &&
+                known_packages.count(it->first) == 0) {
+                it = out_srum_entries.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        status_out.clear();
+        return true;
+    }
+
+    if (qr_cpu == ERROR_ACCESS_DENIED || qr_net == ERROR_ACCESS_DENIED) {
+        status_out = "需要管理员权限读取系统历史库 (SRUM)";
+    } else if (status_out.empty()) {
+        status_out = "SRUM 接口查询失败 (CPU=" + std::to_string(qr_cpu) + ", Net=" + std::to_string(qr_net) + ")";
+    }
+    return false;
+}
+
+} // namespace
+
+uint64_t AppHistoryCollector::read_system_taskmgr_reset_time_ft() {
+    std::wstring base;
+    wchar_t* local_appdata = nullptr;
+    if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local_appdata)) && local_appdata) {
+        base = local_appdata;
+        ::CoTaskMemFree(local_appdata);
+    } else {
+        wchar_t buf[MAX_PATH]{};
+        DWORD n = ::GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) base.assign(buf, n);
+    }
+    if (base.empty()) return 0;
+
+    std::wstring path = base + L"\\Microsoft\\Windows\\TaskManager\\settings.json";
+    win::UniqueHandle h(::CreateFileW(path.c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!h) return 0;
+
+    LARGE_INTEGER fsz{};
+    if (!::GetFileSizeEx(h.get(), &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > 2 * 1024 * 1024) {
+        return 0;
+    }
+
+    std::string raw(static_cast<size_t>(fsz.QuadPart), '\0');
+    DWORD rd = 0;
+    if (!::ReadFile(h.get(), raw.data(), static_cast<DWORD>(raw.size()), &rd, nullptr) || rd == 0) {
+        return 0;
+    }
+    raw.resize(rd);
+
+    const size_t key_pos = raw.find("\"AppHistoryLastResetTime\"");
+    if (key_pos == std::string::npos) return 0;
+    size_t colon = raw.find(':', key_pos + 25);
+    if (colon == std::string::npos) return 0;
+    ++colon;
+    while (colon < raw.size() && (raw[colon] == ' ' || raw[colon] == '\t' || raw[colon] == '\r' || raw[colon] == '\n')) {
+        ++colon;
+    }
+    if (colon >= raw.size()) return 0;
+
+    char* end_ptr = nullptr;
+    const double val = std::strtod(raw.c_str() + colon, &end_ptr);
+    if (end_ptr == raw.c_str() + colon || val <= static_cast<double>(kOleEpochFileTime) || val > 3.0e17) {
+        return 0;
+    }
+    return static_cast<uint64_t>(val);
+}
+
+AppHistoryCollector::AppHistoryCollector() {
+    external_reset_time_ft_ = read_system_taskmgr_reset_time_ft();
+    last_external_check_ms_ = win::now_monotonic_ms();
+}
+
+AppHistoryCollector::~AppHistoryCollector() {
+    stop();
+}
+
+void AppHistoryCollector::stop() {
+    stop_requested_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        on_ready_cb_ = nullptr;
+    }
+    if (bg_thread_.joinable()) {
+        bg_thread_.join();
+    }
+}
+
+void AppHistoryCollector::set_reset_time_ft(uint64_t reset_ft) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (reset_ft > local_reset_time_ft_) {
+        local_reset_time_ft_ = reset_ft;
+    }
+}
+
+uint64_t AppHistoryCollector::reset_time_ft() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return local_reset_time_ft_;
+}
+
+uint64_t AppHistoryCollector::effective_reset_time_ft() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::max(local_reset_time_ft_, external_reset_time_ft_);
+}
+
+void AppHistoryCollector::set_on_ready_callback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    on_ready_cb_ = std::move(cb);
+}
+
+bool AppHistoryCollector::is_srum_loaded() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return srum_loaded_;
+}
+
+std::string AppHistoryCollector::srum_status() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return srum_status_;
+}
+
+void AppHistoryCollector::prewarm_async() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    start_background_load_locked();
+}
+
+void AppHistoryCollector::start_background_load_locked() {
+    if (bg_started_) return;
+    bg_started_ = true;
+
+    const uint64_t gen = reset_generation_;
+    const uint64_t eff_reset_ft = std::max(local_reset_time_ft_, external_reset_time_ft_);
+
+    bg_thread_ = std::thread([this, gen, eff_reset_ft]() {
+        ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+
+        // Phase 1: Fast installed UWP package scan (< 50ms)
+        std::unordered_map<std::string, AppHistoryEntry> pkgs;
+        scan_installed_packages_into(pkgs);
+
+        std::unordered_set<std::string> known_pkgs;
+        known_pkgs.reserve(pkgs.size());
+        for (const auto& [k, v] : pkgs) {
+            known_pkgs.insert(k);
+        }
+
+        std::function<void()> cb;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending_packages_.items = std::move(pkgs);
+            pending_packages_.ready = true;
+            cb = on_ready_cb_;
+        }
+        if (cb) cb();
+
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        // Phase 2: Query live SRUM stats via native srumapi.dll (~40ms, matches Windows Task Manager 1:1)
+        std::unordered_map<std::string, AppHistoryEntry> srum_items;
+        std::string status;
+        const bool loaded = try_seed_from_srum_api(known_pkgs, eff_reset_ft, srum_items, status);
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending_srum_.ready = true;
+            pending_srum_.loaded = loaded;
+            pending_srum_.generation = gen;
+            pending_srum_.status = std::move(status);
+            pending_srum_.items = std::move(srum_items);
+            cb = on_ready_cb_;
+        }
+        if (cb) cb();
+    });
+}
+
+void AppHistoryCollector::apply_pending_bg_locked() {
+    if (pending_packages_.ready) {
+        pending_packages_.ready = false;
+        packages_scanned_ = true;
+        for (auto& [k, v] : pending_packages_.items) {
+            auto& dst = entries_[k];
+            if (dst.package_family_name.empty()) {
+                dst = std::move(v);
+            } else {
+                dst.is_packaged = true;
+                if ((dst.app_name.empty() || dst.app_name == dst.package_family_name) && !v.app_name.empty()) {
+                    dst.app_name = std::move(v.app_name);
+                }
+                if (dst.publisher.empty() && !v.publisher.empty()) {
+                    dst.publisher = std::move(v.publisher);
+                }
+                if (dst.icon_path.empty() && !v.icon_path.empty()) {
+                    dst.icon_path = std::move(v.icon_path);
+                }
+            }
+        }
+        pending_packages_.items.clear();
+    }
+
+    if (pending_srum_.ready) {
+        pending_srum_.ready = false;
+        srum_loaded_ = pending_srum_.loaded;
+        srum_status_ = std::move(pending_srum_.status);
+        // Only apply SRUM metrics if no reset happened while SRUM was loading
+        if (pending_srum_.loaded && pending_srum_.generation == reset_generation_) {
+            for (auto& [k, v] : pending_srum_.items) {
+                auto& dst = entries_[k];
+                if (dst.package_family_name.empty()) {
+                    dst = std::move(v);
+                } else {
+                    dst.cpu_time_ms += v.cpu_time_ms;
+                    dst.network_bytes += v.network_bytes;
+                    dst.metered_network_bytes += v.metered_network_bytes;
+                    dst.tile_updates_bytes += v.tile_updates_bytes;
+                }
+            }
+        }
+        pending_srum_.items.clear();
+    }
+}
+
+void AppHistoryCollector::sync_external_reset_time_locked() {
+    const uint64_t now_ms = win::now_monotonic_ms();
+    if (now_ms - last_external_check_ms_ < 2000) {
+        return;
+    }
+    last_external_check_ms_ = now_ms;
+
+    const uint64_t ext_ft = read_system_taskmgr_reset_time_ft();
+    const uint64_t prev_eff = std::max(local_reset_time_ft_, external_reset_time_ft_);
+    if (ext_ft > prev_eff) {
+        external_reset_time_ft_ = ext_ft;
+        ++reset_generation_;
+        suppress_initial_cpu_add_ = true;
+        for (auto& [k, v] : entries_) {
+            v.cpu_time_ms = 0;
+            v.network_bytes = 0;
+            v.metered_network_bytes = 0;
+            v.tile_updates_bytes = 0;
+        }
+        prev_pid_cpu_100ns_.clear();
+    }
 }
 
 void AppHistoryCollector::collect(
     const std::vector<ProcessInfo>& processes,
     double sample_interval_sec,
     std::vector<AppHistoryEntry>& out_history) {
-    scan_installed_packages();
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    start_background_load_locked();
+    apply_pending_bg_locked();
+    sync_external_reset_time_locked();
+
+    const uint64_t eff_reset_ft = std::max(local_reset_time_ft_, external_reset_time_ft_);
+    const bool skip_initial_lifetime_cpu = srum_loaded_ || suppress_initial_cpu_add_ || (eff_reset_ft > 0);
 
     std::unordered_map<uint32_t, uint64_t> next_pid_cpu;
+    next_pid_cpu.reserve(processes.size());
     for (const auto& p : processes) {
         if (p.pid == 0 || p.pid == 4) continue;
         next_pid_cpu[p.pid] = p.cpu_time_100ns;
@@ -850,14 +976,14 @@ void AppHistoryCollector::collect(
 
         auto prev_it = prev_pid_cpu_100ns_.find(p.pid);
         if (prev_it == prev_pid_cpu_100ns_.end()) {
-            if (!srum_loaded_) {
+            if (!skip_initial_lifetime_cpu) {
                 entry.cpu_time_ms += p.cpu_time_100ns / 10000ULL;
             }
         } else if (p.cpu_time_100ns >= prev_it->second) {
             uint64_t delta_100ns = p.cpu_time_100ns - prev_it->second;
             entry.cpu_time_ms += delta_100ns / 10000ULL;
         }
-        if (sample_interval_sec > 0.0 && p.network_bytes_per_sec > 0.0) {
+        if (!srum_loaded_ && sample_interval_sec > 0.0 && p.network_bytes_per_sec > 0.0) {
             entry.network_bytes += static_cast<uint64_t>(p.network_bytes_per_sec * sample_interval_sec);
         }
     }
@@ -876,6 +1002,13 @@ void AppHistoryCollector::collect(
 }
 
 void AppHistoryCollector::reset_history() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t now_ft = current_utc_filetime();
+    if (now_ft > local_reset_time_ft_) {
+        local_reset_time_ft_ = now_ft;
+    }
+    ++reset_generation_;
+    suppress_initial_cpu_add_ = true;
     for (auto& [k, v] : entries_) {
         v.cpu_time_ms = 0;
         v.network_bytes = 0;

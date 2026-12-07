@@ -20,6 +20,11 @@ void apply_window_icon(HWND hwnd, HINSTANCE hinst, UINT icon_res_id = kAppIconRe
 // foreground using thread input attachment to bypass Windows focus-steal lock.
 void activate_window_foreground(HWND hwnd) noexcept;
 
+// Single-instance session mutex & cross-UIPI activation helpers
+bool acquire_single_instance_mutex() noexcept;
+void release_single_instance_mutex() noexcept;
+bool notify_existing_instance() noexcept;
+
 struct TrayCallbacks {
     void* user_data = nullptr;
     void (*on_show_activate)(void* user_data) = nullptr;
@@ -61,6 +66,7 @@ private:
     HICON static_icon_ = nullptr;
     HICON dynamic_icon_ = nullptr;
     UINT taskbar_created_msg_ = 0;
+    UINT activate_instance_msg_ = 0;
     bool added_ = false;
     int last_cpu_bucket_ = -1;
     int last_mem_bucket_ = -1;

@@ -52,8 +52,10 @@ public:
     uint64_t subscribe(SnapshotCallback cb);
     void unsubscribe(uint64_t token);
 
-    // Reset accumulated App History counters
+    // Reset accumulated App History counters and persist reset timestamp
     void reset_app_history();
+    void set_app_history_reset_time_ft(uint64_t reset_ft);
+    [[nodiscard]] uint64_t app_history_reset_time_ft() const noexcept;
 
 private:
     struct Impl;

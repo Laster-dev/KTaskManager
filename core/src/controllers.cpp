@@ -1,6 +1,7 @@
 #include "ktm/controllers.hpp"
 #include "ktm/win_utils.hpp"
 
+#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -990,15 +991,211 @@ Status launch_system_or_trusted_installer(
     return Status::success();
 }
 
-Status launch_low_integrity_process(const std::wstring& wfile, const std::wstring& wargs) {
-    HANDLE raw_tok = nullptr;
-    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY, &raw_tok)) {
-        return status_from_last_error("OpenProcessToken");
+DWORD find_shell_explorer_pid() {
+    DWORD shell_pid = 0;
+    if (HWND shell_wnd = ::GetShellWindow()) {
+        ::GetWindowThreadProcessId(shell_wnd, &shell_pid);
+        if (shell_pid != 0) {
+            return shell_pid;
+        }
     }
-    win::UniqueHandle cur_tok(raw_tok);
 
+    DWORD cur_session = 0;
+    const BOOL has_cur_session = ::ProcessIdToSessionId(::GetCurrentProcessId(), &cur_session);
+    HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    win::UniqueHandle hsnap(snap);
+
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (::Process32FirstW(hsnap.get(), &pe)) {
+        do {
+            if (::_wcsicmp(pe.szExeFile, L"explorer.exe") == 0) {
+                DWORD pid_session = 0;
+                if (!has_cur_session ||
+                    (::ProcessIdToSessionId(pe.th32ProcessID, &pid_session) && pid_session == cur_session)) {
+                    return pe.th32ProcessID;
+                }
+            }
+        } while (::Process32NextW(hsnap.get(), &pe));
+    }
+    return 0;
+}
+
+bool acquire_medium_user_token(win::UniqueHandle& out_primary_tok) {
+    constexpr DWORD kDupAccess = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+                                 TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+
+    // 1. Primary route: duplicate the interactive desktop shell (explorer.exe) Medium-IL token
+    if (const DWORD shell_pid = find_shell_explorer_pid(); shell_pid != 0) {
+        win::UniqueHandle h_shell(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shell_pid));
+        if (h_shell) {
+            HANDLE raw_shell_tok = nullptr;
+            if (::OpenProcessToken(h_shell.get(), TOKEN_DUPLICATE | TOKEN_QUERY, &raw_shell_tok)) {
+                win::UniqueHandle shell_tok(raw_shell_tok);
+                HANDLE raw_primary = nullptr;
+                if (::DuplicateTokenEx(shell_tok.get(), kDupAccess, nullptr,
+                                       SecurityImpersonation, TokenPrimary, &raw_primary)) {
+                    out_primary_tok.reset(raw_primary);
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback route: query the split UAC TokenLinkedToken (non-elevated Medium token)
+    HANDLE raw_cur = nullptr;
+    if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &raw_cur)) {
+        win::UniqueHandle cur_tok(raw_cur);
+        TOKEN_LINKED_TOKEN linked{};
+        DWORD ret_len = 0;
+        if (::GetTokenInformation(cur_tok.get(), TokenLinkedToken, &linked, sizeof(linked), &ret_len) &&
+            linked.LinkedToken) {
+            win::UniqueHandle linked_tok(linked.LinkedToken);
+            HANDLE raw_primary = nullptr;
+            if (::DuplicateTokenEx(linked_tok.get(), kDupAccess, nullptr,
+                                   SecurityImpersonation, TokenPrimary, &raw_primary)) {
+                out_primary_tok.reset(raw_primary);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+Status launch_with_primary_token(
+    HANDLE primary_tok,
+    const std::wstring& wfile,
+    const std::wstring& wargs,
+    bool is_low_integrity) {
+    std::wstring cmdline = build_writable_cmdline(wfile, wargs);
+    if (cmdline.empty()) {
+        return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Command is empty");
+    }
+
+    const bool elevated = win::is_process_elevated();
+    if (elevated) {
+        enable_current_privilege(SE_IMPERSONATE_NAME);
+        enable_current_privilege(SE_INCREASE_QUOTA_NAME);
+    }
+
+    auto try_spawn = [&](const std::wstring& cmd, DWORD extra_flags, DWORD& out_err) -> bool {
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.lpDesktop = const_cast<LPWSTR>(L"Winsta0\\Default");
+        PROCESS_INFORMATION pi{};
+
+        // When elevated, prefer CreateProcessWithTokenW first because Administrator holds
+        // SE_IMPERSONATE_NAME (required by CreateProcessWithTokenW) whereas CreateProcessAsUserW
+        // requires SE_ASSIGNPRIMARYTOKEN_NAME which Administrator lacks.
+        if (elevated) {
+            if (!is_low_integrity) {
+                std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+                buf.push_back(L'\0');
+                if (::CreateProcessWithTokenW(primary_tok, LOGON_WITH_PROFILE, nullptr, buf.data(),
+                                              extra_flags, nullptr, nullptr, &si, &pi)) {
+                    ::CloseHandle(pi.hThread);
+                    ::CloseHandle(pi.hProcess);
+                    return true;
+                }
+            }
+            {
+                std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+                buf.push_back(L'\0');
+                if (::CreateProcessWithTokenW(primary_tok, 0, nullptr, buf.data(),
+                                              extra_flags, nullptr, nullptr, &si, &pi)) {
+                    ::CloseHandle(pi.hThread);
+                    ::CloseHandle(pi.hProcess);
+                    return true;
+                }
+                out_err = ::GetLastError();
+            }
+        }
+
+        // Fallback (and primary route when not elevated): CreateProcessAsUserW
+        {
+            std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+            buf.push_back(L'\0');
+            if (::CreateProcessAsUserW(primary_tok, nullptr, buf.data(), nullptr, nullptr, FALSE,
+                                       extra_flags, nullptr, nullptr, &si, &pi)) {
+                ::CloseHandle(pi.hThread);
+                ::CloseHandle(pi.hProcess);
+                return true;
+            }
+            out_err = ::GetLastError();
+        }
+        return false;
+    };
+
+    DWORD last_err = 0;
+    if (try_spawn(cmdline, 0, last_err)) {
+        return Status::success();
+    }
+
+    // If target is a document, folder, URL, .msc, or shell verb, delegate to cmd.exe /c start ""
+    // under the SAME downgraded token so it still runs at the requested privilege level.
+    if (last_err == ERROR_BAD_EXE_FORMAT || last_err == ERROR_FILE_NOT_FOUND ||
+        last_err == ERROR_PATH_NOT_FOUND || last_err == ERROR_NO_ASSOCIATION) {
+        std::wstring shell_cmd = L"cmd.exe /c start \"\" " + cmdline;
+        DWORD fallback_err = 0;
+        if (try_spawn(shell_cmd, CREATE_NO_WINDOW, fallback_err)) {
+            return Status::success();
+        }
+    }
+
+    const char* api_name = is_low_integrity ? "CreateProcessWithTokenW/AsUserW(Low)"
+                                            : "CreateProcessWithTokenW/AsUserW(Medium)";
+    return Status::error(win::map_win32_error(last_err), last_err,
+                         std::string(api_name) + ": " + win::format_win32_error(last_err));
+}
+
+Status launch_medium_integrity_process(const std::wstring& wfile, const std::wstring& wargs) {
+    win::UniqueHandle med_tok;
+    if (!acquire_medium_user_token(med_tok)) {
+        return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
+                             "无法获取标准用户令牌（请确认 explorer.exe 正在运行）");
+    }
+    return launch_with_primary_token(med_tok.get(), wfile, wargs, false);
+}
+
+Status launch_low_integrity_process(const std::wstring& wfile, const std::wstring& wargs) {
+    win::UniqueHandle base_tok;
+    if (win::is_process_elevated()) {
+        // Start from a non-elevated Medium token so BUILTIN\Administrators is already stripped
+        acquire_medium_user_token(base_tok);
+    }
+    if (!base_tok) {
+        HANDLE raw_tok = nullptr;
+        if (!::OpenProcessToken(::GetCurrentProcess(),
+                                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY,
+                                &raw_tok)) {
+            return status_from_last_error("OpenProcessToken");
+        }
+        base_tok.reset(raw_tok);
+    }
+
+    // Strip all privileges and explicitly disable BUILTIN\Administrators SID if present
+    SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
+    PSID admin_sid = nullptr;
     HANDLE low_tok_raw = nullptr;
-    if (!::CreateRestrictedToken(cur_tok.get(), DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr, &low_tok_raw)) {
+    if (::AllocateAndInitializeSid(&nt_auth, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                   0, 0, 0, 0, 0, 0, &admin_sid)) {
+        SID_AND_ATTRIBUTES disable_sids[1]{};
+        disable_sids[0].Sid = admin_sid;
+        disable_sids[0].Attributes = 0;
+        if (!::CreateRestrictedToken(base_tok.get(), DISABLE_MAX_PRIVILEGE,
+                                     1, disable_sids, 0, nullptr, 0, nullptr, &low_tok_raw)) {
+            ::CreateRestrictedToken(base_tok.get(), DISABLE_MAX_PRIVILEGE,
+                                    0, nullptr, 0, nullptr, 0, nullptr, &low_tok_raw);
+        }
+        ::FreeSid(admin_sid);
+    } else {
+        ::CreateRestrictedToken(base_tok.get(), DISABLE_MAX_PRIVILEGE,
+                                0, nullptr, 0, nullptr, 0, nullptr, &low_tok_raw);
+    }
+    if (!low_tok_raw) {
         return status_from_last_error("CreateRestrictedToken");
     }
     win::UniqueHandle low_tok(low_tok_raw);
@@ -1008,31 +1205,21 @@ Status launch_low_integrity_process(const std::wstring& wfile, const std::wstrin
     if (!::AllocateAndInitializeSid(&ml_auth, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &low_sid)) {
         return status_from_last_error("AllocateAndInitializeSid");
     }
-    TOKEN_MANDATORY_LABEL tml{};
-    tml.Label.Attributes = SE_GROUP_INTEGRITY;
-    tml.Label.Sid = low_sid;
-    BOOL ok_il = ::SetTokenInformation(low_tok.get(), TokenIntegrityLevel, &tml,
-                                       sizeof(TOKEN_MANDATORY_LABEL) + ::GetLengthSid(low_sid));
+    const DWORD sid_len = ::GetLengthSid(low_sid);
+    std::vector<uint8_t> tml_buf(sizeof(TOKEN_MANDATORY_LABEL) + sid_len, 0);
+    auto* tml = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(tml_buf.data());
+    PSID sid_copy = tml_buf.data() + sizeof(TOKEN_MANDATORY_LABEL);
+    std::memcpy(sid_copy, low_sid, sid_len);
+    tml->Label.Attributes = SE_GROUP_INTEGRITY;
+    tml->Label.Sid = sid_copy;
+    BOOL ok_il = ::SetTokenInformation(low_tok.get(), TokenIntegrityLevel, tml,
+                                       static_cast<DWORD>(tml_buf.size()));
     ::FreeSid(low_sid);
     if (!ok_il) {
         return status_from_last_error("SetTokenInformation(TokenIntegrityLevel)");
     }
 
-    std::wstring cmdline = build_writable_cmdline(wfile, wargs);
-    std::vector<wchar_t> cmd_buf(cmdline.begin(), cmdline.end());
-    cmd_buf.push_back(L'\0');
-
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.lpDesktop = const_cast<LPWSTR>(L"Winsta0\\Default");
-    PROCESS_INFORMATION pi{};
-    if (!::CreateProcessAsUserW(low_tok.get(), nullptr, cmd_buf.data(), nullptr, nullptr, FALSE,
-                                CREATE_NEW_CONSOLE, nullptr, nullptr, &si, &pi)) {
-        return status_from_last_error("CreateProcessAsUserW(Low)");
-    }
-    ::CloseHandle(pi.hThread);
-    ::CloseHandle(pi.hProcess);
-    return Status::success();
+    return launch_with_primary_token(low_tok.get(), wfile, wargs, true);
 }
 } // namespace
 
@@ -1049,6 +1236,9 @@ Status SystemController::run_new_task(const std::string& file, const std::string
 
     if (privilege == RunPrivilegeLevel::Low) {
         return launch_low_integrity_process(wfile, wargs);
+    }
+    if (privilege == RunPrivilegeLevel::Standard && win::is_process_elevated()) {
+        return launch_medium_integrity_process(wfile, wargs);
     }
     if (privilege == RunPrivilegeLevel::Administrator ||
         privilege == RunPrivilegeLevel::System ||
@@ -1127,6 +1317,360 @@ Status SystemController::relaunch_as_admin() {
     }
     const std::string quoted_exe = "\"" + win::wide_to_utf8(exe_path, static_cast<int>(len)) + "\"";
     return run_new_task(quoted_exe, {}, RunPrivilegeLevel::Administrator);
+}
+
+namespace {
+
+constexpr wchar_t kTaskMgrIfeoKey[] =
+    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe";
+
+std::wstring get_current_exe_path_w() {
+    wchar_t buf[1024]{};
+    const DWORD len = ::GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(_countof(buf)));
+    if (len == 0 || len >= _countof(buf)) {
+        return {};
+    }
+    return std::wstring(buf, len);
+}
+
+std::wstring extract_debugger_exe_path(std::wstring raw) {
+    while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t')) raw.erase(raw.begin());
+    while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'\t')) raw.pop_back();
+    if (raw.empty()) return {};
+    if (raw.front() == L'"') {
+        const size_t close_q = raw.find(L'"', 1);
+        if (close_q != std::wstring::npos) {
+            return raw.substr(1, close_q - 1);
+        }
+        return raw.substr(1);
+    }
+    const size_t sp = raw.find(L' ');
+    return (sp == std::wstring::npos) ? raw : raw.substr(0, sp);
+}
+
+} // namespace
+
+bool SystemController::is_replacing_system_task_manager() noexcept {
+    const std::wstring self_exe = get_current_exe_path_w();
+    if (self_exe.empty()) return false;
+
+    win::UniqueRegKey key;
+    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kTaskMgrIfeoKey, 0,
+                        KEY_READ | KEY_WOW64_64KEY, key.put()) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    wchar_t val[1024]{};
+    DWORD bytes = sizeof(val);
+    DWORD type = 0;
+    if (::RegQueryValueExW(key.get(), L"Debugger", nullptr, &type,
+                           reinterpret_cast<LPBYTE>(val), &bytes) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ)) {
+        return false;
+    }
+    val[_countof(val) - 1] = L'\0';
+    const std::wstring dbg_exe = extract_debugger_exe_path(val);
+    return !dbg_exe.empty() && ::_wcsicmp(dbg_exe.c_str(), self_exe.c_str()) == 0;
+}
+
+Status SystemController::set_replace_system_task_manager(bool enable) {
+    if (enable) {
+        const std::wstring self_exe = get_current_exe_path_w();
+        if (self_exe.empty()) {
+            return status_from_last_error("GetModuleFileNameW");
+        }
+        win::UniqueRegKey key;
+        const LONG rc = ::RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE, kTaskMgrIfeoKey, 0, nullptr, REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, key.put(), nullptr);
+        if (rc != ERROR_SUCCESS) {
+            if (rc == ERROR_ACCESS_DENIED) {
+                return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
+                                     "替换系统任务管理器需要管理员权限，请先以管理员身份运行");
+            }
+            return Status::error(win::map_win32_error(static_cast<DWORD>(rc)),
+                                 static_cast<DWORD>(rc),
+                                 "RegCreateKeyExW: " + win::format_win32_error(static_cast<DWORD>(rc)));
+        }
+
+        const std::wstring quoted = L"\"" + self_exe + L"\"";
+        const DWORD cb = static_cast<DWORD>((quoted.size() + 1) * sizeof(wchar_t));
+        const LONG wrc = ::RegSetValueExW(key.get(), L"Debugger", 0, REG_SZ,
+                                          reinterpret_cast<const BYTE*>(quoted.c_str()), cb);
+        if (wrc != ERROR_SUCCESS) {
+            return Status::error(win::map_win32_error(static_cast<DWORD>(wrc)),
+                                 static_cast<DWORD>(wrc),
+                                 "RegSetValueExW(Debugger): " + win::format_win32_error(static_cast<DWORD>(wrc)));
+        }
+        return Status::success();
+    }
+
+    win::UniqueRegKey key;
+    const LONG rc = ::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kTaskMgrIfeoKey, 0,
+                                    KEY_SET_VALUE | KEY_WOW64_64KEY, key.put());
+    if (rc == ERROR_FILE_NOT_FOUND) {
+        return Status::success();
+    }
+    if (rc != ERROR_SUCCESS) {
+        if (rc == ERROR_ACCESS_DENIED) {
+            return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
+                                 "恢复系统任务管理器需要管理员权限，请先以管理员身份运行");
+        }
+        return Status::error(win::map_win32_error(static_cast<DWORD>(rc)),
+                             static_cast<DWORD>(rc),
+                             "RegOpenKeyExW: " + win::format_win32_error(static_cast<DWORD>(rc)));
+    }
+    const LONG drc = ::RegDeleteValueW(key.get(), L"Debugger");
+    if (drc != ERROR_SUCCESS && drc != ERROR_FILE_NOT_FOUND) {
+        return Status::error(win::map_win32_error(static_cast<DWORD>(drc)),
+                             static_cast<DWORD>(drc),
+                             "RegDeleteValueW(Debugger): " + win::format_win32_error(static_cast<DWORD>(drc)));
+    }
+    return Status::success();
+}
+
+namespace {
+
+bool has_taskmgr_ifeo_debugger() noexcept {
+    win::UniqueRegKey key;
+    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kTaskMgrIfeoKey, 0,
+                        KEY_READ | KEY_WOW64_64KEY, key.put()) != ERROR_SUCCESS) {
+        return false;
+    }
+    wchar_t val[1024]{};
+    DWORD bytes = sizeof(val);
+    DWORD type = 0;
+    if (::RegQueryValueExW(key.get(), L"Debugger", nullptr, &type,
+                           reinterpret_cast<LPBYTE>(val), &bytes) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ)) {
+        return false;
+    }
+    val[_countof(val) - 1] = L'\0';
+    return !extract_debugger_exe_path(val).empty();
+}
+
+std::wstring get_native_taskmgr_path_w() {
+    wchar_t sys_dir[MAX_PATH]{};
+    const UINT len = ::GetSystemDirectoryW(sys_dir, static_cast<UINT>(_countof(sys_dir)));
+    if (len > 0 && len < _countof(sys_dir)) {
+        std::wstring path(sys_dir, len);
+        if (!path.empty() && path.back() != L'\\') {
+            path.push_back(L'\\');
+        }
+        path += L"taskmgr.exe";
+        return path;
+    }
+    return L"C:\\Windows\\System32\\taskmgr.exe";
+}
+
+} // namespace
+
+Status SystemController::open_native_task_manager() {
+    const std::wstring taskmgr_path = get_native_taskmgr_path_w();
+
+    // If IFEO Debugger is not configured, launch taskmgr.exe normally.
+    if (!has_taskmgr_ifeo_debugger()) {
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_NOASYNC;
+        sei.lpVerb = L"open";
+        sei.lpFile = taskmgr_path.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        if (!::ShellExecuteExW(&sei)) {
+            return status_from_last_error("ShellExecuteExW(taskmgr.exe)");
+        }
+        return Status::success();
+    }
+
+    // IFEO Debugger is active: CreateProcessW with DEBUG_ONLY_THIS_PROCESS
+    // bypasses the IFEO Debugger redirect without touching the registry.
+    // Detach immediately before resuming the main thread so taskmgr.exe runs natively.
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (::CreateProcessW(taskmgr_path.c_str(), nullptr, nullptr, nullptr, FALSE,
+                         DEBUG_ONLY_THIS_PROCESS | CREATE_SUSPENDED,
+                         nullptr, nullptr, &si, &pi)) {
+        ::DebugSetProcessKillOnExit(FALSE);
+        ::DebugActiveProcessStop(pi.dwProcessId);
+        ::ResumeThread(pi.hThread);
+        ::CloseHandle(pi.hThread);
+        ::CloseHandle(pi.hProcess);
+        return Status::success();
+    }
+
+    const DWORD err = ::GetLastError();
+    if (err == ERROR_ELEVATION_REQUIRED && !is_elevated()) {
+        // taskmgr.exe has highestAvailable manifest; relay via an elevated self-helper.
+        const std::wstring self_exe = get_current_exe_path_w();
+        if (!self_exe.empty()) {
+            const std::string quoted_exe = "\"" + win::wide_to_utf8(self_exe.c_str(), static_cast<int>(self_exe.size())) + "\"";
+            return run_new_task(quoted_exe, "--open-native-taskmgr", RunPrivilegeLevel::Administrator);
+        }
+    }
+
+    return Status::error(win::map_win32_error(err), err,
+                         "CreateProcessW(taskmgr.exe): " + win::format_win32_error(err));
+}
+
+namespace {
+
+constexpr wchar_t kRunMruKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU";
+
+std::wstring strip_run_mru_suffix(std::wstring s) {
+    // Windows RunMRU stores each command with a trailing "\1" suffix.
+    if (s.size() >= 2 && s[s.size() - 2] == L'\\' && s[s.size() - 1] == L'1') {
+        s.resize(s.size() - 2);
+    }
+    while (!s.empty() && (s.front() == L' ' || s.front() == L'\t' || s.front() == L'\r' || s.front() == L'\n')) {
+        s.erase(s.begin());
+    }
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\t' || s.back() == L'\r' || s.back() == L'\n')) {
+        s.pop_back();
+    }
+    return s;
+}
+
+bool read_reg_sz_value(HKEY hkey, const wchar_t* name, std::wstring& out) {
+    DWORD type = 0;
+    DWORD bytes = 0;
+    if (::RegQueryValueExW(hkey, name, nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ) || bytes < sizeof(wchar_t)) {
+        return false;
+    }
+    std::wstring buf(bytes / sizeof(wchar_t), L'\0');
+    if (::RegQueryValueExW(hkey, name, nullptr, &type,
+                           reinterpret_cast<LPBYTE>(buf.data()), &bytes) != ERROR_SUCCESS) {
+        return false;
+    }
+    while (!buf.empty() && buf.back() == L'\0') {
+        buf.pop_back();
+    }
+    out = std::move(buf);
+    return true;
+}
+
+} // namespace
+
+std::vector<std::string> SystemController::get_run_mru_history() {
+    std::vector<std::string> result;
+    win::UniqueRegKey key;
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER, kRunMruKey, 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
+        return result;
+    }
+
+    std::wstring mru_list;
+    if (!read_reg_sz_value(key.get(), L"MRUList", mru_list) || mru_list.empty()) {
+        return result;
+    }
+
+    std::vector<std::wstring> seen;
+    seen.reserve(mru_list.size());
+    result.reserve(mru_list.size());
+
+    for (wchar_t ch : mru_list) {
+        if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z'))) {
+            continue;
+        }
+        wchar_t val_name[2] = {ch, L'\0'};
+        std::wstring raw;
+        if (!read_reg_sz_value(key.get(), val_name, raw)) {
+            continue;
+        }
+        std::wstring cmd = strip_run_mru_suffix(std::move(raw));
+        if (cmd.empty()) {
+            continue;
+        }
+        bool dup = false;
+        for (const auto& prev : seen) {
+            if (::_wcsicmp(prev.c_str(), cmd.c_str()) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        seen.push_back(cmd);
+        result.push_back(win::wide_to_utf8(cmd.c_str(), static_cast<int>(cmd.size())));
+    }
+    return result;
+}
+
+void SystemController::record_run_mru_history(const std::string& command) {
+    std::wstring wcmd = strip_run_mru_suffix(win::utf8_to_wide(command));
+    if (wcmd.empty()) {
+        return;
+    }
+
+    win::UniqueRegKey key;
+    if (::RegCreateKeyExW(HKEY_CURRENT_USER, kRunMruKey, 0, nullptr, REG_OPTION_NON_VOLATILE,
+                          KEY_READ | KEY_WRITE, nullptr, key.put(), nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+
+    std::wstring raw_mru;
+    (void)read_reg_sz_value(key.get(), L"MRUList", raw_mru);
+
+    // Normalize MRUList to unique lowercase 'a'..'z' slots.
+    std::wstring mru;
+    for (wchar_t ch : raw_mru) {
+        if (ch >= L'A' && ch <= L'Z') {
+            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+        if (ch < L'a' || ch > L'z') {
+            continue;
+        }
+        if (mru.find(ch) == std::wstring::npos) {
+            mru.push_back(ch);
+        }
+    }
+
+    // Check if command already exists in any active slot.
+    wchar_t target_slot = L'\0';
+    for (wchar_t ch : mru) {
+        wchar_t val_name[2] = {ch, L'\0'};
+        std::wstring existing;
+        if (read_reg_sz_value(key.get(), val_name, existing)) {
+            std::wstring cleaned = strip_run_mru_suffix(std::move(existing));
+            if (::_wcsicmp(cleaned.c_str(), wcmd.c_str()) == 0) {
+                target_slot = ch;
+                break;
+            }
+        }
+    }
+
+    if (target_slot != L'\0') {
+        const size_t pos = mru.find(target_slot);
+        if (pos != std::wstring::npos) {
+            mru.erase(pos, 1);
+        }
+        mru.insert(mru.begin(), target_slot);
+    } else {
+        // Find first unused letter 'a'..'z', or evict LRU slot if all 26 are occupied.
+        for (wchar_t ch = L'a'; ch <= L'z'; ++ch) {
+            if (mru.find(ch) == std::wstring::npos) {
+                target_slot = ch;
+                break;
+            }
+        }
+        if (target_slot == L'\0') {
+            target_slot = mru.back();
+            mru.pop_back();
+        }
+        mru.insert(mru.begin(), target_slot);
+    }
+
+    const std::wstring stored = wcmd + L"\\1";
+    wchar_t slot_name[2] = {target_slot, L'\0'};
+    const DWORD val_cb = static_cast<DWORD>((stored.size() + 1) * sizeof(wchar_t));
+    (void)::RegSetValueExW(key.get(), slot_name, 0, REG_SZ,
+                           reinterpret_cast<const BYTE*>(stored.c_str()), val_cb);
+
+    const DWORD mru_cb = static_cast<DWORD>((mru.size() + 1) * sizeof(wchar_t));
+    (void)::RegSetValueExW(key.get(), L"MRUList", 0, REG_SZ,
+                           reinterpret_cast<const BYTE*>(mru.c_str()), mru_cb);
 }
 
 Status StartupController::delete_startup_entry(const StartupAppInfo& item) {

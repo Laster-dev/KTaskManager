@@ -175,6 +175,11 @@ AppConfig AppConfig::load(const std::string& path) {
         if (it == kv.end() || it->second.empty()) return def;
         return it->second;
     };
+    auto get_u64 = [&](const char* k, uint64_t def) {
+        auto it = kv.find(k);
+        if (it == kv.end() || it->second.empty()) return def;
+        return static_cast<uint64_t>(std::strtoull(it->second.c_str(), nullptr, 10));
+    };
 
     cfg.is_dark = get_bool("is_dark", cfg.is_dark);
     cfg.backdrop_idx = std::clamp(get_int("backdrop_idx", cfg.backdrop_idx), 0, 2);
@@ -192,7 +197,7 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
     cfg.perf_summary_view = get_bool("perf_summary_view", cfg.perf_summary_view);
     cfg.perf_selected = get_str("perf_selected", cfg.perf_selected);
-    cfg.app_history_show_all = get_bool("app_history_show_all", cfg.app_history_show_all);
+    cfg.app_history_reset_time_ft = get_u64("app_history_reset_time_ft", cfg.app_history_reset_time_ft);
 
     cfg.window_width = std::clamp(get_float("window_width", cfg.window_width), 480.0f, 3840.0f);
     cfg.window_height = std::clamp(get_float("window_height", cfg.window_height), 360.0f, 2160.0f);
@@ -242,7 +247,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
     put("perf_summary_view", cfg.perf_summary_view ? "1" : "0");
     put("perf_selected", cfg.perf_selected);
-    put("app_history_show_all", cfg.app_history_show_all ? "1" : "0");
+    put("app_history_reset_time_ft", std::to_string(cfg.app_history_reset_time_ft));
 
     char wbuf[32]{};
     std::snprintf(wbuf, sizeof(wbuf), "%.1f", cfg.window_width);

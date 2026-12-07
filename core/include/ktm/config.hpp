@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,7 @@ struct AppConfig {
     int gpu_view_mode = 0;
     bool perf_summary_view = false;
     std::string perf_selected = "cpu";
-    bool app_history_show_all = false;
+    uint64_t app_history_reset_time_ft = 0;
 
     float window_width = 1180.0f;
     float window_height = 760.0f;

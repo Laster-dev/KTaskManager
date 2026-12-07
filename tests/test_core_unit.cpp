@@ -209,7 +209,7 @@ static void test_app_config_roundtrip() {
     in.cpu_show_kernel_times = false;
     in.gpu_view_mode = 2;
     in.perf_selected = "disk:0";
-    in.app_history_show_all = true;
+    in.app_history_reset_time_ft = 134411503080080000ULL;
     in.window_width = 1420.0f;
     in.window_height = 860.0f;
     in.proc_visible_cols = {1, 1, 0, 1};
@@ -238,7 +238,7 @@ static void test_app_config_roundtrip() {
     KTM_EXPECT_EQ(out.cpu_show_kernel_times, in.cpu_show_kernel_times);
     KTM_EXPECT_EQ(out.gpu_view_mode, in.gpu_view_mode);
     KTM_EXPECT_EQ(out.perf_selected, in.perf_selected);
-    KTM_EXPECT_EQ(out.app_history_show_all, in.app_history_show_all);
+    KTM_EXPECT_EQ(out.app_history_reset_time_ft, in.app_history_reset_time_ft);
     KTM_EXPECT_NEAR(out.window_width, in.window_width, 0.2f);
     KTM_EXPECT_NEAR(out.window_height, in.window_height, 0.2f);
     KTM_EXPECT_EQ(out.proc_visible_cols.size(), 4u);
@@ -288,6 +288,13 @@ static void test_app_history_and_uac_api() {
     KTM_EXPECT_TRUE(found_pkg);
 
     collector.reset_history();
+    KTM_EXPECT_TRUE(collector.reset_time_ft() > 0ULL);
+    collector.collect({desktop_p, pkg_p}, 1.0, entries);
+    for (const auto& e : entries) {
+        if (e.package_family_name == "Microsoft.WindowsCalculator") {
+            KTM_EXPECT_EQ(e.cpu_time_ms, 0ULL);
+        }
+    }
     // Calling set_uac_virtualization on invalid PID 0 returns a clean non-crash error Status
     Status uac_st = ProcessController::set_uac_virtualization(0, true);
     KTM_EXPECT_TRUE(!uac_st.ok());

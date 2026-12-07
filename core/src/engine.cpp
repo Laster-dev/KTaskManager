@@ -9,6 +9,7 @@
 #include "ktm/user_collector.hpp"
 #include "ktm/win_utils.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -64,7 +65,7 @@ struct TaskManagerEngine::Impl {
 
     bool net_monitor_started = false;
     uint32_t last_bios_time_ms = 0;
-    std::string app_history_since_date;
+    uint64_t sru_creation_ft = 0;
 
     static uint32_t query_last_bios_time_ms() noexcept {
         win::UniqueRegKey key;
@@ -84,17 +85,30 @@ struct TaskManagerEngine::Impl {
         return 0;
     }
 
-    static std::string query_app_history_since_date() {
-        SYSTEMTIME st{};
+    static uint64_t query_srudb_creation_ft() noexcept {
         wchar_t win_dir[MAX_PATH]{};
         if (::GetWindowsDirectoryW(win_dir, MAX_PATH) > 0) {
             std::wstring sru_path = std::wstring(win_dir) + L"\\System32\\sru\\SRUDB.dat";
             WIN32_FILE_ATTRIBUTE_DATA fad{};
             if (::GetFileAttributesExW(sru_path.c_str(), GetFileExInfoStandard, &fad)) {
-                FILETIME local_ft{};
-                if (::FileTimeToLocalFileTime(&fad.ftCreationTime, &local_ft)) {
-                    ::FileTimeToSystemTime(&local_ft, &st);
-                }
+                ULARGE_INTEGER uli{};
+                uli.LowPart = fad.ftCreationTime.dwLowDateTime;
+                uli.HighPart = fad.ftCreationTime.dwHighDateTime;
+                return uli.QuadPart;
+            }
+        }
+        return 0;
+    }
+
+    static std::string format_since_date(uint64_t ft_utc) {
+        SYSTEMTIME st{};
+        if (ft_utc > 0) {
+            FILETIME ft{};
+            ft.dwLowDateTime = static_cast<DWORD>(ft_utc & 0xFFFFFFFFULL);
+            ft.dwHighDateTime = static_cast<DWORD>(ft_utc >> 32);
+            FILETIME local_ft{};
+            if (::FileTimeToLocalFileTime(&ft, &local_ft)) {
+                ::FileTimeToSystemTime(&local_ft, &st);
             }
         }
         if (st.wYear < 2000) {
@@ -111,11 +125,19 @@ struct TaskManagerEngine::Impl {
             win::enable_debug_privilege();
         }
         last_bios_time_ms = query_last_bios_time_ms();
-        app_history_since_date = query_app_history_since_date();
+        sru_creation_ft = query_srudb_creation_ft();
+        app_history_collector.set_on_ready_callback([this]() {
+            if (has_flag(static_cast<SampleMask>(active_mask.load(std::memory_order_relaxed)),
+                         SampleMask::AppHistory)) {
+                wake_now.store(true, std::memory_order_release);
+                wake_cv.notify_all();
+            }
+        });
     }
 
     ~Impl() {
         stop_worker();
+        app_history_collector.stop();
         net_monitor.stop();
     }
 
@@ -133,7 +155,8 @@ struct TaskManagerEngine::Impl {
         snap->sample_interval_sec = dt_sec;
         snap->is_elevated = elevated;
         snap->last_bios_time_ms = last_bios_time_ms;
-        snap->app_history_since_date = app_history_since_date;
+        const uint64_t eff_since_ft = std::max(sru_creation_ft, app_history_collector.effective_reset_time_ft());
+        snap->app_history_since_date = format_since_date(eff_since_ft);
 
         const bool want_procs = has_flag(mask, SampleMask::Processes) ||
                                 has_flag(mask, SampleMask::Users) ||
@@ -261,11 +284,12 @@ struct TaskManagerEngine::Impl {
 
                 if (first_tick) {
                     first_tick = false;
-                    // Start ETW network monitor asynchronously after Tick 1 has already published!
+                    // Start ETW network monitor and pre-warm App History asynchronously after Tick 1 has already published!
                     if (elevated && !net_monitor_started) {
                         net_monitor_started = true;
                         net_monitor.start();
                     }
+                    app_history_collector.prewarm_async();
                     // Follow up quickly (150ms) so Tick 2 enriches display names & real CPU % deltas
                     std::unique_lock<std::mutex> lk(wake_mutex);
                     wake_cv.wait_for(lk, std::chrono::milliseconds(150), [this]() {
@@ -361,8 +385,26 @@ void TaskManagerEngine::unsubscribe(uint64_t token) {
 }
 
 void TaskManagerEngine::reset_app_history() {
-    std::lock_guard<std::mutex> lock(impl_->sample_mutex);
-    impl_->app_history_collector.reset_history();
+    {
+        std::lock_guard<std::mutex> lock(impl_->sample_mutex);
+        impl_->app_history_collector.reset_history();
+        for (auto& e : impl_->cached_app_history) {
+            e.cpu_time_ms = 0;
+            e.network_bytes = 0;
+            e.metered_network_bytes = 0;
+            e.tile_updates_bytes = 0;
+        }
+    }
+    impl_->wake_now.store(true, std::memory_order_release);
+    impl_->wake_cv.notify_all();
+}
+
+void TaskManagerEngine::set_app_history_reset_time_ft(uint64_t reset_ft) {
+    impl_->app_history_collector.set_reset_time_ft(reset_ft);
+}
+
+uint64_t TaskManagerEngine::app_history_reset_time_ft() const noexcept {
+    return impl_->app_history_collector.reset_time_ft();
 }
 
 } // namespace ktm

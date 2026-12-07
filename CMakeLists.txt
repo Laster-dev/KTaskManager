@@ -45,7 +45,11 @@ if (MSVC)
 endif()
 
 # ==================== ktm_core (Pure Logic Kernel) ====================
-add_library(ktm_core STATIC
+file(GLOB KTM_CORE_HEADERS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/core/include/ktm/*.hpp"
+)
+
+set(KTM_CORE_SOURCES
     core/src/win_utils.cpp
     core/src/icon_cache.cpp
     core/src/network_monitor.cpp
@@ -61,6 +65,13 @@ add_library(ktm_core STATIC
     core/src/query.cpp
     core/src/engine.cpp
     core/src/config.cpp
+)
+
+add_library(ktm_core STATIC ${KTM_CORE_SOURCES})
+
+set_source_files_properties(
+    ${KTM_CORE_SOURCES}
+    PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS}"
 )
 
 target_include_directories(ktm_core PUBLIC
@@ -130,16 +141,23 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         kernetile_sdk
         gdi32
     )
+    file(GLOB KTM_UI_HEADERS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.hpp"
+    )
     set_source_files_properties(
         third_party/kernetile/kernetile.cpp
+        PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/kernetile.hpp"
+    )
+    set_source_files_properties(
         ui/ui_state.cpp
         ui/page_processes.cpp
         ui/page_performance.cpp
         ui/page_details.cpp
         ui/page_tabs.cpp
         ui/page_connections.cpp
+        ui/win32_tray.cpp
         ui/main.cpp
-        PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/kernetile.hpp"
+        PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/kernetile.hpp;${KTM_CORE_HEADERS};${KTM_UI_HEADERS}"
     )
     if (MSVC)
         target_compile_options(KTaskManager PRIVATE /bigobj)
@@ -162,6 +180,7 @@ if (BUILD_TESTING)
         add_executable(${test_name} ${source_file})
         target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
         target_link_libraries(${test_name} PRIVATE ktm_core)
+        set_source_files_properties(${source_file} PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS}")
         add_test(NAME ${test_name} COMMAND ${test_name})
     endfunction()
 

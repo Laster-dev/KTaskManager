@@ -1,4 +1,5 @@
 #include "ui_state.hpp"
+#include "win32_tray.hpp"
 #include "ktm/config.hpp"
 
 #include <Windows.h>
@@ -287,10 +288,13 @@ void notify_status(const std::string& title, const ktm::Status& st) {
 }
 
 void relaunch_self_as_admin(UiAppState& state) {
+    // Release single-instance mutex before spawning elevated self so the new instance is not blocked
+    ktm::win32_tray::release_single_instance_mutex();
     auto st = ktm::SystemController::relaunch_as_admin();
     if (st.ok() && state.app) {
         state.app->quit(0);
     } else {
+        ktm::win32_tray::acquire_single_instance_mutex();
         notify_status("管理员提权", st);
     }
 }
@@ -300,11 +304,71 @@ void show_run_new_task_dialog(UiAppState& state) {
     const bool is_admin = ktm::SystemController::is_elevated();
     ktui::State<std::string> cmd_text{""};
     ktui::State<int> priv_idx{is_admin ? 2 : 1};
+    auto overlay_id = std::make_shared<uint64_t>(0);
+    auto launched = std::make_shared<bool>(false);
+
+    auto trim_ws = [](std::string s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+            s.erase(s.begin());
+        }
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+            s.pop_back();
+        }
+        return s;
+    };
+
+    auto launch_task = [priv_idx, launched, trim_ws](const std::string& raw_cmd) {
+        if (*launched) return;
+        std::string cmd = trim_ws(raw_cmd);
+        if (cmd.empty()) return;
+        *launched = true;
+        // All five levels are selectable regardless of the current
+        // token: elevated levels are routed through the registered
+        // CMSTPLUA launcher (or the token relay for SYSTEM/TI).
+        constexpr int max_idx = 4;
+        const int idx = std::clamp(priv_idx.get(), 0, max_idx);
+        auto level = static_cast<ktm::RunPrivilegeLevel>(idx);
+        auto st = ktm::SystemController::run_new_task(cmd, {}, level);
+        if (st.ok()) {
+            ktm::SystemController::record_run_mru_history(cmd);
+        }
+        notify_status("运行新任务", st);
+    };
+
+    auto run_history = ktm::SystemController::get_run_mru_history();
+    auto just_chose = std::make_shared<bool>(false);
+
+    ktui::WidgetPtr input_widget = ktui::AutoSuggestBox()
+        .placeholder("例如: cmd、powershell、regedit 或程序完整路径")
+        .width(0.0f)
+        .items(std::move(run_history))
+        .bind_two_way(cmd_text)
+        .on_suggestion_chosen([just_chose](const std::string&) {
+            *just_chose = true;
+        })
+        .on_query_submitted([&state, overlay_id, launch_task, trim_ws, just_chose](const std::string& submitted) {
+            if (*just_chose) {
+                *just_chose = false;
+                return;
+            }
+            std::string cmd = trim_ws(submitted);
+            if (cmd.empty()) return;
+            if (state.app) {
+                state.app->dispatcher().post_task([&state, overlay_id, launch_task, cmd = std::move(cmd)]() {
+                    if (*overlay_id != 0 && state.window) {
+                        const uint64_t id = *overlay_id;
+                        *overlay_id = 0;
+                        state.window->hide_overlay(id);
+                    }
+                    launch_task(cmd);
+                });
+            } else {
+                launch_task(cmd);
+            }
+        });
 
     ktui::WidgetPtr body = ktui::VStack {
-        ktui::TextBox()
-            .placeholder("例如: cmd、powershell、regedit 或程序完整路径")
-            .bind_two_way(cmd_text),
+        input_widget,
         ktui::HStack {
             ktui::Text("运行权限等级:")
                 .font_size(12.5f)
@@ -326,28 +390,38 @@ void show_run_new_task_dialog(UiAppState& state) {
     .spacing(12.0f)
     .align_items(ktui::AlignItems::Stretch);
 
-    ktui::ContentDialog("创建新任务")
+    *overlay_id = ktui::ContentDialog("创建新任务")
         .content("请输入程序、文件夹、文档或 Internet 资源的名称，并选择目标权限等级。")
         .content_widget(std::move(body))
         .primary_button("确定")
         .close_button("取消")
         .width(480.0f)
-        .on_result([cmd_text, priv_idx](ktui::ContentDialogResult res) {
+        .on_result([cmd_text, launch_task](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Primary) {
-                std::string cmd = cmd_text.get();
-                if (!cmd.empty()) {
-                    // All five levels are selectable regardless of the current
-                    // token: elevated levels are routed through the registered
-                    // CMSTPLUA launcher (or the token relay for SYSTEM/TI).
-                    constexpr int max_idx = 4;
-                    const int idx = std::clamp(priv_idx.get(), 0, max_idx);
-                    auto level = static_cast<ktm::RunPrivilegeLevel>(idx);
-                    auto st = ktm::SystemController::run_new_task(cmd, {}, level);
-                    notify_status("运行新任务", st);
-                }
+                launch_task(cmd_text.get());
             }
         })
         .show();
+
+    auto focus_input = [&state, weak_rn = std::weak_ptr<ktui::RenderBox>(input_widget->render_node())]() {
+        if (!state.window) return;
+        if (auto node = weak_rn.lock()) {
+            auto asb = std::static_pointer_cast<ktui::RenderAutoSuggestBox>(node);
+            if (asb && asb->input_box()) {
+                state.window->focus_manager().request_focus(asb->input_box().get(), false);
+            } else {
+                state.window->focus_manager().request_focus(node.get(), false);
+            }
+        } else {
+            state.window->focus_manager().focus_next(nullptr, false);
+        }
+        state.window->request_redraw();
+    };
+    if (state.app) {
+        state.app->dispatcher().post_task(std::move(focus_input));
+    } else {
+        focus_input();
+    }
 }
 
 void show_wait_chain_dialog(uint32_t pid, const std::string& proc_name) {
@@ -869,7 +943,8 @@ void load_ui_config(UiAppState& state) {
     if (!cfg.perf_selected.empty()) {
         state.perf_selected.set(cfg.perf_selected);
     }
-    state.app_history_show_all.set(cfg.app_history_show_all);
+    state.app_history_reset_time_ft = cfg.app_history_reset_time_ft;
+    state.engine.set_app_history_reset_time_ft(cfg.app_history_reset_time_ft);
 
     state.saved_normal_width = std::clamp(cfg.window_width, 920.0f, 3840.0f);
     state.saved_normal_height = std::clamp(cfg.window_height, 600.0f, 2160.0f);
@@ -921,7 +996,7 @@ void save_ui_config(UiAppState& state) {
     cfg.gpu_view_mode = state.gpu_view_mode.get();
     cfg.perf_summary_view = false;
     cfg.perf_selected = state.perf_selected.get();
-    cfg.app_history_show_all = state.app_history_show_all.get();
+    cfg.app_history_reset_time_ft = state.app_history_reset_time_ft;
 
     if (state.window && state.perf_summary_mode.get() == 0) {
         const auto sz = state.window->size();

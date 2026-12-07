@@ -38,6 +38,7 @@ struct UiAppState {
     ktui::State<bool> always_on_top{false};
     ktui::State<bool> minimize_to_tray{false};
     ktui::State<bool> auto_elevate_on_startup{false};
+    ktui::State<bool> replace_system_taskmgr{false};
     ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=None
     ktui::State<int> update_speed_idx{1};  // 0=High, 1=Normal, 2=Low, 3=Paused
     int prev_non_paused_speed_idx = 1;
@@ -72,14 +73,15 @@ struct UiAppState {
     int detail_sort_col = -1;
     int detail_sort_dir = 0;
 
-    // App History filter
-    ktui::State<bool> app_history_show_all{false};
+    // App History persisted reset timestamp (Windows FILETIME UTC)
+    uint64_t app_history_reset_time_ft = 0;
 
     // Startup, Users, AppHistory & Connections icon caches & state
     std::shared_ptr<RowIconMap> app_history_row_icons = std::make_shared<RowIconMap>();
     std::shared_ptr<RowIconMap> startup_row_icons = std::make_shared<RowIconMap>();
     std::vector<ktm::StartupAppInfo> startup_sorted_items;
     std::shared_ptr<RowIconMap> user_row_icons = std::make_shared<RowIconMap>();
+    std::shared_ptr<RowIconMap> service_row_icons = std::make_shared<RowIconMap>();
     std::unordered_set<uint32_t> collapsed_users;
     std::vector<uint32_t> user_row_pids;
     std::shared_ptr<RowIconMap> conn_row_icons = std::make_shared<RowIconMap>();

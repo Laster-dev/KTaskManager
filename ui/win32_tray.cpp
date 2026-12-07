@@ -14,6 +14,11 @@ namespace {
 constexpr UINT kTrayUid = 1;
 constexpr UINT kTrayCallbackMsg = WM_APP + 101;
 constexpr wchar_t kTrayWndClass[] = L"KTaskManagerWin32TrayHost";
+constexpr wchar_t kTrayWndTitle[] = L"KTaskManagerTray";
+constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\KTaskManager_SingleInstance_Mutex";
+constexpr wchar_t kActivateInstanceMsgName[] = L"KTaskManager_ActivateExistingInstance";
+
+HANDLE g_single_instance_mutex = nullptr;
 
 constexpr UINT kCmdShow = 40001;
 constexpr UINT kCmdToggleHide = 40002;
@@ -169,6 +174,50 @@ void activate_window_foreground(HWND hwnd) noexcept {
     }
 }
 
+bool acquire_single_instance_mutex() noexcept {
+    if (g_single_instance_mutex) {
+        return true;
+    }
+    HANDLE h = ::CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
+    const DWORD err = ::GetLastError();
+    if (!h) {
+        // ERROR_ACCESS_DENIED means an elevated instance already created this session mutex
+        return err != ERROR_ACCESS_DENIED;
+    }
+    if (err == ERROR_ALREADY_EXISTS) {
+        ::CloseHandle(h);
+        return false;
+    }
+    g_single_instance_mutex = h;
+    return true;
+}
+
+void release_single_instance_mutex() noexcept {
+    if (g_single_instance_mutex) {
+        ::CloseHandle(g_single_instance_mutex);
+        g_single_instance_mutex = nullptr;
+    }
+}
+
+bool notify_existing_instance() noexcept {
+    const UINT activate_msg = ::RegisterWindowMessageW(kActivateInstanceMsgName);
+    if (activate_msg == 0) return false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        HWND existing = ::FindWindowW(kTrayWndClass, kTrayWndTitle);
+        if (existing && ::IsWindow(existing)) {
+            DWORD pid = 0;
+            ::GetWindowThreadProcessId(existing, &pid);
+            if (pid != 0) {
+                ::AllowSetForegroundWindow(pid);
+            }
+            ::PostMessageW(existing, activate_msg, 0, 0);
+            return true;
+        }
+        ::Sleep(80);
+    }
+    return false;
+}
+
 SystemTrayIcon::~SystemTrayIcon() {
     shutdown();
 }
@@ -184,6 +233,7 @@ bool SystemTrayIcon::init(HWND target_hwnd, HINSTANCE hinst, UINT icon_res_id, T
     app_icon_res_id_ = icon_res_id;
     callbacks_ = callbacks;
     taskbar_created_msg_ = ::RegisterWindowMessageW(L"TaskbarCreated");
+    activate_instance_msg_ = ::RegisterWindowMessageW(kActivateInstanceMsgName);
     ::wcscpy_s(tooltip_, L"任务管理器");
 
     WNDCLASSEXW wc{};
@@ -194,12 +244,16 @@ bool SystemTrayIcon::init(HWND target_hwnd, HINSTANCE hinst, UINT icon_res_id, T
     ::RegisterClassExW(&wc);
 
     // Top-level zero-size hidden window (NOT HWND_MESSAGE) so we receive
-    // Explorer's TaskbarCreated broadcast if explorer.exe restarts.
+    // Explorer's TaskbarCreated broadcast and single-instance activation messages.
     tray_hwnd_ = ::CreateWindowExW(
-        0, kTrayWndClass, L"KTaskManagerTray", WS_POPUP,
+        0, kTrayWndClass, kTrayWndTitle, WS_POPUP,
         0, 0, 0, 0, nullptr, nullptr, hinst_, this);
     if (!tray_hwnd_) {
         return false;
+    }
+    if (activate_instance_msg_ != 0) {
+        // Allow lower-integrity second instances (e.g. Ctrl+Shift+Esc) to wake an elevated instance across UIPI
+        ::ChangeWindowMessageFilterEx(tray_hwnd_, activate_instance_msg_, MSGFLT_ALLOW, nullptr);
     }
 
     const int sm_cx = ::GetSystemMetrics(SM_CXSMICON);
@@ -324,6 +378,15 @@ LRESULT SystemTrayIcon::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
         } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
             show_context_menu();
+        }
+        return 0;
+    }
+
+    if (activate_instance_msg_ != 0 && msg == activate_instance_msg_) {
+        if (callbacks_.on_show_activate) {
+            callbacks_.on_show_activate(callbacks_.user_data);
+        } else {
+            activate_window_foreground(target_hwnd_);
         }
         return 0;
     }

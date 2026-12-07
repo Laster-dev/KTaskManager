@@ -95,6 +95,11 @@ public:
     static Status open_services_mmc();
     static Status search_online(const std::string& query);
     static Status relaunch_as_admin();
+    static bool is_replacing_system_task_manager() noexcept;
+    static Status set_replace_system_task_manager(bool enable);
+    static Status open_native_task_manager();
+    static std::vector<std::string> get_run_mru_history();
+    static void record_run_mru_history(const std::string& command);
     static Result<std::vector<uint32_t>> find_file_locking_pids(const std::string& file_path);
     static bool enable_debug_privilege() noexcept;
     static bool is_elevated() noexcept;

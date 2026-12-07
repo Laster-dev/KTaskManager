@@ -5956,3 +5956,683 @@ Repair completed. Database corruption has been repaired!
 
 ***** Eseutil completed in 1 seconds
 
+***** Repair of database 'C:\Users\admin\AppData\Local\Temp\ktm_sru_18912\SRUDB.dat' started [ESENT version 10.00.26300.0000, (ESENT[10.0.26300.0] RETAIL RTM MBCS)]
+
+search for 'ERROR:' to find errors
+search for 'WARNING:' to find warnings
+checking database header
+ERROR: database was not shutdown cleanly (Dirty Shutdown)
+***** Repair of database 'C:\Users\admin\AppData\Local\Temp\ktm_sru_9796\SRUDB.dat' started [ESENT version 10.00.26300.0000, (ESENT[10.0.26300.0] RETAIL RTM MBCS)]
+
+search for 'ERROR:' to find errors
+search for 'WARNING:' to find warnings
+checking database header
+ERROR: database was not shutdown cleanly (Dirty Shutdown)
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_9796\SRUDB.dat" is 29556736 bytes
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_9796\SRUDB.dat" is 29556736 bytes on disk.
+Creating 80 threads
+checking SystemRoot
+SystemRoot (OE)
+SystemRoot (AE)
+checking system tables
+MSysObjects 
+MSysObjectsShadow 
+MSysObjects Name
+MSysObjects RootObjects
+rebuilding and comparing indexes
+checking logical consistency of system tables
+MSysObjects
+MSysObjectsShadow
+MSysObjids
+MSysObjids:	31740:	checking table "MSysObjids" (6)
+MSysLocales:	4552:	checking table "MSysLocales" (7)
+MSysObjids:	31740:	checking data
+MSysLocales:	4552:	checking data
+MSysLocales:	4552:	integrity-check of table "MSysLocales" (7) finishes with error 0 (0x0) after 0 seconds
+MSysObjids:	31740:	integrity-check of table "MSysObjids" (6) finishes with error 0 (0x0) after 0 seconds
+SruDbCheckpointTable:	4552:	checking table "SruDbCheckpointTable" (10)
+SruDbIdMapTable:	31740:	checking table "SruDbIdMapTable" (8)
+SruDbCheckpointTable:	4552:	checking data
+SruDbCheckpointTable:	4552:	checking index "IdSeqNumberIndex" (11)
+SruDbCheckpointTable:	4552:	rebuilding and comparing indexes
+SruDbCheckpointTable:	4552:	integrity-check of table "SruDbCheckpointTable" (10) finishes with error 0 (0x0) after 0 seconds
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	4552:	checking table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15)
+SruDbIdMapTable:	31740:	checking data
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	4552:	checking data
+SruDbIdMapTable:	31740:	checking index "IdTypeIdBlob" (9)
+SruDbIdMapTable:	31740:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	4552:	checking index "AutoIncIdIndex" (17)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	4552:	checking index "UserIdTimeStamp" (16)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	4552:	rebuilding and comparing indexes
+SruDbIdMapTable:	31740:	integrity-check of table "SruDbIdMapTable" (8) finishes with error 0 (0x0) after 0 seconds
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	31740:	checking table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	31740:	checking data
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	31740:	checking index "AutoIncIdIndex" (20)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	31740:	checking index "UserIdTimeStamp" (19)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	31740:	rebuilding and comparing indexes
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	31740:	integrity-check of table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18) finishes with error 0 (0x0) after 0 seconds
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	31740:	checking table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	31740:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	31740:	checking index "AutoIncIdIndex" (29)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	31740:	checking index "UserIdTimeStamp" (28)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	31740:	rebuilding and comparing indexes
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	31740:	integrity-check of table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27) finishes with error 0 (0x0) after 0 seconds
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	31740:	checking table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	31740:	checking data
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	31740:	checking index "AppIdIndex" (39)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	31740:	checking index "AutoIncIdIndex" (37)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	31740:	checking index "UserIdTimeStamp" (35)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	31740:	rebuilding and comparing indexes
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	31740:	integrity-check of table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	31740:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	31740:	checking data
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	31740:	checking index "AutoIncIdIndex" (32)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	31740:	checking index "UserIdTimeStamp" (31)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	31740:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	31740:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	31740:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	31740:	checking data
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	4552:	integrity-check of table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15) finishes with error 0 (0x0) after 0 seconds
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	4552:	checking table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	4552:	checking data
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	4552:	checking index "AutoIncIdIndex" (14)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	4552:	checking index "UserIdTimeStamp" (13)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	4552:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	31740:	checking index "AutoIncIdIndex" (23)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	31740:	checking index "UserIdTimeStamp" (22)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	31740:	rebuilding and comparing indexes
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	4552:	integrity-check of table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12) finishes with error 0 (0x0) after 0 seconds
+{DD6636C4-8929-4683-974E-22C046A43763}:	4552:	checking table "{DD6636C4-8929-4683-974E-22C046A43763}" (34)
+{DD6636C4-8929-4683-974E-22C046A43763}:	4552:	checking data
+{DD6636C4-8929-4683-974E-22C046A43763}:	4552:	checking index "AutoIncIdIndex" (38)
+{DD6636C4-8929-4683-974E-22C046A43763}:	4552:	checking index "UserIdTimeStamp" (36)
+{DD6636C4-8929-4683-974E-22C046A43763}:	4552:	rebuilding and comparing indexes
+{DD6636C4-8929-4683-974E-22C046A43763}:	4552:	integrity-check of table "{DD6636C4-8929-4683-974E-22C046A43763}" (34) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	4552:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	4552:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	4552:	checking index "AutoIncIdIndex" (26)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	4552:	checking index "UserIdTimeStamp" (25)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	4552:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	4552:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	4552:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	4552:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	4552:	checking index "AutoIncIdIndex" (42)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	4552:	checking index "UserIdTimeStamp" (41)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	4552:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	4552:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	31740:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21) finishes with error 0 (0x0) after 0 seconds
+WARNING: Database file is too big (expected 7198 pages, file is 7214 pages)
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_9796\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:08:14.079 Rand:2013007653 Computer:
+scanning the database from page 1 to page 7214
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_9796\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:08:14.619 Rand:228173170 Computer:
+
+Repair completed. Database corruption has been repaired!
+
+
+
+***** Eseutil completed in 1 seconds
+
+***** Repair of database 'C:\Users\admin\AppData\Local\Temp\ktm_sru_32568\SRUDB.dat' started [ESENT version 10.00.26300.0000, (ESENT[10.0.26300.0] RETAIL RTM MBCS)]
+
+search for 'ERROR:' to find errors
+search for 'WARNING:' to find warnings
+checking database header
+ERROR: database was not shutdown cleanly (Dirty Shutdown)
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_32568\SRUDB.dat" is 29556736 bytes
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_32568\SRUDB.dat" is 29556736 bytes on disk.
+Creating 80 threads
+checking SystemRoot
+SystemRoot (OE)
+SystemRoot (AE)
+checking system tables
+MSysObjects 
+MSysObjectsShadow 
+MSysObjects Name
+MSysObjects RootObjects
+rebuilding and comparing indexes
+checking logical consistency of system tables
+MSysObjects
+MSysObjectsShadow
+MSysObjids
+MSysLocales:	29048:	checking table "MSysLocales" (7)
+MSysLocales:	29048:	checking data
+MSysLocales:	29048:	integrity-check of table "MSysLocales" (7) finishes with error 0 (0x0) after 0 seconds
+MSysObjids:	3528:	checking table "MSysObjids" (6)
+SruDbCheckpointTable:	29048:	checking table "SruDbCheckpointTable" (10)
+MSysObjids:	3528:	checking data
+SruDbCheckpointTable:	29048:	checking data
+SruDbCheckpointTable:	29048:	checking index "IdSeqNumberIndex" (11)
+MSysObjids:	3528:	integrity-check of table "MSysObjids" (6) finishes with error 0 (0x0) after 0 seconds
+SruDbCheckpointTable:	29048:	rebuilding and comparing indexes
+SruDbCheckpointTable:	29048:	integrity-check of table "SruDbCheckpointTable" (10) finishes with error 0 (0x0) after 0 seconds
+SruDbIdMapTable:	3528:	checking table "SruDbIdMapTable" (8)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	29048:	checking table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15)
+SruDbIdMapTable:	3528:	checking data
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	29048:	checking data
+SruDbIdMapTable:	3528:	checking index "IdTypeIdBlob" (9)
+SruDbIdMapTable:	3528:	rebuilding and comparing indexes
+SruDbIdMapTable:	3528:	integrity-check of table "SruDbIdMapTable" (8) finishes with error 0 (0x0) after 0 seconds
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	29048:	checking index "AutoIncIdIndex" (17)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	3528:	checking table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	3528:	checking data
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	3528:	checking index "AutoIncIdIndex" (20)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	3528:	checking index "UserIdTimeStamp" (19)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	3528:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	29048:	checking index "UserIdTimeStamp" (16)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	3528:	integrity-check of table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18) finishes with error 0 (0x0) after 0 seconds
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	3528:	checking table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	3528:	checking data
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	29048:	rebuilding and comparing indexes
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	3528:	checking index "AutoIncIdIndex" (29)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	3528:	checking index "UserIdTimeStamp" (28)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	3528:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	29048:	integrity-check of table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15) finishes with error 0 (0x0) after 0 seconds
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	29048:	checking table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	29048:	checking data
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	29048:	checking index "AppIdIndex" (39)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	29048:	checking index "AutoIncIdIndex" (37)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	29048:	checking index "UserIdTimeStamp" (35)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	29048:	rebuilding and comparing indexes
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	29048:	integrity-check of table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	29048:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	29048:	checking data
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	29048:	checking index "AutoIncIdIndex" (32)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	29048:	checking index "UserIdTimeStamp" (31)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	29048:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	29048:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	29048:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	29048:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	3528:	integrity-check of table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27) finishes with error 0 (0x0) after 0 seconds
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	3528:	checking table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	3528:	checking data
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	3528:	checking index "AutoIncIdIndex" (14)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	3528:	checking index "UserIdTimeStamp" (13)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	3528:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	29048:	checking index "AutoIncIdIndex" (23)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	3528:	integrity-check of table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	29048:	checking index "UserIdTimeStamp" (22)
+{DD6636C4-8929-4683-974E-22C046A43763}:	3528:	checking table "{DD6636C4-8929-4683-974E-22C046A43763}" (34)
+{DD6636C4-8929-4683-974E-22C046A43763}:	3528:	checking data
+{DD6636C4-8929-4683-974E-22C046A43763}:	3528:	checking index "AutoIncIdIndex" (38)
+{DD6636C4-8929-4683-974E-22C046A43763}:	3528:	checking index "UserIdTimeStamp" (36)
+{DD6636C4-8929-4683-974E-22C046A43763}:	3528:	rebuilding and comparing indexes
+{DD6636C4-8929-4683-974E-22C046A43763}:	3528:	integrity-check of table "{DD6636C4-8929-4683-974E-22C046A43763}" (34) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	3528:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	3528:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	3528:	checking index "AutoIncIdIndex" (26)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	3528:	checking index "UserIdTimeStamp" (25)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	3528:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	3528:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	29048:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	3528:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	3528:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	3528:	checking index "AutoIncIdIndex" (42)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	3528:	checking index "UserIdTimeStamp" (41)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	3528:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	3528:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	29048:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21) finishes with error 0 (0x0) after 0 seconds
+WARNING: Database file is too big (expected 7198 pages, file is 7214 pages)
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_32568\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:11:12.932 Rand:436627829 Computer:
+scanning the database from page 1 to page 7214
+***** Repair of database 'C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat' started [ESENT version 10.00.26300.0000, (ESENT[10.0.26300.0] RETAIL RTM MBCS)]
+
+search for 'ERROR:' to find errors
+search for 'WARNING:' to find warnings
+checking database header
+ERROR: database was not shutdown cleanly (Dirty Shutdown)
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat" is 29556736 bytes
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat" is 29556736 bytes on disk.
+Creating 80 threads
+checking SystemRoot
+SystemRoot (OE)
+SystemRoot (AE)
+checking system tables
+MSysObjects 
+MSysObjectsShadow 
+MSysObjects Name
+MSysObjects RootObjects
+rebuilding and comparing indexes
+checking logical consistency of system tables
+MSysObjects
+MSysObjectsShadow
+MSysObjids
+MSysLocales:	27592:	checking table "MSysLocales" (7)
+MSysLocales:	27592:	checking data
+MSysLocales:	27592:	integrity-check of table "MSysLocales" (7) finishes with error 0 (0x0) after 0 seconds
+MSysObjids:	27592:	checking table "MSysObjids" (6)
+MSysObjids:	27592:	checking data
+MSysObjids:	27592:	integrity-check of table "MSysObjids" (6) finishes with error 0 (0x0) after 0 seconds
+SruDbCheckpointTable:	27592:	checking table "SruDbCheckpointTable" (10)
+SruDbCheckpointTable:	27592:	checking data
+SruDbCheckpointTable:	27592:	checking index "IdSeqNumberIndex" (11)
+SruDbCheckpointTable:	27592:	rebuilding and comparing indexes
+SruDbCheckpointTable:	27592:	integrity-check of table "SruDbCheckpointTable" (10) finishes with error 0 (0x0) after 0 seconds
+SruDbIdMapTable:	27592:	checking table "SruDbIdMapTable" (8)
+SruDbIdMapTable:	27592:	checking data
+SruDbIdMapTable:	27592:	checking index "IdTypeIdBlob" (9)
+SruDbIdMapTable:	27592:	rebuilding and comparing indexes
+SruDbIdMapTable:	27592:	integrity-check of table "SruDbIdMapTable" (8) finishes with error 0 (0x0) after 0 seconds
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	27592:	checking table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	27592:	checking data
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	27592:	checking index "AutoIncIdIndex" (17)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	27592:	checking index "UserIdTimeStamp" (16)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	27592:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	27592:	integrity-check of table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15) finishes with error 0 (0x0) after 0 seconds
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	27592:	checking table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	27592:	checking data
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	27592:	checking index "AutoIncIdIndex" (20)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	27592:	checking index "UserIdTimeStamp" (19)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	27592:	rebuilding and comparing indexes
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	27592:	integrity-check of table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18) finishes with error 0 (0x0) after 0 seconds
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	27592:	checking table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	27592:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	27592:	checking index "AutoIncIdIndex" (29)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	27592:	checking index "UserIdTimeStamp" (28)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	27592:	rebuilding and comparing indexes
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	27592:	integrity-check of table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27) finishes with error 0 (0x0) after 0 seconds
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	27592:	checking table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	27592:	checking data
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	27592:	checking index "AppIdIndex" (39)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	27592:	checking index "AutoIncIdIndex" (37)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	27592:	checking index "UserIdTimeStamp" (35)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	27592:	rebuilding and comparing indexes
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	27592:	integrity-check of table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	27592:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	27592:	checking data
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	27592:	checking index "AutoIncIdIndex" (32)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	27592:	checking index "UserIdTimeStamp" (31)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	27592:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	27592:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	27592:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	27592:	checking data
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	27592:	checking index "AutoIncIdIndex" (23)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	27592:	checking index "UserIdTimeStamp" (22)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	27592:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	27592:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21) finishes with error 0 (0x0) after 0 seconds
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	27592:	checking table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	27592:	checking data
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	27592:	checking index "AutoIncIdIndex" (14)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	27592:	checking index "UserIdTimeStamp" (13)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	27592:	rebuilding and comparing indexes
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	27592:	integrity-check of table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12) finishes with error 0 (0x0) after 0 seconds
+{DD6636C4-8929-4683-974E-22C046A43763}:	27592:	checking table "{DD6636C4-8929-4683-974E-22C046A43763}" (34)
+{DD6636C4-8929-4683-974E-22C046A43763}:	27592:	checking data
+{DD6636C4-8929-4683-974E-22C046A43763}:	27592:	checking index "AutoIncIdIndex" (38)
+{DD6636C4-8929-4683-974E-22C046A43763}:	27592:	checking index "UserIdTimeStamp" (36)
+{DD6636C4-8929-4683-974E-22C046A43763}:	27592:	rebuilding and comparing indexes
+{DD6636C4-8929-4683-974E-22C046A43763}:	27592:	integrity-check of table "{DD6636C4-8929-4683-974E-22C046A43763}" (34) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	27592:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	27592:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	27592:	checking index "AutoIncIdIndex" (26)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	27592:	checking index "UserIdTimeStamp" (25)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	27592:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	27592:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	27592:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	27592:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	27592:	checking index "AutoIncIdIndex" (42)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	27592:	checking index "UserIdTimeStamp" (41)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	27592:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	27592:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40) finishes with error 0 (0x0) after 0 seconds
+WARNING: Database file is too big (expected 7198 pages, file is 7214 pages)
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:11:26.916 Rand:148241731 Computer:
+scanning the database from page 1 to page 7214
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:11:27.259 Rand:3710384328 Computer:
+
+Repair completed. Database corruption has been repaired!
+
+
+
+***** Eseutil completed in 1 seconds
+
+***** Repair of database 'C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat' started [ESENT version 10.00.26300.0000, (ESENT[10.0.26300.0] RETAIL RTM MBCS)]
+
+search for 'ERROR:' to find errors
+search for 'WARNING:' to find warnings
+checking database header
+ERROR: database was not shutdown cleanly (Dirty Shutdown)
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat" is 29556736 bytes
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat" is 29556736 bytes on disk.
+Creating 80 threads
+checking SystemRoot
+SystemRoot (OE)
+SystemRoot (AE)
+checking system tables
+MSysObjects 
+MSysObjectsShadow 
+MSysObjects Name
+MSysObjects RootObjects
+rebuilding and comparing indexes
+checking logical consistency of system tables
+MSysObjects
+MSysObjectsShadow
+MSysObjids
+MSysLocales:	32120:	checking table "MSysLocales" (7)
+MSysLocales:	32120:	checking data
+MSysObjids:	14488:	checking table "MSysObjids" (6)
+MSysObjids:	14488:	checking data
+MSysLocales:	32120:	integrity-check of table "MSysLocales" (7) finishes with error 0 (0x0) after 0 seconds
+MSysObjids:	14488:	integrity-check of table "MSysObjids" (6) finishes with error 0 (0x0) after 0 seconds
+SruDbIdMapTable:	14488:	checking table "SruDbIdMapTable" (8)
+SruDbCheckpointTable:	32120:	checking table "SruDbCheckpointTable" (10)
+SruDbCheckpointTable:	32120:	checking data
+SruDbCheckpointTable:	32120:	checking index "IdSeqNumberIndex" (11)
+SruDbCheckpointTable:	32120:	rebuilding and comparing indexes
+SruDbCheckpointTable:	32120:	integrity-check of table "SruDbCheckpointTable" (10) finishes with error 0 (0x0) after 0 seconds
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	32120:	checking table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15)
+SruDbIdMapTable:	14488:	checking data
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	32120:	checking data
+SruDbIdMapTable:	14488:	checking index "IdTypeIdBlob" (9)
+SruDbIdMapTable:	14488:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	32120:	checking index "AutoIncIdIndex" (17)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	32120:	checking index "UserIdTimeStamp" (16)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	32120:	rebuilding and comparing indexes
+SruDbIdMapTable:	14488:	integrity-check of table "SruDbIdMapTable" (8) finishes with error 0 (0x0) after 0 seconds
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	14488:	checking table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	14488:	checking data
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	14488:	checking index "AutoIncIdIndex" (20)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	14488:	checking index "UserIdTimeStamp" (19)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	14488:	rebuilding and comparing indexes
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	14488:	integrity-check of table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18) finishes with error 0 (0x0) after 0 seconds
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	14488:	checking table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	14488:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	14488:	checking index "AutoIncIdIndex" (29)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	14488:	checking index "UserIdTimeStamp" (28)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	14488:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	32120:	integrity-check of table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15) finishes with error 0 (0x0) after 0 seconds
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	32120:	checking table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	32120:	checking data
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	32120:	checking index "AppIdIndex" (39)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	32120:	checking index "AutoIncIdIndex" (37)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	32120:	checking index "UserIdTimeStamp" (35)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	32120:	rebuilding and comparing indexes
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	32120:	integrity-check of table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	32120:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	32120:	checking data
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	32120:	checking index "AutoIncIdIndex" (32)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	32120:	checking index "UserIdTimeStamp" (31)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	32120:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	32120:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	32120:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	32120:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	14488:	integrity-check of table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27) finishes with error 0 (0x0) after 0 seconds
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	14488:	checking table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	14488:	checking data
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	14488:	checking index "AutoIncIdIndex" (14)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	14488:	checking index "UserIdTimeStamp" (13)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	14488:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	32120:	checking index "AutoIncIdIndex" (23)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	32120:	checking index "UserIdTimeStamp" (22)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	14488:	integrity-check of table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	32120:	rebuilding and comparing indexes
+{DD6636C4-8929-4683-974E-22C046A43763}:	14488:	checking table "{DD6636C4-8929-4683-974E-22C046A43763}" (34)
+{DD6636C4-8929-4683-974E-22C046A43763}:	14488:	checking data
+{DD6636C4-8929-4683-974E-22C046A43763}:	14488:	checking index "AutoIncIdIndex" (38)
+{DD6636C4-8929-4683-974E-22C046A43763}:	14488:	checking index "UserIdTimeStamp" (36)
+{DD6636C4-8929-4683-974E-22C046A43763}:	14488:	rebuilding and comparing indexes
+{DD6636C4-8929-4683-974E-22C046A43763}:	14488:	integrity-check of table "{DD6636C4-8929-4683-974E-22C046A43763}" (34) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	14488:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	14488:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	14488:	checking index "AutoIncIdIndex" (26)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	14488:	checking index "UserIdTimeStamp" (25)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	14488:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	14488:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	14488:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	14488:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	14488:	checking index "AutoIncIdIndex" (42)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	14488:	checking index "UserIdTimeStamp" (41)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	14488:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	14488:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	32120:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21) finishes with error 0 (0x0) after 0 seconds
+WARNING: Database file is too big (expected 7198 pages, file is 7214 pages)
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:11:29.754 Rand:2441210508 Computer:
+scanning the database from page 1 to page 7214
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_13204\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:11:30.247 Rand:3138241185 Computer:
+
+Repair completed. Database corruption has been repaired!
+
+
+
+***** Eseutil completed in 0 seconds
+
+***** Repair of database 'C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat' started [ESENT version 10.00.26300.0000, (ESENT[10.0.26300.0] RETAIL RTM MBCS)]
+
+search for 'ERROR:' to find errors
+search for 'WARNING:' to find warnings
+checking database header
+ERROR: database was not shutdown cleanly (Dirty Shutdown)
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat" is 29556736 bytes
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat" is 29556736 bytes on disk.
+Creating 80 threads
+checking SystemRoot
+SystemRoot (OE)
+SystemRoot (AE)
+checking system tables
+MSysObjects 
+MSysObjectsShadow 
+MSysObjects Name
+MSysObjects RootObjects
+rebuilding and comparing indexes
+checking logical consistency of system tables
+MSysObjects
+MSysObjectsShadow
+MSysObjids
+MSysLocales:	21080:	checking table "MSysLocales" (7)
+MSysLocales:	21080:	checking data
+MSysObjids:	13304:	checking table "MSysObjids" (6)
+MSysObjids:	13304:	checking data
+MSysLocales:	21080:	integrity-check of table "MSysLocales" (7) finishes with error 0 (0x0) after 0 seconds
+MSysObjids:	13304:	integrity-check of table "MSysObjids" (6) finishes with error 0 (0x0) after 0 seconds
+SruDbIdMapTable:	13304:	checking table "SruDbIdMapTable" (8)
+SruDbCheckpointTable:	21080:	checking table "SruDbCheckpointTable" (10)
+SruDbCheckpointTable:	21080:	checking data
+SruDbCheckpointTable:	21080:	checking index "IdSeqNumberIndex" (11)
+SruDbCheckpointTable:	21080:	rebuilding and comparing indexes
+SruDbCheckpointTable:	21080:	integrity-check of table "SruDbCheckpointTable" (10) finishes with error 0 (0x0) after 0 seconds
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21080:	checking table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15)
+SruDbIdMapTable:	13304:	checking data
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21080:	checking data
+SruDbIdMapTable:	13304:	checking index "IdTypeIdBlob" (9)
+SruDbIdMapTable:	13304:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21080:	checking index "AutoIncIdIndex" (17)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21080:	checking index "UserIdTimeStamp" (16)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21080:	rebuilding and comparing indexes
+SruDbIdMapTable:	13304:	integrity-check of table "SruDbIdMapTable" (8) finishes with error 0 (0x0) after 0 seconds
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	13304:	checking table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	13304:	checking data
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	13304:	checking index "AutoIncIdIndex" (20)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	13304:	checking index "UserIdTimeStamp" (19)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	13304:	rebuilding and comparing indexes
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	13304:	integrity-check of table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18) finishes with error 0 (0x0) after 0 seconds
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	13304:	checking table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	13304:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	13304:	checking index "AutoIncIdIndex" (29)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	13304:	checking index "UserIdTimeStamp" (28)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	13304:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21080:	integrity-check of table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15) finishes with error 0 (0x0) after 0 seconds
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21080:	checking table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21080:	checking data
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21080:	checking index "AppIdIndex" (39)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21080:	checking index "AutoIncIdIndex" (37)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21080:	checking index "UserIdTimeStamp" (35)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21080:	rebuilding and comparing indexes
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21080:	integrity-check of table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21080:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21080:	checking data
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21080:	checking index "AutoIncIdIndex" (32)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21080:	checking index "UserIdTimeStamp" (31)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21080:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21080:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21080:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21080:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	13304:	integrity-check of table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27) finishes with error 0 (0x0) after 0 seconds
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	13304:	checking table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	13304:	checking data
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	13304:	checking index "AutoIncIdIndex" (14)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	13304:	checking index "UserIdTimeStamp" (13)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21080:	checking index "AutoIncIdIndex" (23)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21080:	checking index "UserIdTimeStamp" (22)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	13304:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21080:	rebuilding and comparing indexes
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	13304:	integrity-check of table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12) finishes with error 0 (0x0) after 0 seconds
+{DD6636C4-8929-4683-974E-22C046A43763}:	13304:	checking table "{DD6636C4-8929-4683-974E-22C046A43763}" (34)
+{DD6636C4-8929-4683-974E-22C046A43763}:	13304:	checking data
+{DD6636C4-8929-4683-974E-22C046A43763}:	13304:	checking index "AutoIncIdIndex" (38)
+{DD6636C4-8929-4683-974E-22C046A43763}:	13304:	checking index "UserIdTimeStamp" (36)
+{DD6636C4-8929-4683-974E-22C046A43763}:	13304:	rebuilding and comparing indexes
+{DD6636C4-8929-4683-974E-22C046A43763}:	13304:	integrity-check of table "{DD6636C4-8929-4683-974E-22C046A43763}" (34) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	13304:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	13304:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	13304:	checking index "AutoIncIdIndex" (26)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	13304:	checking index "UserIdTimeStamp" (25)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	13304:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	13304:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	13304:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	13304:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	13304:	checking index "AutoIncIdIndex" (42)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	13304:	checking index "UserIdTimeStamp" (41)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	13304:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	13304:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21080:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21) finishes with error 0 (0x0) after 0 seconds
+WARNING: Database file is too big (expected 7198 pages, file is 7214 pages)
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:19:32.371 Rand:2022856027 Computer:
+scanning the database from page 1 to page 7214
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:19:32.523 Rand:3226399454 Computer:
+
+Repair completed. Database corruption has been repaired!
+
+
+
+***** Eseutil completed in 1 seconds
+
+***** Repair of database 'C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat' started [ESENT version 10.00.26300.0000, (ESENT[10.0.26300.0] RETAIL RTM MBCS)]
+
+search for 'ERROR:' to find errors
+search for 'WARNING:' to find warnings
+checking database header
+ERROR: database was not shutdown cleanly (Dirty Shutdown)
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat" is 29556736 bytes
+database file "C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat" is 29556736 bytes on disk.
+Creating 80 threads
+checking SystemRoot
+SystemRoot (OE)
+SystemRoot (AE)
+checking system tables
+MSysObjects 
+MSysObjectsShadow 
+MSysObjects Name
+MSysObjects RootObjects
+rebuilding and comparing indexes
+checking logical consistency of system tables
+MSysObjects
+MSysObjectsShadow
+MSysObjids
+MSysLocales:	21408:	checking table "MSysLocales" (7)
+MSysLocales:	21408:	checking data
+MSysLocales:	21408:	integrity-check of table "MSysLocales" (7) finishes with error 0 (0x0) after 0 seconds
+MSysObjids:	7872:	checking table "MSysObjids" (6)
+MSysObjids:	7872:	checking data
+SruDbCheckpointTable:	21408:	checking table "SruDbCheckpointTable" (10)
+MSysObjids:	7872:	integrity-check of table "MSysObjids" (6) finishes with error 0 (0x0) after 0 seconds
+SruDbIdMapTable:	7872:	checking table "SruDbIdMapTable" (8)
+SruDbCheckpointTable:	21408:	checking data
+SruDbCheckpointTable:	21408:	checking index "IdSeqNumberIndex" (11)
+SruDbCheckpointTable:	21408:	rebuilding and comparing indexes
+SruDbCheckpointTable:	21408:	integrity-check of table "SruDbCheckpointTable" (10) finishes with error 0 (0x0) after 0 seconds
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21408:	checking table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15)
+SruDbIdMapTable:	7872:	checking data
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21408:	checking data
+SruDbIdMapTable:	7872:	checking index "IdTypeIdBlob" (9)
+SruDbIdMapTable:	7872:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21408:	checking index "AutoIncIdIndex" (17)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21408:	checking index "UserIdTimeStamp" (16)
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21408:	rebuilding and comparing indexes
+SruDbIdMapTable:	7872:	integrity-check of table "SruDbIdMapTable" (8) finishes with error 0 (0x0) after 0 seconds
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	7872:	checking table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	7872:	checking data
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	7872:	checking index "AutoIncIdIndex" (20)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	7872:	checking index "UserIdTimeStamp" (19)
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	7872:	rebuilding and comparing indexes
+{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}:	7872:	integrity-check of table "{7ACBBAA3-D029-4BE4-9A7A-0885927F1D8F}" (18) finishes with error 0 (0x0) after 0 seconds
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	7872:	checking table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	7872:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	7872:	checking index "AutoIncIdIndex" (29)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	7872:	checking index "UserIdTimeStamp" (28)
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	7872:	rebuilding and comparing indexes
+{5C8CF1C7-7257-4F13-B223-970EF5939312}:	21408:	integrity-check of table "{5C8CF1C7-7257-4F13-B223-970EF5939312}" (15) finishes with error 0 (0x0) after 0 seconds
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21408:	checking table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21408:	checking data
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21408:	checking index "AppIdIndex" (39)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21408:	checking index "AutoIncIdIndex" (37)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21408:	checking index "UserIdTimeStamp" (35)
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21408:	rebuilding and comparing indexes
+{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}:	21408:	integrity-check of table "{B6D82AF1-F780-4E17-8077-6CB9AD8A6FC4}" (33) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21408:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21408:	checking data
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21408:	checking index "AutoIncIdIndex" (32)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21408:	checking index "UserIdTimeStamp" (31)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21408:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}:	21408:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}" (30) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21408:	checking table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21408:	checking data
+{973F5D5C-1D90-4944-BE8E-24B94231A174}:	7872:	integrity-check of table "{973F5D5C-1D90-4944-BE8E-24B94231A174}" (27) finishes with error 0 (0x0) after 0 seconds
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	7872:	checking table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	7872:	checking data
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	7872:	checking index "AutoIncIdIndex" (14)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	7872:	checking index "UserIdTimeStamp" (13)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	7872:	rebuilding and comparing indexes
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21408:	checking index "AutoIncIdIndex" (23)
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21408:	checking index "UserIdTimeStamp" (22)
+{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}:	7872:	integrity-check of table "{DA73FB89-2BEA-4DDC-86B8-6E048C6DA477}" (12) finishes with error 0 (0x0) after 0 seconds
+{DD6636C4-8929-4683-974E-22C046A43763}:	7872:	checking table "{DD6636C4-8929-4683-974E-22C046A43763}" (34)
+{DD6636C4-8929-4683-974E-22C046A43763}:	7872:	checking data
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21408:	rebuilding and comparing indexes
+{DD6636C4-8929-4683-974E-22C046A43763}:	7872:	checking index "AutoIncIdIndex" (38)
+{DD6636C4-8929-4683-974E-22C046A43763}:	7872:	checking index "UserIdTimeStamp" (36)
+{DD6636C4-8929-4683-974E-22C046A43763}:	7872:	rebuilding and comparing indexes
+{DD6636C4-8929-4683-974E-22C046A43763}:	7872:	integrity-check of table "{DD6636C4-8929-4683-974E-22C046A43763}" (34) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	7872:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	7872:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	7872:	checking index "AutoIncIdIndex" (26)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	7872:	checking index "UserIdTimeStamp" (25)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	7872:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}:	7872:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}" (24) finishes with error 0 (0x0) after 0 seconds
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	7872:	checking table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	7872:	checking data
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	7872:	checking index "AutoIncIdIndex" (42)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	7872:	checking index "UserIdTimeStamp" (41)
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	7872:	rebuilding and comparing indexes
+{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT:	7872:	integrity-check of table "{FEE4E14F-02A9-4550-B5CE-5FA2DA202E37}LT" (40) finishes with error 0 (0x0) after 0 seconds
+{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}:	21408:	integrity-check of table "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}" (21) finishes with error 0 (0x0) after 0 seconds
+WARNING: Database file is too big (expected 7198 pages, file is 7214 pages)
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:19:36.164 Rand:2256148845 Computer:
+scanning the database from page 1 to page 7214
+changing signature of C:\Users\admin\AppData\Local\Temp\ktm_sru_13980\SRUDB.dat
+new DB signature is:
+Create time:Create time:12/07/2026 21:19:37.392 Rand:1701251795 Computer:
+
+Repair completed. Database corruption has been repaired!
+
+
+
+***** Eseutil completed in 2 seconds
+
