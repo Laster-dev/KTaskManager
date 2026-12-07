@@ -173,8 +173,25 @@ FileVersionStrings query_file_version_strings(const std::wstring& path) {
     if (::VerQueryValueW(buffer.data(), L"\\VarFileInfo\\Translation",
                          reinterpret_cast<void**>(&trans), &trans_len) &&
         trans && trans_len >= sizeof(LangCodePage)) {
-        lang = trans[0].language;
-        cp = trans[0].code_page;
+        const size_t count = trans_len / sizeof(LangCodePage);
+        const LANGID ui_lang = ::GetUserDefaultUILanguage();
+        size_t best_idx = 0;
+        int best_score = -1;
+        for (size_t i = 0; i < count; ++i) {
+            int score = 0;
+            if (trans[i].language == ui_lang) score = 100;
+            else if (PRIMARYLANGID(trans[i].language) == PRIMARYLANGID(ui_lang)) score = 80;
+            else if (trans[i].language == 0x0804) score = 60;
+            else if (trans[i].language == 0x0409) score = 40;
+            else if (trans[i].language == 0x0000) score = 20;
+            if (trans[i].code_page == 0x04B0) score += 5; // Unicode UTF-16LE preferred
+            if (score > best_score) {
+                best_score = score;
+                best_idx = i;
+            }
+        }
+        lang = trans[best_idx].language;
+        cp = trans[best_idx].code_page;
     }
 
     auto query_str = [&](const wchar_t* field) -> std::string {

@@ -7,6 +7,8 @@
 #include <Windows.h>
 #include <Psapi.h>
 #include <appmodel.h>
+#include <dwmapi.h>
+#include <shlwapi.h>
 #include <winternl.h>
 
 namespace ktm {
@@ -134,9 +136,28 @@ std::unordered_map<uint32_t, std::vector<WindowInfo>> enumerate_visible_windows(
                 return TRUE;
             }
             LONG_PTR ex_style = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if ((ex_style & WS_EX_TOOLWINDOW) != 0) {
+            if ((ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) {
                 return TRUE;
             }
+            // Skip DWM-cloaked UWP/virtual-desktop windows (suspended Settings, CrossDevice, etc.)
+            BOOL cloaked = FALSE;
+            if (SUCCEEDED(::DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != FALSE) {
+                return TRUE;
+            }
+            RECT rc{};
+            if (!::GetWindowRect(hwnd, &rc) || (rc.right - rc.left) <= 0 || (rc.bottom - rc.top) <= 0) {
+                return TRUE;
+            }
+            wchar_t cls_buf[128]{};
+            int cls_len = ::GetClassNameW(hwnd, cls_buf, 128);
+            std::wstring_view cls(cls_buf, static_cast<size_t>(std::max(0, cls_len)));
+            if (cls == L"Progman" || cls == L"WorkerW" || cls == L"Shell_TrayWnd" ||
+                cls == L"Shell_SecondaryTrayWnd" || cls == L"DummyDWMListenerWindow" ||
+                cls == L"EdgeUiInputWndClass" || cls == L"Windows.UI.Core.CoreWindow" ||
+                cls == L"IME" || cls == L"MSCTFIME UI") {
+                return TRUE;
+            }
+
             wchar_t title_buf[256]{};
             int title_len = ::GetWindowTextW(hwnd, title_buf, 256);
             if (title_len <= 0) {
@@ -144,17 +165,90 @@ std::unordered_map<uint32_t, std::vector<WindowInfo>> enumerate_visible_windows(
             }
             DWORD pid = 0;
             ::GetWindowThreadProcessId(hwnd, &pid);
-            if (pid != 0) {
-                WindowInfo wi;
-                wi.hwnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd));
-                wi.title = win::wide_to_utf8(title_buf, title_len);
-                wi.is_responding = (::IsHungAppWindow(hwnd) == FALSE);
-                (*c->map)[pid].push_back(std::move(wi));
+            if (pid == 0) {
+                return TRUE;
             }
+
+            // Unwrap ApplicationFrameWindow: attribute UWP window to hosted CoreWindow child PID
+            if (cls == L"ApplicationFrameWindow") {
+                struct ChildSearch {
+                    DWORD host_pid;
+                    DWORD target_pid;
+                } cs{pid, 0};
+                ::EnumChildWindows(
+                    hwnd,
+                    [](HWND ch, LPARAM lp) -> BOOL {
+                        auto* s = reinterpret_cast<ChildSearch*>(lp);
+                        DWORD cpid = 0;
+                        ::GetWindowThreadProcessId(ch, &cpid);
+                        if (cpid != 0 && cpid != s->host_pid) {
+                            s->target_pid = cpid;
+                            return FALSE;
+                        }
+                        return TRUE;
+                    },
+                    reinterpret_cast<LPARAM>(&cs));
+                if (cs.target_pid == 0) {
+                    return TRUE;
+                }
+                pid = cs.target_pid;
+            }
+
+            WindowInfo wi;
+            wi.hwnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd));
+            wi.title = win::wide_to_utf8(title_buf, title_len);
+            wi.is_responding = (::IsHungAppWindow(hwnd) == FALSE);
+            (*c->map)[pid].push_back(std::move(wi));
             return TRUE;
         },
         reinterpret_cast<LPARAM>(&ctx));
     return by_pid;
+}
+
+std::string resolve_uwp_display_name(const std::string& package_full_name) {
+    if (package_full_name.empty()) return {};
+    static std::unordered_map<std::string, std::string> cache;
+    if (auto it = cache.find(package_full_name); it != cache.end()) {
+        return it->second;
+    }
+    std::string out;
+    std::wstring key_path =
+        L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\" +
+        win::utf8_to_wide(package_full_name);
+    win::UniqueRegKey pkg_key;
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER, key_path.c_str(), 0, KEY_READ, pkg_key.put()) == ERROR_SUCCESS) {
+        wchar_t val[512]{};
+        DWORD val_bytes = sizeof(val);
+        DWORD type = 0;
+        if (::RegQueryValueExW(pkg_key.get(), L"DisplayName", nullptr, &type,
+                               reinterpret_cast<LPBYTE>(val), &val_bytes) == ERROR_SUCCESS &&
+            type == REG_SZ && val[0] != L'\0') {
+            if (val[0] == L'@') {
+                wchar_t resolved[512]{};
+                if (SUCCEEDED(::SHLoadIndirectString(val, resolved, static_cast<UINT>(_countof(resolved)), nullptr)) &&
+                    resolved[0] != L'\0') {
+                    out = win::wide_to_utf8(resolved);
+                }
+            } else {
+                std::string raw = win::wide_to_utf8(val);
+                if (raw.rfind("ms-resource:", 0) != 0) {
+                    out = std::move(raw);
+                }
+            }
+        }
+    }
+    cache.emplace(package_full_name, out);
+    return out;
+}
+
+bool is_64bit_windows() noexcept {
+    static const bool x64 = []() {
+        SYSTEM_INFO si{};
+        ::GetNativeSystemInfo(&si);
+        return si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ||
+               si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64;
+    }();
+    return x64;
 }
 
 std::string query_command_line(HANDLE hproc) {
@@ -259,9 +353,11 @@ bool is_windows_system_process(const ProcessInfo& p) {
     static const std::unordered_set<std::string> kWinProcs = {
         "registry", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
         "lsass.exe", "winlogon.exe", "dwm.exe", "fontdrvhost.exe", "svchost.exe",
-        "conhost.exe", "sihost.exe", "taskhostw.exe", "ctfmon.exe", "runtimebroker.exe",
-        "shellexperiencehost.exe", "startmenuexperiencehost.exe", "searchhost.exe",
-        "explorer.exe", "audiodg.exe", "spoolsv.exe", "dllhost.exe", "wmiprvse.exe",
+        "conhost.exe", "openconsole.exe", "sihost.exe", "taskhostw.exe", "ctfmon.exe",
+        "runtimebroker.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+        "searchhost.exe", "searchindexer.exe", "explorer.exe", "applicationframehost.exe",
+        "audiodg.exe", "spoolsv.exe", "dllhost.exe", "wmiprvse.exe",
+        "aggregatorhost.exe", "securityhealthservice.exe", "securityhealthsystray.exe",
         "memory compression", "secure system", "system"
     };
     if (kWinProcs.count(lower_name) > 0) {
@@ -549,7 +645,17 @@ void ProcessCollector::collect(
                                     }
                                     sc.package_full_name = win::wide_to_utf8(pkg_buf);
                                     sc.is_immersive = !sc.package_full_name.empty();
+                                    std::string uwp_name = resolve_uwp_display_name(sc.package_full_name);
+                                    if (!uwp_name.empty()) {
+                                        sc.display_name = std::move(uwp_name);
+                                    }
                                 }
+                            }
+                        }
+
+                        if (sc.arch == ProcessArchitecture::X86 && is_64bit_windows() && !sc.display_name.empty()) {
+                            if (sc.display_name.find("(32 位)") == std::string::npos) {
+                                sc.display_name += " (32 位)";
                             }
                         }
 
@@ -610,7 +716,7 @@ void ProcessCollector::collect(
             }
         }
 
-        if (info.has_visible_window && info.pid > 4 && win::to_lower_ascii(info.name) != "explorer.exe") {
+        if (info.has_visible_window && info.pid > 4) {
             info.category = ProcessCategory::App;
         } else if (is_windows_system_process(info)) {
             info.category = ProcessCategory::Windows;
@@ -644,6 +750,38 @@ void ProcessCollector::collect(
 
 std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vector<ProcessInfo>& processes) {
     std::vector<ProcessGroup> groups;
+    std::unordered_map<uint32_t, std::size_t> pid_to_proc_idx;
+    pid_to_proc_idx.reserve(processes.size());
+    for (std::size_t i = 0; i < processes.size(); ++i) {
+        pid_to_proc_idx.emplace(processes[i].pid, i);
+    }
+
+    auto never_tree_merge = [](const std::string& lower_name) noexcept {
+        return lower_name == "svchost.exe" || lower_name == "conhost.exe" ||
+               lower_name == "dllhost.exe" || lower_name == "runtimebroker.exe" ||
+               lower_name == "backgroundtaskhost.exe" || lower_name == "explorer.exe";
+    };
+
+    auto find_group_root_pid = [&](const ProcessInfo& start) -> uint32_t {
+        uint32_t cur_pid = start.pid;
+        std::string base_lower = win::to_lower_ascii(start.name);
+        if (never_tree_merge(base_lower)) {
+            return cur_pid;
+        }
+        const ProcessInfo* cur = &start;
+        for (int depth = 0; depth < 16 && cur->parent_pid > 4 && cur->parent_pid != cur_pid; ++depth) {
+            auto pit = pid_to_proc_idx.find(cur->parent_pid);
+            if (pit == pid_to_proc_idx.end()) break;
+            const auto& parent = processes[pit->second];
+            if (win::to_lower_ascii(parent.name) != base_lower) {
+                break;
+            }
+            cur_pid = parent.pid;
+            cur = &parent;
+        }
+        return cur_pid;
+    };
+
     std::unordered_map<std::string, std::size_t> key_to_idx;
     key_to_idx.reserve(processes.size());
 
@@ -652,9 +790,10 @@ std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vect
             continue;
         }
 
+        const uint32_t root_pid = find_group_root_pid(p);
         std::string base_key = !p.package_full_name.empty()
-                                   ? win::to_lower_ascii(p.package_full_name)
-                                   : win::to_lower_ascii(p.name);
+                                   ? (win::to_lower_ascii(p.package_full_name) + "#" + std::to_string(root_pid))
+                                   : ("tree:" + std::to_string(root_pid));
         auto it = key_to_idx.find(base_key);
         if (it == key_to_idx.end()) {
             ProcessGroup g;

@@ -36,8 +36,11 @@ struct UiAppState {
     // Settings
     ktui::State<bool> is_dark{true};
     ktui::State<bool> always_on_top{false};
+    ktui::State<bool> minimize_to_tray{false};
+    ktui::State<bool> auto_elevate_on_startup{false};
     ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=None
     ktui::State<int> update_speed_idx{1};  // 0=High, 1=Normal, 2=Low, 3=Paused
+    int prev_non_paused_speed_idx = 1;
     ktui::State<int> byte_unit_idx{0};     // 0=Traditional (1024 KB/MB), 1=Binary IEC (KiB/MiB), 2=Decimal SI (1000 kB/MB)
     ktui::State<int> default_page_idx{0};
 
@@ -49,6 +52,12 @@ struct UiAppState {
     std::unordered_set<uint32_t> collapsed_tree_pids;
     std::vector<uint32_t> proc_row_pids;
     std::shared_ptr<RowIconMap> proc_row_icons = std::make_shared<RowIconMap>();
+    std::vector<bool> proc_visible_cols;
+    uint64_t proc_cols_rev = 1;
+    uint64_t proc_applied_cols_rev = 0;
+    std::vector<float> proc_col_widths;
+    int proc_sort_col = -1;
+    int proc_sort_dir = 0;
 
     // Details & Services jump-to-row state + dynamic Select Columns state
     ktui::State<uint32_t> selected_detail_pid{0};
@@ -59,6 +68,12 @@ struct UiAppState {
     std::vector<bool> detail_visible_cols;
     uint64_t detail_cols_rev = 1;
     uint64_t detail_applied_cols_rev = 0;
+    std::vector<float> detail_col_widths;
+    int detail_sort_col = -1;
+    int detail_sort_dir = 0;
+
+    // App History filter
+    ktui::State<bool> app_history_show_all{false};
 
     // Startup, Users, AppHistory & Connections icon caches & state
     std::shared_ptr<RowIconMap> app_history_row_icons = std::make_shared<RowIconMap>();
@@ -81,6 +96,11 @@ struct UiAppState {
     std::vector<std::string> gpu_slot_engines;
     ktui::State<uint64_t> gpu_slots_rev{0};
     ktui::State<float> chart_scroll_phase{0.0f};
+    ktui::State<int> perf_summary_mode{0}; // 0=完整视图, 1=左侧列表摘要, 2=右侧图表摘要
+    float saved_normal_width = 1180.0f;
+    float saved_normal_height = 760.0f;
+    bool has_saved_normal_size = false;
+    bool force_quitting = false;
 
     // Startup low-privilege InfoBar visibility
     ktui::State<bool> low_priv_infobar_open{false};
@@ -141,6 +161,11 @@ void show_file_lock_inspector_flow(UiAppState& state);
 void notify_status(const std::string& title, const ktm::Status& st);
 void relaunch_self_as_admin(UiAppState& state);
 bool copy_text_to_clipboard(const std::string& utf8_text);
+void apply_update_speed(UiAppState& state, int speed_idx);
+void toggle_pause_update_speed(UiAppState& state);
+void load_ui_config(UiAppState& state);
+void save_ui_config(UiAppState& state);
+void toggle_perf_summary_view(UiAppState& state, int mode);
 
 // Page builders
 ktui::WidgetPtr build_processes_page(UiAppState& state);

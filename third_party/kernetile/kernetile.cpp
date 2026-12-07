@@ -23186,6 +23186,9 @@ void FluentChartStyle::paint_legend(PaintContext& ctx, const Rect& area, const C
         const float tw = TextMeasure::measure_width(label, 11.5f);
         if (x + 14.0f + tw > area.max_x && i > 0) break;
         ctx.draw_rect(Rect::from_xywh(x, area.min_y + 4.0f, 8.0f, 8.0f), col, 4.0f, 0.0f);
+        if (s.dashed()) {
+            ctx.draw_rect(Rect::from_xywh(x + 1.0f, area.min_y + 7.2f, 2.5f, 1.6f), Color{0.0f, 0.0f, 0.0f, 0.55f}, 0.5f, 0.0f);
+        }
         ctx.draw_text(label, PointF{x + 12.0f, area.min_y + 1.0f}, 11.5f, theme.colors.text_secondary);
         x += 12.0f + tw + 16.0f;
     }
@@ -23395,10 +23398,42 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
                 bool horiz_run = false;
                 PointF prev_pt{};
                 PointF run_start{};
+                const bool is_dashed = s.dashed();
+                const float dash_on = std::max(1.5f, s.dash_length());
+                const float dash_off = std::max(1.5f, s.dash_gap());
+                const float dash_period = dash_on + dash_off;
+                float dash_acc = 0.0f;
                 auto emit_seg = [&](PointF a, PointF b) {
-                    if (!(b.x < plot.min_x - 4.0f && a.x < plot.min_x - 4.0f) &&
-                        !(b.x > plot.max_x + 4.0f && a.x > plot.max_x + 4.0f)) {
-                        ctx.draw_line(a, b, col, stroke_w);
+                    const bool skip = (b.x < plot.min_x - 4.0f && a.x < plot.min_x - 4.0f) ||
+                                      (b.x > plot.max_x + 4.0f && a.x > plot.max_x + 4.0f);
+                    if (!is_dashed) {
+                        if (!skip) ctx.draw_line(a, b, col, stroke_w);
+                        return;
+                    }
+                    const float seg_dx = b.x - a.x;
+                    const float seg_dy = b.y - a.y;
+                    const float seg_len = std::sqrt(seg_dx * seg_dx + seg_dy * seg_dy);
+                    if (seg_len <= 0.001f) return;
+                    if (skip) {
+                        dash_acc = std::fmod(dash_acc + seg_len, dash_period);
+                        return;
+                    }
+                    float pos = 0.0f;
+                    while (pos < seg_len - 0.001f) {
+                        const float mod = std::fmod(dash_acc, dash_period);
+                        if (mod < dash_on) {
+                            const float draw_len = std::min(dash_on - mod, seg_len - pos);
+                            const float t0 = pos / seg_len;
+                            const float t1 = (pos + draw_len) / seg_len;
+                            ctx.draw_line(PointF{a.x + seg_dx * t0, a.y + seg_dy * t0},
+                                          PointF{a.x + seg_dx * t1, a.y + seg_dy * t1}, col, stroke_w);
+                            pos += draw_len;
+                            dash_acc += draw_len;
+                        } else {
+                            const float gap_len = std::min(dash_period - mod, seg_len - pos);
+                            pos += gap_len;
+                            dash_acc += gap_len;
+                        }
                     }
                 };
                 for (size_t i = 0; i < n; ++i) {

@@ -142,6 +142,25 @@ void print_startup(const SystemSnapshot& s) {
     }
 }
 
+void print_app_history(const SystemSnapshot& s, std::size_t limit) {
+    std::printf("\n=== App History (SRUM=%s | %s | total=%zu) ===\n",
+                s.srum_loaded ? "Yes" : "No", s.srum_status.c_str(), s.app_history.size());
+    std::printf("%-30s %-12s %-12s %-5s\n", "Name", "CPU Time", "Network", "Pkg");
+    std::size_t shown = 0;
+    for (const auto& e : s.app_history) {
+        const uint64_t sec = e.cpu_time_ms / 1000ULL;
+        char tbuf[32]{};
+        std::snprintf(tbuf, sizeof(tbuf), "%llu:%02llu:%02llu",
+                      static_cast<unsigned long long>(sec / 3600ULL),
+                      static_cast<unsigned long long>((sec % 3600ULL) / 60ULL),
+                      static_cast<unsigned long long>(sec % 60ULL));
+        std::printf("%-30.30s %-12s %-12s %-5s\n",
+                    e.app_name.c_str(), tbuf, format_bytes(e.network_bytes).c_str(),
+                    e.is_packaged ? "UWP" : "Win32");
+        if (++shown >= limit) break;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -158,6 +177,7 @@ int main(int argc, char** argv) {
     bool show_perf = false;
     bool show_services = false;
     bool show_startup = false;
+    bool show_app_history = false;
     std::size_t limit = 15;
 
     if (argc <= 1) {
@@ -179,6 +199,8 @@ int main(int argc, char** argv) {
                 show_services = true;
             } else if (std::strcmp(argv[i], "--startup") == 0) {
                 show_startup = true;
+            } else if (std::strcmp(argv[i], "--app-history") == 0) {
+                show_app_history = true;
             } else if (std::strcmp(argv[i], "--limit") == 0 && i + 1 < argc) {
                 limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
             }
@@ -199,6 +221,7 @@ int main(int argc, char** argv) {
     if (show_perf) print_performance(*snap);
     if (show_services) print_services(*snap, limit);
     if (show_startup) print_startup(*snap);
+    if (show_app_history) print_app_history(*snap, limit);
 
     return 0;
 }

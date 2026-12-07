@@ -1,5 +1,7 @@
 #include "ui_state.hpp"
 
+#include <Windows.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -207,7 +209,10 @@ void sync_single_chart(ktui::RenderChart& chart, const UiAppState& state) {
         if (state.cpu_show_kernel_times.get()) {
             series.push_back(ktui::ChartSeries("内核时间", pad_history_60(perf.cpu.kernel_history))
                                  .color(color_hex(0xD83B01))
-                                 .stroke_width(1.25f)
+                                 .stroke_width(1.35f)
+                                 .dashed(true)
+                                 .dash_length(5.0f)
+                                 .dash_gap(4.0f)
                                  .fill_area(true));
         }
     } else if (sel == "battery") {
@@ -243,7 +248,10 @@ void sync_single_chart(ktui::RenderChart& chart, const UiAppState& state) {
                                  .fill_area(true));
             series.push_back(ktui::ChartSeries("发送", std::move(send))
                                  .color(color_hex(0xE89B3C))
-                                 .stroke_width(1.3f)
+                                 .stroke_width(1.4f)
+                                 .dashed(true)
+                                 .dash_length(6.0f)
+                                 .dash_gap(4.0f)
                                  .fill_area(false));
         }
     }
@@ -316,7 +324,10 @@ void sync_disk_transfer_chart(ktui::RenderChart& chart, const UiAppState& state)
             .fill_area(true),
         ktui::ChartSeries("写入", std::move(wr))
             .color(color_hex(0x9BC53D))
-            .stroke_width(1.0f)
+            .stroke_width(1.3f)
+            .dashed(true)
+            .dash_length(6.0f)
+            .dash_gap(4.0f)
             .fill_area(false)
     });
 }
@@ -702,6 +713,8 @@ bool is_single_chart_mode(const std::string& sel, bool logical_cores) {
 } // namespace
 
 ktui::WidgetPtr build_performance_page(UiAppState& state) {
+    auto last_card_click_key = std::make_shared<std::string>();
+    auto last_card_click_ts = std::make_shared<std::chrono::steady_clock::time_point>();
     auto make_device_card = [&](std::string key, std::string title, uint32_t accent_rgb,
                                 std::function<std::vector<float>(const ktm::PerformanceSnapshot&)> hist_fn,
                                 std::function<std::string(const ktm::PerformanceSnapshot&)> line1_fn,
@@ -722,66 +735,100 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     .values(std::move(vals))
             });
         };
-        return ktui::Box {
-            ktui::HStack {
-                ktui::Chart(ktui::ChartType::Waveform)
-                    .width(56.0f)
-                    .height(40.0f)
-                    .compact(true)
-                    .corner_radius(0.0f)
-                    .y_range(0.0f, 100.0f)
-                    .show_grid(false)
-                    .show_legend(false)
-                    .show_tooltip(false)
-                    .live(false)
-                    .bind(state.rev, [sync_mini](ktui::RenderChart& ch, uint64_t) {
-                        sync_mini(ch);
-                    }),
+        return ktui::ContextMenuArea {
+            ktui::Box {
+                ktui::HStack {
+                    ktui::Chart(ktui::ChartType::Waveform)
+                        .width(56.0f)
+                        .height(40.0f)
+                        .compact(true)
+                        .corner_radius(0.0f)
+                        .y_range(0.0f, 100.0f)
+                        .show_grid(false)
+                        .show_legend(false)
+                        .show_tooltip(false)
+                        .live(false)
+                        .bind(state.rev, [sync_mini](ktui::RenderChart& ch, uint64_t) {
+                            sync_mini(ch);
+                        }),
 
-                ktui::Expanded {
-                    ktui::VStack {
-                        ktui::Text(title)
-                            .font_size(13.0f)
-                            .font_weight(ktui::FontWeight::SemiBold)
-                            .overflow(ktui::TextOverflow::Ellipsis),
-                        ktui::Text("...")
-                            .font_size(11.0f)
-                            .tabular_nums(true)
-                            .overflow(ktui::TextOverflow::Ellipsis)
-                            .color(ktui::ThemeContext::current().colors.text_secondary)
-                            .bind(state.rev, [&state, line1_fn](ktui::RenderText& t, uint64_t) {
-                                if (state.snapshot) t.set_text(line1_fn(state.snapshot->performance));
-                            }),
-                        ktui::Text("")
-                            .font_size(11.0f)
-                            .tabular_nums(true)
-                            .overflow(ktui::TextOverflow::Ellipsis)
-                            .color(ktui::ThemeContext::current().colors.text_secondary)
-                            .bind(state.rev, [&state, line2_fn](ktui::RenderText& t, uint64_t) {
-                                if (state.snapshot && line2_fn) t.set_text(line2_fn(state.snapshot->performance));
-                            })
+                    ktui::Expanded {
+                        ktui::VStack {
+                            ktui::Text(title)
+                                .font_size(13.0f)
+                                .font_weight(ktui::FontWeight::SemiBold)
+                                .overflow(ktui::TextOverflow::Ellipsis),
+                            ktui::Text("...")
+                                .font_size(11.0f)
+                                .tabular_nums(true)
+                                .overflow(ktui::TextOverflow::Ellipsis)
+                                .color(ktui::ThemeContext::current().colors.text_secondary)
+                                .bind(state.rev, [&state, line1_fn](ktui::RenderText& t, uint64_t) {
+                                    if (state.snapshot) t.set_text(line1_fn(state.snapshot->performance));
+                                }),
+                            ktui::Text("")
+                                .font_size(11.0f)
+                                .tabular_nums(true)
+                                .overflow(ktui::TextOverflow::Ellipsis)
+                                .color(ktui::ThemeContext::current().colors.text_secondary)
+                                .bind(state.rev, [&state, line2_fn](ktui::RenderText& t, uint64_t) {
+                                    if (state.snapshot && line2_fn) t.set_text(line2_fn(state.snapshot->performance));
+                                })
+                        }
+                        .align_items(ktui::AlignItems::Stretch)
+                        .spacing(1.0f)
                     }
-                    .align_items(ktui::AlignItems::Stretch)
-                    .spacing(1.0f)
                 }
+                .spacing(10.0f)
+                .align_items(ktui::AlignItems::Center)
             }
-            .spacing(10.0f)
-            .align_items(ktui::AlignItems::Center)
+            .corner_radius(4.0f)
+            .padding(6.0f, 8.0f)
+            .pointer_reveal(true)
+            .bind(state.perf_selected, [key](ktui::RenderDecoratedBox& b, const std::string& cur) {
+                const bool dark = ktui::ThemeContext::current().is_dark;
+                if (cur == key) {
+                    b.set_background_color(dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
+                                                : ktui::Color{0.0f, 0.0f, 0.0f, 0.06f});
+                } else {
+                    b.set_background_color(ktui::Color::transparent());
+                }
+            })
+            .on_click([&state, key, last_card_click_key, last_card_click_ts]() {
+                const auto now = std::chrono::steady_clock::now();
+                const auto dbl_ms = static_cast<long long>(::GetDoubleClickTime());
+                const bool same_key = (*last_card_click_key == key);
+                const auto dt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - *last_card_click_ts).count();
+                state.perf_selected.set(key);
+                if (same_key && dt_ms > 0 && dt_ms <= dbl_ms) {
+                    last_card_click_key->clear();
+                    toggle_perf_summary_view(state, 1);
+                } else {
+                    *last_card_click_key = key;
+                    *last_card_click_ts = now;
+                }
+            })
         }
-        .corner_radius(4.0f)
-        .padding(6.0f, 8.0f)
-        .pointer_reveal(true)
-        .bind(state.perf_selected, [key](ktui::RenderDecoratedBox& b, const std::string& cur) {
-            const bool dark = ktui::ThemeContext::current().is_dark;
-            if (cur == key) {
-                b.set_background_color(dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
-                                            : ktui::Color{0.0f, 0.0f, 0.0f, 0.06f});
-            } else {
-                b.set_background_color(ktui::Color::transparent());
-            }
-        })
-        .on_click([&state, key]() {
+        .items_builder([&state, key]() -> std::vector<ktui::MenuFlyoutItem> {
             state.perf_selected.set(key);
+            const int sm = state.perf_summary_mode.get();
+            const int sp = state.update_speed_idx.get();
+            return {
+                ktui::MenuFlyoutItem("摘要视图 (左侧列表)")
+                    .is_checkable(true)
+                    .checked(sm == 1)
+                    .on_click([&state]() { toggle_perf_summary_view(state, 1); }),
+                ktui::MenuFlyoutItem("图形摘要视图 (右侧图表)")
+                    .is_checkable(true)
+                    .checked(sm == 2)
+                    .on_click([&state]() { toggle_perf_summary_view(state, 2); }),
+                ktui::MenuFlyoutItem("更新速度").sub_items({
+                    ktui::MenuFlyoutItem("高 (0.5 秒)").radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
+                    ktui::MenuFlyoutItem("标准 (1 秒)").radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
+                    ktui::MenuFlyoutItem("低 (2 秒)").radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
+                    ktui::MenuFlyoutItem("已暂停 (Space)").radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
+                })
+            };
         });
     };
 
@@ -1064,7 +1111,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             series.push_back(
                 ktui::ChartSeries("内核时间")
                     .color(ktui::Color{0.92f, 0.34f, 0.24f, 0.92f})
-                    .stroke_width(1.0f)
+                    .stroke_width(1.1f)
+                    .dashed(true)
+                    .dash_length(4.0f)
+                    .dash_gap(3.0f)
                     .fill_area(true)
                     .values(pad_history_60(cpu.per_core_kernel_history[core_idx]))
             );
@@ -1343,49 +1393,76 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         v.set_visible(sel.rfind("gpu:", 0) == 0);
     });
 
+    auto last_chart_click_ts = std::make_shared<std::chrono::steady_clock::time_point>();
     // Right pane fills 100% height: Header on top, Expanded chart area in middle, Stats anchored at bottom!
     auto right_pane = ktui::ContextMenuArea {
         ktui::Box {
             ktui::VStack {
-                ktui::HStack {
-                    ktui::Text("CPU")
-                        .font_size(24.0f)
-                        .font_weight(ktui::FontWeight::SemiBold)
-                        .bind(state.perf_selected, [&state](ktui::RenderText& t, const std::string&) {
-                            t.set_text(build_perf_header_title(state));
-                        }),
-                    ktui::Spacer(),
-                    ktui::Text("")
-                        .font_size(14.0f)
-                        .color(ktui::ThemeContext::current().colors.text_secondary)
-                        .bind(state.perf_selected, [&state](ktui::RenderText& t, const std::string&) {
-                            t.set_text(build_perf_header_model(state));
-                        })
-                        .bind(state.rev, [&state](ktui::RenderText& t, uint64_t) {
-                            t.set_text(build_perf_header_model(state));
-                        })
-                }.align_items(ktui::AlignItems::Center),
+                ktui::Visibility {
+                    ktui::HStack {
+                        ktui::Text("CPU")
+                            .font_size(24.0f)
+                            .font_weight(ktui::FontWeight::SemiBold)
+                            .bind(state.perf_selected, [&state](ktui::RenderText& t, const std::string&) {
+                                t.set_text(build_perf_header_title(state));
+                            }),
+                        ktui::Spacer(),
+                        ktui::Text("")
+                            .font_size(14.0f)
+                            .color(ktui::ThemeContext::current().colors.text_secondary)
+                            .bind(state.perf_selected, [&state](ktui::RenderText& t, const std::string&) {
+                                t.set_text(build_perf_header_model(state));
+                            })
+                            .bind(state.rev, [&state](ktui::RenderText& t, uint64_t) {
+                                t.set_text(build_perf_header_model(state));
+                            })
+                    }.align_items(ktui::AlignItems::Center)
+                }
+                .visible(true)
+                .bind(state.perf_summary_mode, [](ktui::RenderVisibility& v, int m) {
+                    v.set_visible(m != 2);
+                }),
 
                 ktui::Expanded {
-                    ktui::ZStack {
-                        std::move(layer_single_chart),
-                        std::move(layer_cpu_cores),
-                        std::move(layer_memory),
-                        std::move(layer_disk),
-                        std::move(layer_gpu)
-                    }.fit(ktui::StackFit::Expand)
+                    ktui::Box {
+                        ktui::ZStack {
+                            std::move(layer_single_chart),
+                            std::move(layer_cpu_cores),
+                            std::move(layer_memory),
+                            std::move(layer_disk),
+                            std::move(layer_gpu)
+                        }.fit(ktui::StackFit::Expand)
+                    }
+                    .background_color(ktui::Color::transparent())
+                    .on_click([&state, last_chart_click_ts]() {
+                        const auto now = std::chrono::steady_clock::now();
+                        const auto dbl_ms = static_cast<long long>(::GetDoubleClickTime());
+                        const auto dt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - *last_chart_click_ts).count();
+                        if (dt_ms > 0 && dt_ms <= dbl_ms) {
+                            *last_chart_click_ts = std::chrono::steady_clock::time_point{};
+                            toggle_perf_summary_view(state, 2);
+                        } else {
+                            *last_chart_click_ts = now;
+                        }
+                    })
                 },
 
-                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_win11_stats_panel(state, ctx, sz);
+                ktui::Visibility {
+                    ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                        paint_win11_stats_panel(state, ctx, sz);
+                    })
+                    .height(166.0f)
+                    .corner_radius(0.0f)
+                    .border_width(0.0f)
+                    .background_color(ktui::Color::transparent())
+                    .border_color(ktui::Color::transparent())
+                    .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
+                    .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
+                }
+                .visible(true)
+                .bind(state.perf_summary_mode, [](ktui::RenderVisibility& v, int m) {
+                    v.set_visible(m != 2);
                 })
-                .height(166.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
             }
             .align_items(ktui::AlignItems::Stretch)
             .spacing(10.0f)
@@ -1470,6 +1547,26 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     copy_text_to_clipboard(text);
                 }));
         items.push_back(ktui::MenuFlyoutItem::separator());
+        const int sm = state.perf_summary_mode.get();
+        const int sp = state.update_speed_idx.get();
+        items.push_back(
+            ktui::MenuFlyoutItem("图形摘要视图 (右侧图表)")
+                .is_checkable(true)
+                .checked(sm == 2)
+                .on_click([&state]() { toggle_perf_summary_view(state, 2); }));
+        items.push_back(
+            ktui::MenuFlyoutItem("摘要视图 (左侧列表)")
+                .is_checkable(true)
+                .checked(sm == 1)
+                .on_click([&state]() { toggle_perf_summary_view(state, 1); }));
+        items.push_back(
+            ktui::MenuFlyoutItem("更新速度").sub_items({
+                ktui::MenuFlyoutItem("高 (0.5 秒)").radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
+                ktui::MenuFlyoutItem("标准 (1 秒)").radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
+                ktui::MenuFlyoutItem("低 (2 秒)").radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
+                ktui::MenuFlyoutItem("已暂停 (Space)").radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
+            }));
+        items.push_back(ktui::MenuFlyoutItem::separator());
         items.push_back(
             ktui::MenuFlyoutItem("打开资源监视器")
                 .on_click([]() {
@@ -1478,10 +1575,40 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         return items;
     });
 
-    return ktui::SplitView(std::move(left_pane), std::move(right_pane))
-        .ratio(0.25f)
-        .min_first(220.0f)
-        .min_second(480.0f);
+    // Keep all widgets inside one permanent KTUI widget tree (never orphan BindingGroups!)
+    return ktui::HStack {
+        ktui::Visibility {
+            ktui::Box { std::move(left_pane) }
+                .width(248.0f)
+                .bind(state.perf_summary_mode, [](ktui::RenderDecoratedBox& b, int m) {
+                    b.set_width(m == 1 ? 284.0f : 248.0f);
+                })
+        }
+        .visible(true)
+        .bind(state.perf_summary_mode, [](ktui::RenderVisibility& v, int m) {
+            v.set_visible(m != 2);
+        }),
+
+        ktui::Visibility {
+            ktui::Box()
+                .width(1.0f)
+                .background_color(ktui::Color{0.5f, 0.5f, 0.5f, 0.14f})
+        }
+        .visible(true)
+        .bind(state.perf_summary_mode, [](ktui::RenderVisibility& v, int m) {
+            v.set_visible(m == 0);
+        }),
+
+        ktui::Expanded {
+            ktui::Visibility { std::move(right_pane) }
+                .visible(true)
+                .bind(state.perf_summary_mode, [](ktui::RenderVisibility& v, int m) {
+                    v.set_visible(m != 1);
+                })
+        }
+    }
+    .spacing(0.0f)
+    .align_items(ktui::AlignItems::Stretch);
 }
 
 } // namespace ktm::ui

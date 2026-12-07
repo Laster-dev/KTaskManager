@@ -1,0 +1,271 @@
+#include "ktm/config.hpp"
+
+#include "ktm/win_utils.hpp"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shlobj.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+#include <unordered_map>
+
+namespace ktm {
+
+namespace {
+
+std::string trim_copy(const std::string& s) {
+    size_t b = 0;
+    while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
+    size_t e = s.size();
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
+    return s.substr(b, e - b);
+}
+
+std::string serialize_ints(const std::vector<int>& v) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i > 0) out += ',';
+        out += std::to_string(v[i]);
+    }
+    return out;
+}
+
+std::vector<int> parse_ints(const std::string& s) {
+    std::vector<int> out;
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t comma = s.find(',', pos);
+        std::string tok = (comma == std::string::npos) ? s.substr(pos) : s.substr(pos, comma - pos);
+        tok = trim_copy(tok);
+        if (!tok.empty()) {
+            out.push_back(std::atoi(tok.c_str()));
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return out;
+}
+
+std::string serialize_floats(const std::vector<float>& v) {
+    std::string out;
+    char buf[32]{};
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i > 0) out += ',';
+        std::snprintf(buf, sizeof(buf), "%.1f", v[i]);
+        out += buf;
+    }
+    return out;
+}
+
+std::vector<float> parse_floats(const std::string& s) {
+    std::vector<float> out;
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t comma = s.find(',', pos);
+        std::string tok = (comma == std::string::npos) ? s.substr(pos) : s.substr(pos, comma - pos);
+        tok = trim_copy(tok);
+        if (!tok.empty()) {
+            out.push_back(std::strtof(tok.c_str(), nullptr));
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return out;
+}
+
+bool ensure_parent_dir(const std::wstring& file_path) {
+    const size_t slash = file_path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos || slash == 0) return true;
+    std::wstring dir = file_path.substr(0, slash);
+    const int rc = ::SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    return rc == ERROR_SUCCESS || rc == ERROR_ALREADY_EXISTS || rc == ERROR_FILE_EXISTS;
+}
+
+} // namespace
+
+std::string AppConfig::default_path() {
+    wchar_t* appdata = nullptr;
+    std::wstring base;
+    if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata)) && appdata) {
+        base = appdata;
+        ::CoTaskMemFree(appdata);
+    } else {
+        wchar_t buf[MAX_PATH]{};
+        const DWORD n = ::GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            base.assign(buf, n);
+        }
+    }
+    if (base.empty()) {
+        wchar_t temp_dir[MAX_PATH]{};
+        const DWORD n = ::GetTempPathW(MAX_PATH, temp_dir);
+        if (n > 0 && n < MAX_PATH) base.assign(temp_dir, n);
+    }
+    if (!base.empty() && base.back() != L'\\' && base.back() != L'/') {
+        base += L'\\';
+    }
+    base += L"KTaskManager\\settings.ini";
+    return win::wide_to_utf8(base);
+}
+
+AppConfig AppConfig::load(const std::string& path) {
+    AppConfig cfg;
+    const std::string actual = path.empty() ? default_path() : path;
+    const std::wstring wpath = win::utf8_to_wide(actual);
+    if (wpath.empty()) return cfg;
+
+    win::UniqueHandle h(::CreateFileW(wpath.c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!h) return cfg;
+
+    LARGE_INTEGER fsz{};
+    if (!::GetFileSizeEx(h.get(), &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > 1024 * 1024) {
+        return cfg;
+    }
+
+    std::string raw(static_cast<size_t>(fsz.QuadPart), '\0');
+    DWORD read_bytes = 0;
+    if (!::ReadFile(h.get(), raw.data(), static_cast<DWORD>(raw.size()), &read_bytes, nullptr)) {
+        return cfg;
+    }
+    raw.resize(read_bytes);
+
+    std::unordered_map<std::string, std::string> kv;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t nl = raw.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+        line = trim_copy(line);
+        if (!line.empty() && line[0] != '#' && line[0] != ';' && line[0] != '[') {
+            size_t eq = line.find('=');
+            if (eq != std::string::npos) {
+                kv[trim_copy(line.substr(0, eq))] = trim_copy(line.substr(eq + 1));
+            }
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+
+    auto get_bool = [&](const char* k, bool def) {
+        auto it = kv.find(k);
+        if (it == kv.end()) return def;
+        return it->second == "1" || it->second == "true" || it->second == "yes";
+    };
+    auto get_int = [&](const char* k, int def) {
+        auto it = kv.find(k);
+        if (it == kv.end() || it->second.empty()) return def;
+        return std::atoi(it->second.c_str());
+    };
+    auto get_float = [&](const char* k, float def) {
+        auto it = kv.find(k);
+        if (it == kv.end() || it->second.empty()) return def;
+        return std::strtof(it->second.c_str(), nullptr);
+    };
+    auto get_str = [&](const char* k, const std::string& def) {
+        auto it = kv.find(k);
+        if (it == kv.end() || it->second.empty()) return def;
+        return it->second;
+    };
+
+    cfg.is_dark = get_bool("is_dark", cfg.is_dark);
+    cfg.backdrop_idx = std::clamp(get_int("backdrop_idx", cfg.backdrop_idx), 0, 2);
+    cfg.update_speed_idx = std::clamp(get_int("update_speed_idx", cfg.update_speed_idx), 0, 3);
+    cfg.byte_unit_idx = std::clamp(get_int("byte_unit_idx", cfg.byte_unit_idx), 0, 1);
+    cfg.default_page = get_str("default_page", cfg.default_page);
+
+    cfg.always_on_top = get_bool("always_on_top", cfg.always_on_top);
+    cfg.minimize_to_tray = get_bool("minimize_to_tray", cfg.minimize_to_tray);
+    cfg.auto_elevate_on_startup = get_bool("auto_elevate_on_startup", cfg.auto_elevate_on_startup);
+
+    cfg.proc_view_mode = std::clamp(get_int("proc_view_mode", cfg.proc_view_mode), 0, 1);
+    cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
+    cfg.cpu_show_kernel_times = get_bool("cpu_show_kernel_times", cfg.cpu_show_kernel_times);
+    cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
+    cfg.perf_summary_view = get_bool("perf_summary_view", cfg.perf_summary_view);
+    cfg.perf_selected = get_str("perf_selected", cfg.perf_selected);
+    cfg.app_history_show_all = get_bool("app_history_show_all", cfg.app_history_show_all);
+
+    cfg.window_width = std::clamp(get_float("window_width", cfg.window_width), 480.0f, 3840.0f);
+    cfg.window_height = std::clamp(get_float("window_height", cfg.window_height), 360.0f, 2160.0f);
+
+    if (auto it = kv.find("proc_visible_cols"); it != kv.end()) cfg.proc_visible_cols = parse_ints(it->second);
+    if (auto it = kv.find("proc_col_widths"); it != kv.end()) cfg.proc_col_widths = parse_floats(it->second);
+    cfg.proc_sort_col = get_int("proc_sort_col", cfg.proc_sort_col);
+    cfg.proc_sort_dir = std::clamp(get_int("proc_sort_dir", cfg.proc_sort_dir), 0, 2);
+
+    if (auto it = kv.find("detail_visible_cols"); it != kv.end()) cfg.detail_visible_cols = parse_ints(it->second);
+    if (auto it = kv.find("detail_col_widths"); it != kv.end()) cfg.detail_col_widths = parse_floats(it->second);
+    cfg.detail_sort_col = get_int("detail_sort_col", cfg.detail_sort_col);
+    cfg.detail_sort_dir = std::clamp(get_int("detail_sort_dir", cfg.detail_sort_dir), 0, 2);
+
+    return cfg;
+}
+
+bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
+    const std::string actual = path.empty() ? default_path() : path;
+    const std::wstring wpath = win::utf8_to_wide(actual);
+    if (wpath.empty()) return false;
+    if (!ensure_parent_dir(wpath)) return false;
+
+    std::string body;
+    body.reserve(1024);
+    auto put = [&](const char* k, const std::string& v) {
+        body += k;
+        body += '=';
+        body += v;
+        body += "\r\n";
+    };
+
+    body += "[KTaskManager]\r\n";
+    put("is_dark", cfg.is_dark ? "1" : "0");
+    put("backdrop_idx", std::to_string(cfg.backdrop_idx));
+    put("update_speed_idx", std::to_string(cfg.update_speed_idx));
+    put("byte_unit_idx", std::to_string(cfg.byte_unit_idx));
+    put("default_page", cfg.default_page);
+
+    put("always_on_top", cfg.always_on_top ? "1" : "0");
+    put("minimize_to_tray", cfg.minimize_to_tray ? "1" : "0");
+    put("auto_elevate_on_startup", cfg.auto_elevate_on_startup ? "1" : "0");
+
+    put("proc_view_mode", std::to_string(cfg.proc_view_mode));
+    put("cpu_show_logical_cores", cfg.cpu_show_logical_cores ? "1" : "0");
+    put("cpu_show_kernel_times", cfg.cpu_show_kernel_times ? "1" : "0");
+    put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
+    put("perf_summary_view", cfg.perf_summary_view ? "1" : "0");
+    put("perf_selected", cfg.perf_selected);
+    put("app_history_show_all", cfg.app_history_show_all ? "1" : "0");
+
+    char wbuf[32]{};
+    std::snprintf(wbuf, sizeof(wbuf), "%.1f", cfg.window_width);
+    put("window_width", wbuf);
+    std::snprintf(wbuf, sizeof(wbuf), "%.1f", cfg.window_height);
+    put("window_height", wbuf);
+
+    if (!cfg.proc_visible_cols.empty()) put("proc_visible_cols", serialize_ints(cfg.proc_visible_cols));
+    if (!cfg.proc_col_widths.empty()) put("proc_col_widths", serialize_floats(cfg.proc_col_widths));
+    put("proc_sort_col", std::to_string(cfg.proc_sort_col));
+    put("proc_sort_dir", std::to_string(cfg.proc_sort_dir));
+
+    if (!cfg.detail_visible_cols.empty()) put("detail_visible_cols", serialize_ints(cfg.detail_visible_cols));
+    if (!cfg.detail_col_widths.empty()) put("detail_col_widths", serialize_floats(cfg.detail_col_widths));
+    put("detail_sort_col", std::to_string(cfg.detail_sort_col));
+    put("detail_sort_dir", std::to_string(cfg.detail_sort_dir));
+
+    win::UniqueHandle h(::CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                      nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!h) return false;
+    DWORD written = 0;
+    return ::WriteFile(h.get(), body.data(), static_cast<DWORD>(body.size()), &written, nullptr) != FALSE &&
+           written == static_cast<DWORD>(body.size());
+}
+
+} // namespace ktm

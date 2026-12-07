@@ -124,6 +124,7 @@ struct CpuPerformance {
     double total_utilization = 0.0;   // 0 - 100
     double kernel_utilization = 0.0;  // 0 - 100
     std::vector<double> per_core_utilization;
+    std::vector<uint8_t> logical_is_p_core; // non-empty only on hybrid CPUs (1=P-core, 0=E-core)
 
     uint32_t process_count = 0;
     uint32_t thread_count = 0;
@@ -291,6 +292,7 @@ struct AppHistoryEntry {
     uint64_t network_bytes = 0;
     uint64_t metered_network_bytes = 0;
     uint64_t tile_updates_bytes = 0;
+    bool is_packaged = true;
 };
 
 // ==================== Startup Apps ====================
@@ -358,6 +360,8 @@ struct SystemSnapshot {
     uint64_t timestamp_ms = 0;
     double sample_interval_sec = 0.0;
     bool is_elevated = false;
+    bool srum_loaded = false;
+    std::string srum_status;
     uint32_t last_bios_time_ms = 0;
     std::string app_history_since_date;
 

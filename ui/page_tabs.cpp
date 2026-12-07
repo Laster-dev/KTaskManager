@@ -21,14 +21,18 @@ std::string lower_copy(const std::string& s) {
 // ==================== 1. App History ====================
 
 ktui::WidgetPtr build_app_history_page(UiAppState& state) {
-    auto update_rows = [&state](ktui::RenderDataGrid& grid) {
+    auto visible_app_names = std::make_shared<std::vector<std::string>>();
+    auto update_rows = [&state, visible_app_names](ktui::RenderDataGrid& grid) {
         if (!state.snapshot) return;
+        const bool show_all = state.app_history_show_all.get();
         const std::string q = lower_copy(state.search_query.get());
         std::vector<const ktm::AppHistoryEntry*> list;
         list.reserve(state.snapshot->app_history.size());
         for (const auto& e : state.snapshot->app_history) {
+            if (!show_all && !e.is_packaged) continue;
             if (!q.empty() && lower_copy(e.app_name).find(q) == std::string::npos &&
-                lower_copy(e.package_family_name).find(q) == std::string::npos) {
+                lower_copy(e.package_family_name).find(q) == std::string::npos &&
+                lower_copy(e.publisher).find(q) == std::string::npos) {
                 continue;
             }
             list.push_back(&e);
@@ -73,9 +77,12 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
         });
 
         state.app_history_row_icons->clear();
+        visible_app_names->clear();
+        visible_app_names->reserve(list.size());
         std::vector<ktui::DataGridRow> rows;
         rows.reserve(list.size());
         for (const auto* e : list) {
+            visible_app_names->push_back(e->app_name);
             std::string aid = "apph:" + e->package_family_name;
             (*state.app_history_row_icons)[aid] = resolve_row_icon(state.engine.icon_cache(), e->icon_path);
             ktui::DataGridRow r({
@@ -113,8 +120,39 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                         .variant(ktui::ButtonVariant::Subtle)
                         .on_click([&state]() {
                             state.engine.reset_app_history();
+                        }),
+                    ktui::Visibility {
+                        ktui::HyperlinkButton("提权加载系统历史库 (SRUDB)")
+                            .on_click([&state]() { relaunch_self_as_admin(state); })
+                    }
+                    .visible(false)
+                    .bind(state.rev, [&state](ktui::RenderVisibility& v, uint64_t) {
+                        v.set_visible(state.snapshot && !state.snapshot->srum_loaded && !state.snapshot->is_elevated);
+                    }),
+                    ktui::Visibility {
+                        ktui::Text("")
+                            .font_size(12.0f)
+                            .color(ktui::ThemeContext::current().colors.text_secondary)
+                            .bind(state.rev, [&state](ktui::RenderText& t, uint64_t) {
+                                if (state.snapshot && !state.snapshot->srum_status.empty()) {
+                                    t.set_text(state.snapshot->srum_status);
+                                }
+                            })
+                    }
+                    .visible(false)
+                    .bind(state.rev, [&state](ktui::RenderVisibility& v, uint64_t) {
+                        v.set_visible(state.snapshot && !state.snapshot->srum_loaded &&
+                                      state.snapshot->is_elevated && !state.snapshot->srum_status.empty());
+                    }),
+                    ktui::Spacer(),
+                    ktui::Checkbox("显示所有进程的历史记录")
+                        .checked(state.app_history_show_all.get())
+                        .on_change([&state](bool v) {
+                            state.app_history_show_all.set(v);
                         })
                 }
+                .align_items(ktui::AlignItems::Center)
+                .spacing(12.0f)
             }
             .spacing(2.0f)
             .align_items(ktui::AlignItems::FlexStart)
@@ -132,11 +170,10 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                 .row_height(30.0f)
                 .tabular_nums(true)
                 .style(RealIconDataGridStyle(state.app_history_row_icons))
-                .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
+                .context_menu_builder([&state, visible_app_names](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
                     std::string app_name;
-                    if (state.snapshot && ev.orig_row >= 0 &&
-                        static_cast<size_t>(ev.orig_row) < state.snapshot->app_history.size()) {
-                        app_name = state.snapshot->app_history[static_cast<size_t>(ev.orig_row)].app_name;
+                    if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < visible_app_names->size()) {
+                        app_name = (*visible_app_names)[static_cast<size_t>(ev.vis_row)];
                     }
                     std::vector<ktui::MenuFlyoutItem> items;
                     if (!app_name.empty()) {
@@ -152,6 +189,7 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                 })
                 .bind(state.rev, [update_rows](ktui::RenderDataGrid& g, uint64_t) { update_rows(g); })
                 .bind(state.search_query, [update_rows](ktui::RenderDataGrid& g, const std::string&) { update_rows(g); })
+                .bind(state.app_history_show_all, [update_rows](ktui::RenderDataGrid& g, bool) { update_rows(g); })
         }
     }
     .align_items(ktui::AlignItems::Stretch)
@@ -296,6 +334,7 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                 })
                 .bind(state.rev, [update_rows](ktui::RenderDataGrid& g, uint64_t) { update_rows(g); })
                 .bind(state.search_query, [update_rows](ktui::RenderDataGrid& g, const std::string&) { update_rows(g); })
+                .bind(state.app_history_show_all, [update_rows](ktui::RenderDataGrid& g, bool) { update_rows(g); })
         }
     }
     .align_items(ktui::AlignItems::Stretch)
@@ -691,6 +730,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                                 if (state.app) {
                                     state.app->set_theme(dark ? ktui::Theme::dark() : ktui::Theme::light());
                                 }
+                                save_ui_config(state);
                             })
                             .bind_two_way(state.is_dark)
                     ),
@@ -714,12 +754,34 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                             if (state.window && idx >= 0 && idx < 3) {
                                 state.window->set_backdrop(kMap[idx]);
                             }
+                            save_ui_config(state);
                         })
                         .bind_two_way(state.backdrop_idx)
                     ),
 
+                ktui::SettingsCard("默认起始页")
+                    .description("启动任务管理器时默认打开的页面")
+                    .child(
+                        ktui::ComboBox {
+                            ktui::ComboBoxItem("进程"),
+                            ktui::ComboBoxItem("性能"),
+                            ktui::ComboBoxItem("应用历史记录"),
+                            ktui::ComboBoxItem("启动应用"),
+                            ktui::ComboBoxItem("用户"),
+                            ktui::ComboBoxItem("详细信息"),
+                            ktui::ComboBoxItem("服务"),
+                            ktui::ComboBoxItem("连接")
+                        }
+                        .selected_index(state.default_page_idx.get())
+                        .width(165.0f)
+                        .on_change([&state](int, const std::string&) {
+                            save_ui_config(state);
+                        })
+                        .bind_two_way(state.default_page_idx)
+                    ),
+
                 ktui::SettingsCard("实时更新速度")
-                    .description("控制任务管理器内核采样频率（与系统任务管理器一致）")
+                    .description("控制任务管理器内核采样频率（也可按 Space 键快速暂停/恢复）")
                     .child(
                         ktui::ComboBox {
                             ktui::ComboBoxItem("高 (0.5 秒)"),
@@ -730,15 +792,8 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .selected_index(state.update_speed_idx.get())
                         .width(165.0f)
                         .on_change([&state](int idx, const std::string&) {
-                            static constexpr ktm::UpdateSpeed kSpeeds[] = {
-                                ktm::UpdateSpeed::High,
-                                ktm::UpdateSpeed::Normal,
-                                ktm::UpdateSpeed::Low,
-                                ktm::UpdateSpeed::Paused
-                            };
-                            if (idx >= 0 && idx < 4) {
-                                state.engine.set_update_speed(kSpeeds[idx]);
-                            }
+                            apply_update_speed(state, idx);
+                            save_ui_config(state);
                         })
                         .bind_two_way(state.update_speed_idx)
                     ),
@@ -756,6 +811,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .on_change([&state](int idx, const std::string&) {
                             set_byte_unit_mode(idx);
                             state.rev.set(state.rev.get() + 1);
+                            save_ui_config(state);
                         })
                         .bind_two_way(state.byte_unit_idx)
                     ),
@@ -791,8 +847,31 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                                     state.window->set_always_on_top(on);
                                     state.window->request_redraw();
                                 }
+                                save_ui_config(state);
                             })
                             .bind_two_way(state.always_on_top)
+                    ),
+
+                ktui::SettingsCard("关闭时最小化到系统托盘")
+                    .description("点击关闭按钮时隐藏至通知区域托盘图标，可在托盘菜单彻底退出")
+                    .child(
+                        ktui::ToggleSwitch()
+                            .checked(state.minimize_to_tray.get())
+                            .on_change([&state](bool) {
+                                save_ui_config(state);
+                            })
+                            .bind_two_way(state.minimize_to_tray)
+                    ),
+
+                ktui::SettingsCard("启动时自动提权运行")
+                    .description("若当前为标准用户启动，则自动尝试以管理员身份启动")
+                    .child(
+                        ktui::ToggleSwitch()
+                            .checked(state.auto_elevate_on_startup.get())
+                            .on_change([&state](bool) {
+                                save_ui_config(state);
+                            })
+                            .bind_two_way(state.auto_elevate_on_startup)
                     ),
 
                 ktui::SettingsCard("权限状态")
@@ -803,6 +882,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                             .variant(elevated ? ktui::ButtonVariant::Subtle : ktui::ButtonVariant::Accent)
                             .disabled(elevated)
                             .on_click([&state]() {
+                                save_ui_config(state);
                                 relaunch_self_as_admin(state);
                             })
                     ),

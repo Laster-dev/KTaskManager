@@ -7,6 +7,7 @@
 
 #include <Windows.h>
 #include <shellapi.h>
+#include <wincodec.h>
 
 namespace ktm {
 
@@ -102,17 +103,95 @@ RgbaImagePtr hicon_to_rgba(HICON hicon, int target_dim = 0) {
     return result;
 }
 
+RgbaImagePtr decode_image_wic(const std::wstring& wpath, int target_dim) {
+    if (wpath.empty()) return nullptr;
+    HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool need_uninit = (co_hr == S_OK || co_hr == S_FALSE);
+
+    IWICImagingFactory* factory = nullptr;
+    HRESULT hr = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&factory));
+    RgbaImagePtr out;
+    if (SUCCEEDED(hr) && factory) {
+        IWICBitmapDecoder* decoder = nullptr;
+        hr = factory->CreateDecoderFromFilename(wpath.c_str(), nullptr, GENERIC_READ,
+                                                WICDecodeMetadataCacheOnDemand, &decoder);
+        if (SUCCEEDED(hr) && decoder) {
+            IWICBitmapFrameDecode* frame = nullptr;
+            if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+                UINT src_w = 0, src_h = 0;
+                frame->GetSize(&src_w, &src_h);
+                IWICBitmapSource* source = frame;
+                source->AddRef();
+
+                if (target_dim > 0 && (src_w != static_cast<UINT>(target_dim) || src_h != static_cast<UINT>(target_dim))) {
+                    IWICBitmapScaler* scaler = nullptr;
+                    if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) && scaler) {
+                        if (SUCCEEDED(scaler->Initialize(source, static_cast<UINT>(target_dim),
+                                                         static_cast<UINT>(target_dim),
+                                                         WICBitmapInterpolationModeFant))) {
+                            source->Release();
+                            source = scaler;
+                        } else {
+                            scaler->Release();
+                        }
+                    }
+                }
+
+                IWICFormatConverter* conv = nullptr;
+                if (SUCCEEDED(factory->CreateFormatConverter(&conv)) && conv) {
+                    if (SUCCEEDED(conv->Initialize(source, GUID_WICPixelFormat32bppRGBA,
+                                                   WICBitmapDitherTypeNone, nullptr, 0.0,
+                                                   WICBitmapPaletteTypeCustom))) {
+                        UINT w = 0, h = 0;
+                        conv->GetSize(&w, &h);
+                        if (w > 0 && h > 0 && w <= 512 && h <= 512) {
+                            auto img = std::make_shared<RgbaImage>();
+                            img->width = static_cast<int>(w);
+                            img->height = static_cast<int>(h);
+                            img->pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+                            if (SUCCEEDED(conv->CopyPixels(nullptr, w * 4,
+                                                           static_cast<UINT>(img->pixels.size()),
+                                                           img->pixels.data()))) {
+                                out = std::move(img);
+                            }
+                        }
+                    }
+                    conv->Release();
+                }
+                source->Release();
+                frame->Release();
+            }
+            decoder->Release();
+        }
+        factory->Release();
+    }
+    if (need_uninit) {
+        ::CoUninitialize();
+    }
+    return out;
+}
+
 RgbaImagePtr extract_file_icon_rgba(const std::wstring& wpath, bool large_icon) {
     if (wpath.empty()) {
         return nullptr;
     }
-    // Primary: ExtractIconExW reads PE icon resources directly without initializing
-    // the full Explorer/Shell32/windows.storage COM stack (10x faster, ~15MB less RAM).
-    // Always normalize extracted icon size to Windows small/large icon metrics
-    // (16x16 / 32x32 at 100% DPI) so EXEs that only embed 32x32/48x48 icons never bloat rows.
     const int target_dim = large_icon
         ? std::max(32, ::GetSystemMetrics(SM_CXICON))
         : std::max(16, ::GetSystemMetrics(SM_CXSMICON));
+
+    if (wpath.size() >= 4) {
+        std::wstring ext = wpath.substr(wpath.size() - 4);
+        for (wchar_t& ch : ext) {
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+        if (ext == L".png" || ext == L".jpg" || ext == L".bmp") {
+            if (auto wic = decode_image_wic(wpath, target_dim)) {
+                return wic;
+            }
+        }
+    }
+
     HICON hicon = nullptr;
     UINT extracted = large_icon
                          ? ::ExtractIconExW(wpath.c_str(), 0, &hicon, nullptr, 1)

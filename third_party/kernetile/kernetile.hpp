@@ -43826,6 +43826,7 @@ public:
     void insert_column(size_t index, DataGridColumn col);
     bool erase_column(size_t index);
     [[nodiscard]] const std::vector<DataGridColumn>& columns() const noexcept { return m_columns; }
+    [[nodiscard]] const std::vector<float>& column_widths() const noexcept { return m_col_widths; }
     [[nodiscard]] const std::vector<std::vector<std::string>>& rows() const noexcept { return m_rows; }
     [[nodiscard]] const std::vector<DataGridRowVisual>& row_visuals() const noexcept { return m_row_visuals; }
     [[nodiscard]] const std::vector<size_t>& row_order() const noexcept { return m_order; }
@@ -43951,6 +43952,17 @@ public:
     }
     [[nodiscard]] int sorted_column() const noexcept { return m_sort_col; }
     [[nodiscard]] DataGridSortDirection sort_direction() const noexcept { return m_sort_dir; }
+    void set_sort_state(int col, DataGridSortDirection dir) {
+        if (col < 0 || static_cast<size_t>(col) >= m_columns.size() || dir == DataGridSortDirection::None) {
+            m_sort_col = -1;
+            m_sort_dir = DataGridSortDirection::None;
+        } else {
+            m_sort_col = col;
+            m_sort_dir = dir;
+        }
+        rebuild_row_order_preserve_sort();
+        mark_needs_paint();
+    }
     [[nodiscard]] int selected_row() const noexcept { return m_selected_orig_row; }
     [[nodiscard]] size_t selected_count() const noexcept { return m_selected_count; }
     [[nodiscard]] std::vector<size_t> selected_rows() const {
@@ -49136,6 +49148,9 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.color, color, Color) ///< 前景色 / 文本或分割线颜色
     KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.stroke_width, stroke_width, float) ///< SVG 路径或环形弧线描边宽度
     KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.fill_area, fill_area, bool)
+    KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.dashed, dashed, bool) ///< 是否采用虚线绘制（如任务管理器读取/写入、接收/发送区分）
+    KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.dash_length, dash_length, float)
+    KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.dash_gap, dash_gap, float)
 
     ChartSeries& values(std::initializer_list<float> list) & {
         m_props.values.assign(list.begin(), list.end());
@@ -49152,6 +49167,9 @@ public:
     [[nodiscard]] Color color() const noexcept { return m_props.color; }
     [[nodiscard]] float stroke_width() const noexcept { return m_props.stroke_width; }
     [[nodiscard]] bool fill_area() const noexcept { return m_props.fill_area; }
+    [[nodiscard]] bool dashed() const noexcept { return m_props.dashed; }
+    [[nodiscard]] float dash_length() const noexcept { return m_props.dash_length; }
+    [[nodiscard]] float dash_gap() const noexcept { return m_props.dash_gap; }
 
     bool operator==(const ChartSeries&) const = default;
 
@@ -49162,6 +49180,9 @@ private:
         Color color{0.0f, 0.0f, 0.0f, -1.0f};
         float stroke_width{2.0f};
         bool fill_area{false};
+        bool dashed{false};
+        float dash_length{5.0f};
+        float dash_gap{4.0f};
 
         bool operator==(const Props&) const = default;
     } m_props;

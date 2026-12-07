@@ -213,6 +213,8 @@ struct TaskManagerEngine::Impl {
         snap->process_groups = cached_groups;
         snap->performance = cached_perf;
         snap->app_history = cached_app_history;
+        snap->srum_loaded = app_history_collector.is_srum_loaded();
+        snap->srum_status = app_history_collector.srum_status();
         snap->startup_apps = cached_startup;
         snap->users = cached_users;
         snap->services = cached_services;

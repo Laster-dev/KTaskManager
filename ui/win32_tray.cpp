@@ -19,6 +19,10 @@ constexpr UINT kCmdShow = 40001;
 constexpr UINT kCmdToggleHide = 40002;
 constexpr UINT kCmdTopmost = 40003;
 constexpr UINT kCmdExit = 40004;
+constexpr UINT kCmdSpeedHigh = 40010;
+constexpr UINT kCmdSpeedNormal = 40011;
+constexpr UINT kCmdSpeedLow = 40012;
+constexpr UINT kCmdSpeedPaused = 40013;
 
 void blend_pixel_bgra(unsigned char* px, uint8_t r, uint8_t g, uint8_t b, uint8_t a) noexcept {
     // Premultiplied BGRA (Windows 32bpp DIB / CreateIconIndirect)
@@ -268,6 +272,15 @@ void SystemTrayIcon::show_context_menu() {
     ::SetMenuDefaultItem(menu, kCmdShow, FALSE);
     ::AppendMenuW(menu, MF_STRING, kCmdToggleHide, visible ? L"隐藏到托盘" : L"恢复显示窗口");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    HMENU speed_menu = ::CreatePopupMenu();
+    if (speed_menu) {
+        const int cur_speed = callbacks_.get_update_speed ? callbacks_.get_update_speed(callbacks_.user_data) : 1;
+        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 0 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedHigh, L"高 (0.5 秒)");
+        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 1 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedNormal, L"标准 (1 秒)");
+        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 2 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedLow, L"低 (2 秒)");
+        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 3 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedPaused, L"已暂停");
+        ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(speed_menu), L"更新速度");
+    }
     ::AppendMenuW(menu, MF_STRING | (topmost ? MF_CHECKED : MF_UNCHECKED), kCmdTopmost, L"始终在最前面");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, kCmdExit, L"退出任务管理器");
@@ -340,6 +353,14 @@ LRESULT SystemTrayIcon::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             case kCmdTopmost:
                 if (callbacks_.on_toggle_topmost) {
                     callbacks_.on_toggle_topmost(callbacks_.user_data);
+                }
+                return 0;
+            case kCmdSpeedHigh:
+            case kCmdSpeedNormal:
+            case kCmdSpeedLow:
+            case kCmdSpeedPaused:
+                if (callbacks_.on_set_update_speed) {
+                    callbacks_.on_set_update_speed(callbacks_.user_data, static_cast<int>(cmd - kCmdSpeedHigh));
                 }
                 return 0;
             case kCmdExit:

@@ -1,5 +1,7 @@
 #include "ui_state.hpp"
 
+#include <Windows.h>
+
 #include <algorithm>
 #include <cstdio>
 
@@ -105,12 +107,19 @@ constexpr DetailColumnDef kDetailCols[] = {
 constexpr size_t kDetailColCount = sizeof(kDetailCols) / sizeof(kDetailCols[0]);
 
 void ensure_detail_cols_init(UiAppState& state) {
-    if (state.detail_visible_cols.size() == kDetailColCount) return;
-    state.detail_visible_cols.resize(kDetailColCount);
-    for (size_t i = 0; i < kDetailColCount; ++i) {
-        state.detail_visible_cols[i] = kDetailCols[i].default_on;
+    if (state.detail_visible_cols.size() != kDetailColCount) {
+        state.detail_visible_cols.resize(kDetailColCount);
+        for (size_t i = 0; i < kDetailColCount; ++i) {
+            state.detail_visible_cols[i] = kDetailCols[i].default_on;
+        }
     }
     state.detail_visible_cols[0] = true; // Name always visible
+    if (state.detail_col_widths.size() != kDetailColCount) {
+        state.detail_col_widths.resize(kDetailColCount);
+        for (size_t i = 0; i < kDetailColCount; ++i) {
+            state.detail_col_widths[i] = kDetailCols[i].width;
+        }
+    }
 }
 
 std::vector<size_t> active_detail_col_indices(const UiAppState& state) {
@@ -128,8 +137,11 @@ std::vector<ktui::DataGridColumn> build_detail_grid_columns(const UiAppState& st
     cols.reserve(indices.size());
     for (size_t idx : indices) {
         const auto& d = kDetailCols[idx];
+        float w = (idx < state.detail_col_widths.size() && state.detail_col_widths[idx] >= 36.0f)
+                      ? state.detail_col_widths[idx]
+                      : d.width;
         ktui::DataGridColumn c(d.title);
-        c.width(d.width).sortable(true).numeric(d.numeric);
+        c.width(w).sortable(true).numeric(d.numeric);
         cols.push_back(std::move(c));
     }
     return cols;
@@ -155,6 +167,15 @@ const char* prio_label(ktm::ProcessPriority p) noexcept {
     }
 }
 
+std::string short_user_name(const std::string& full) {
+    if (full.empty()) return "-";
+    const size_t slash = full.find_last_of('\\');
+    if (slash != std::string::npos && slash + 1 < full.size()) {
+        return full.substr(slash + 1);
+    }
+    return full;
+}
+
 std::string format_detail_cell(const ktm::ProcessInfo& p, DetailColId id) {
     char buf[32]{};
     switch (id) {
@@ -163,7 +184,7 @@ std::string format_detail_cell(const ktm::ProcessInfo& p, DetailColId id) {
         case DetailColId::ParentPid:         return std::to_string(p.parent_pid);
         case DetailColId::SessionId:         return std::to_string(p.session_id);
         case DetailColId::Status:            return proc_status_label(p.status);
-        case DetailColId::UserName:          return p.user_name.empty() ? "-" : p.user_name;
+        case DetailColId::UserName:          return short_user_name(p.user_name);
         case DetailColId::Cpu:
             std::snprintf(buf, sizeof(buf), "%02d", static_cast<int>(p.cpu_percent + 0.5));
             return buf;
@@ -218,7 +239,7 @@ int compare_detail_col(const ktm::ProcessInfo& a, const ktm::ProcessInfo& b, Det
         case DetailColId::ParentPid:         return cmp_u64(a.parent_pid, b.parent_pid);
         case DetailColId::SessionId:         return cmp_u64(a.session_id, b.session_id);
         case DetailColId::Status:            return cmp_u64(static_cast<uint64_t>(a.status), static_cast<uint64_t>(b.status));
-        case DetailColId::UserName:          return cmp_str(a.user_name, b.user_name);
+        case DetailColId::UserName:          return cmp_str(short_user_name(a.user_name), short_user_name(b.user_name));
         case DetailColId::Cpu:               return cmp_dbl(a.cpu_percent, b.cpu_percent);
         case DetailColId::CpuTime:           return cmp_u64(a.cpu_time_100ns, b.cpu_time_100ns);
         case DetailColId::PrivateWorkingSet: return cmp_u64(a.private_working_set_bytes, b.private_working_set_bytes);
@@ -295,27 +316,51 @@ void show_select_columns_dialog(UiAppState& state) {
                 state.detail_visible_cols[0] = true;
                 ++state.detail_cols_rev;
                 state.rev.set(state.rev.get() + 1);
+                save_ui_config(state);
             } else if (res == ktui::ContentDialogResult::Secondary) {
                 state.detail_visible_cols.clear();
                 ensure_detail_cols_init(state);
                 ++state.detail_cols_rev;
                 state.rev.set(state.rev.get() + 1);
+                save_ui_config(state);
             }
         })
         .show();
 }
 
-void update_details_grid(UiAppState& state, ktui::RenderDataGrid& grid) {
+void update_details_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool allow_freeze) {
     if (!state.snapshot) return;
     ensure_detail_cols_init(state);
 
-    if (state.detail_applied_cols_rev != state.detail_cols_rev) {
+    const bool cols_changed = (state.detail_applied_cols_rev != state.detail_cols_rev);
+    auto active_cols = active_detail_col_indices(state);
+    if (!cols_changed) {
+        const auto& widths = grid.column_widths();
+        if (widths.size() == active_cols.size()) {
+            for (size_t i = 0; i < active_cols.size(); ++i) {
+                state.detail_col_widths[active_cols[i]] = widths[i];
+            }
+        }
+        state.detail_sort_col = grid.sorted_column();
+        state.detail_sort_dir = static_cast<int>(grid.sort_direction());
+    } else {
         grid.set_columns(build_detail_grid_columns(state));
         state.detail_applied_cols_rev = state.detail_cols_rev;
+        active_cols = active_detail_col_indices(state);
+        if (state.detail_sort_col >= 0 && static_cast<size_t>(state.detail_sort_col) < active_cols.size() &&
+            state.detail_sort_dir > 0 && state.detail_sort_dir <= 2) {
+            grid.set_sort_state(state.detail_sort_col, static_cast<ktui::DataGridSortDirection>(state.detail_sort_dir));
+        }
+    }
+
+    // Native Task Manager parity: hold Ctrl to freeze list ordering & additions/removals
+    const bool ctrl_held = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (allow_freeze && ctrl_held && !cols_changed && !state.detail_row_pids.empty() &&
+        state.pending_select_detail_pid == 0) {
+        return;
     }
 
     const auto& snap = *state.snapshot;
-    const auto active_cols = active_detail_col_indices(state);
 
     const int scol = grid.sorted_column();
     const auto sdir = grid.sort_direction();
@@ -395,18 +440,20 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                 state.selected_detail_pid.set(state.detail_row_pids[idx]);
             }
         })
-        .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
-            std::vector<ktui::MenuFlyoutItem> items;
-            items.reserve(ev.default_items.size() + 2);
-            items.push_back(ktui::MenuFlyoutItem("选择列...")
-                .on_click([&state]() { show_select_columns_dialog(state); }));
-            if (!ev.default_items.empty()) {
-                items.push_back(ktui::MenuFlyoutItem::separator());
-                for (const auto& it : ev.default_items) {
-                    items.push_back(it);
-                }
-            }
-            return items;
+        .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent&) -> std::vector<ktui::MenuFlyoutItem> {
+            return {
+                ktui::MenuFlyoutItem("选择列...")
+                    .on_click([&state]() { show_select_columns_dialog(state); }),
+                ktui::MenuFlyoutItem("恢复默认列")
+                    .on_click([&state]() {
+                        state.detail_visible_cols.clear();
+                        state.detail_col_widths.clear();
+                        ensure_detail_cols_init(state);
+                        ++state.detail_cols_rev;
+                        state.rev.set(state.rev.get() + 1);
+                        save_ui_config(state);
+                    })
+            };
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
             uint32_t pid = state.selected_detail_pid.get();
@@ -422,6 +469,7 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
             std::string pname = proc ? proc->name : ("PID " + std::to_string(pid));
             std::string ppath = proc ? proc->image_path : "";
             bool is_eff = proc ? proc->is_efficiency_mode : false;
+            bool is_uac = proc ? proc->is_uac_virtualized : false;
             auto cur_prio = proc ? proc->priority : ktm::ProcessPriority::Unknown;
 
             auto make_prio_item = [&](const char* label, ktm::ProcessPriority p) {
@@ -461,6 +509,12 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                     .on_click([pid, is_eff]() {
                         notify_status("效率模式", ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
                     }),
+                ktui::MenuFlyoutItem("UAC 虚拟化")
+                    .is_checkable(true)
+                    .checked(is_uac)
+                    .on_click([pid, is_uac]() {
+                        notify_status("UAC 虚拟化", ktm::ProcessController::set_uac_virtualization(pid, !is_uac));
+                    }),
                 ktui::MenuFlyoutItem::separator(),
                 ktui::MenuFlyoutItem("暂停进程")
                     .on_click([pid]() { notify_status("暂停进程", ktm::ProcessController::suspend_process(pid)); }),
@@ -485,10 +539,10 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
             };
         })
         .bind(state.rev, [&state](ktui::RenderDataGrid& n, uint64_t) {
-            update_details_grid(state, n);
+            update_details_grid(state, n, true);
         })
         .bind(state.search_query, [&state](ktui::RenderDataGrid& n, const std::string&) {
-            update_details_grid(state, n);
+            update_details_grid(state, n, false);
         });
 
     return std::move(grid);

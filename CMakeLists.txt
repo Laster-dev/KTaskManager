@@ -60,6 +60,7 @@ add_library(ktm_core STATIC
     core/src/elevated_privilege_launcher.cpp
     core/src/query.cpp
     core/src/engine.cpp
+    core/src/config.cpp
 )
 
 target_include_directories(ktm_core PUBLIC
@@ -82,9 +83,12 @@ target_link_libraries(ktm_core PUBLIC
     powrprof
     setupapi
     user32
+    dwmapi
     wlanapi
     ws2_32
     uuid
+    shlwapi
+    windowscodecs
 )
 
 # ==================== ktm_cli (Diagnostic CLI Tool) ====================

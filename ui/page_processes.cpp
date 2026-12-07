@@ -1,5 +1,7 @@
 #include "ui_state.hpp"
 
+#include <Windows.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <unordered_map>
@@ -8,22 +10,308 @@ namespace ktm::ui {
 
 namespace {
 
-ktm::ProcessSortColumn map_proc_col(int col) noexcept {
-    switch (col) {
-        case 0: return ktm::ProcessSortColumn::Name;
-        case 1: return ktm::ProcessSortColumn::Status;
-        case 2: return ktm::ProcessSortColumn::Cpu;
-        case 3: return ktm::ProcessSortColumn::Memory;
-        case 4: return ktm::ProcessSortColumn::Disk;
-        case 5: return ktm::ProcessSortColumn::Network;
-        case 6: return ktm::ProcessSortColumn::Gpu;
-        default: return ktm::ProcessSortColumn::Cpu;
+enum class ProcColId : uint8_t {
+    Name = 0,
+    Pid,
+    Type,
+    Status,
+    Publisher,
+    ImageName,
+    CommandLine,
+    Cpu,
+    Memory,
+    Disk,
+    Network,
+    Gpu,
+    PowerUsage
+};
+
+struct ProcColMeta {
+    ProcColId id;
+    const char* title;
+    float width;
+    bool numeric;
+    bool has_summary;
+    bool default_on;
+};
+
+constexpr ProcColMeta kProcCols[] = {
+    {ProcColId::Name,        "名称",         250.0f, false, false, true},
+    {ProcColId::Pid,         "PID",           74.0f, true,  false, false},
+    {ProcColId::Type,        "类型",          92.0f, false, false, false},
+    {ProcColId::Status,      "状态",         100.0f, false, false, true},
+    {ProcColId::Publisher,   "发布者",       156.0f, false, false, false},
+    {ProcColId::ImageName,   "进程名称",     146.0f, false, false, false},
+    {ProcColId::CommandLine, "命令行",       240.0f, false, false, false},
+    {ProcColId::Cpu,         "CPU",           84.0f, true,  true,  true},
+    {ProcColId::Memory,      "内存",         100.0f, true,  true,  true},
+    {ProcColId::Disk,        "磁盘",          94.0f, true,  true,  true},
+    {ProcColId::Network,     "网络",          94.0f, true,  true,  true},
+    {ProcColId::Gpu,         "GPU",           80.0f, true,  true,  true},
+    {ProcColId::PowerUsage,  "电源使用情况", 100.0f, false, false, true},
+};
+
+constexpr size_t kProcColCount = sizeof(kProcCols) / sizeof(kProcCols[0]);
+
+std::string lower_copy(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
+const char* category_label(ktm::ProcessCategory cat) noexcept {
+    switch (cat) {
+        case ktm::ProcessCategory::App:        return "应用";
+        case ktm::ProcessCategory::Background: return "后台进程";
+        case ktm::ProcessCategory::Windows:    return "Windows 进程";
+        default:                               return "-";
+    }
+}
+
+void ensure_proc_cols_init(UiAppState& state) {
+    if (state.proc_visible_cols.size() != kProcColCount) {
+        state.proc_visible_cols.resize(kProcColCount);
+        for (size_t i = 0; i < kProcColCount; ++i) {
+            state.proc_visible_cols[i] = kProcCols[i].default_on;
+        }
+    }
+    state.proc_visible_cols[0] = true; // Name always visible
+    if (state.proc_col_widths.size() != kProcColCount) {
+        state.proc_col_widths.resize(kProcColCount);
+        for (size_t i = 0; i < kProcColCount; ++i) {
+            state.proc_col_widths[i] = kProcCols[i].width;
+        }
+    }
+}
+
+std::vector<size_t> active_proc_col_indices(const UiAppState& state) {
+    std::vector<size_t> out;
+    out.push_back(0);
+    for (size_t i = 1; i < kProcColCount && i < state.proc_visible_cols.size(); ++i) {
+        if (state.proc_visible_cols[i]) out.push_back(i);
+    }
+    return out;
+}
+
+std::vector<ktui::DataGridColumn> build_proc_grid_columns(const UiAppState& state) {
+    std::vector<ktui::DataGridColumn> cols;
+    const auto active = active_proc_col_indices(state);
+    cols.reserve(active.size());
+    for (size_t idx : active) {
+        const auto& m = kProcCols[idx];
+        float w = (idx < state.proc_col_widths.size() && state.proc_col_widths[idx] >= 36.0f)
+                      ? state.proc_col_widths[idx]
+                      : m.width;
+        ktui::DataGridColumn c(m.title);
+        c.width(w).sortable(true).numeric(m.numeric);
+        if (m.has_summary) {
+            c.summary("0%");
+        }
+        cols.push_back(std::move(c));
+    }
+    return cols;
+}
+
+ktm::ProcessSortColumn map_proc_col_id(ProcColId cid) noexcept {
+    switch (cid) {
+        case ProcColId::Name:        return ktm::ProcessSortColumn::Name;
+        case ProcColId::Pid:         return ktm::ProcessSortColumn::Pid;
+        case ProcColId::Status:      return ktm::ProcessSortColumn::Status;
+        case ProcColId::Cpu:         return ktm::ProcessSortColumn::Cpu;
+        case ProcColId::Memory:      return ktm::ProcessSortColumn::Memory;
+        case ProcColId::Disk:        return ktm::ProcessSortColumn::Disk;
+        case ProcColId::Network:     return ktm::ProcessSortColumn::Network;
+        case ProcColId::Gpu:         return ktm::ProcessSortColumn::Gpu;
+        default:                     return ktm::ProcessSortColumn::Name;
+    }
+}
+
+bool needs_custom_group_sort(ProcColId cid) noexcept {
+    return cid == ProcColId::Type || cid == ProcColId::Publisher ||
+           cid == ProcColId::ImageName || cid == ProcColId::CommandLine ||
+           cid == ProcColId::PowerUsage;
+}
+
+int cmp_proc_info_extra(const ktm::ProcessInfo* a, const ktm::ProcessInfo* b, ProcColId cid) {
+    auto cmp_str = [](const std::string& x, const std::string& y) {
+        auto lx = lower_copy(x), ly = lower_copy(y);
+        return (lx < ly) ? -1 : ((lx > ly) ? 1 : 0);
+    };
+    switch (cid) {
+        case ProcColId::Type:
+            return (a->category < b->category) ? -1 : ((a->category > b->category) ? 1 : 0);
+        case ProcColId::Publisher:   return cmp_str(a->publisher, b->publisher);
+        case ProcColId::ImageName:   return cmp_str(a->name, b->name);
+        case ProcColId::CommandLine: return cmp_str(a->command_line, b->command_line);
+        case ProcColId::PowerUsage:
+            return (a->power_usage < b->power_usage) ? -1 : ((a->power_usage > b->power_usage) ? 1 : 0);
+        default: return 0;
+    }
+}
+
+void build_group_cells(
+    const ktm::ProcessGroup* g,
+    const ktm::ProcessInfo* primary,
+    const ktm::SystemSnapshot& snap,
+    const std::vector<size_t>& active_cols,
+    std::vector<std::string>& out_cells,
+    std::vector<ktui::DataGridCellMeta>& out_meta) {
+    std::string title = g->name;
+    if (g->child_pids.size() > 1) {
+        title += " (" + std::to_string(g->child_pids.size()) + ")";
+    }
+    std::string status_str;
+    if (g->any_not_responding) status_str = "无响应";
+    else if (g->any_efficiency_mode) status_str = "效率模式";
+    else if (g->any_suspended) status_str = "已挂起";
+
+    const double mem_pct = (snap.performance.memory.total_physical_bytes > 0)
+                               ? (static_cast<double>(g->memory_bytes) * 100.0 /
+                                  static_cast<double>(snap.performance.memory.total_physical_bytes))
+                               : 0.0;
+
+    out_cells.reserve(active_cols.size());
+    out_meta.reserve(active_cols.size());
+    for (size_t idx : active_cols) {
+        switch (kProcCols[idx].id) {
+            case ProcColId::Name:
+                out_cells.push_back(title);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Pid:
+                out_cells.push_back(g->primary_pid > 0 ? std::to_string(g->primary_pid) : "");
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Type:
+                out_cells.push_back(category_label(g->category));
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Status:
+                out_cells.push_back(status_str);
+                out_meta.push_back(efficiency_status_cell_meta(g->any_efficiency_mode));
+                break;
+            case ProcColId::Publisher:
+                out_cells.push_back(primary ? primary->publisher : "");
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::ImageName:
+                out_cells.push_back(primary ? primary->name : "");
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::CommandLine:
+                out_cells.push_back(primary ? primary->command_line : "");
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Cpu:
+                out_cells.push_back(fmt_percent(g->cpu_percent));
+                out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(g->cpu_percent)});
+                break;
+            case ProcColId::Memory:
+                out_cells.push_back(fmt_bytes(g->memory_bytes));
+                out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(mem_pct * 2.5)});
+                break;
+            case ProcColId::Disk:
+                out_cells.push_back(fmt_rate_mb(g->disk_bytes_per_sec));
+                out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(g->disk_bytes_per_sec / (1024.0 * 1024.0) * 4.0)});
+                break;
+            case ProcColId::Network:
+                out_cells.push_back(fmt_net_mbps(g->network_bytes_per_sec * 8.0));
+                out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(g->network_bytes_per_sec * 8.0 / 1'000'000.0 * 4.0)});
+                break;
+            case ProcColId::Gpu:
+                out_cells.push_back(fmt_percent(g->gpu_percent));
+                out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(g->gpu_percent)});
+                break;
+            case ProcColId::PowerUsage:
+                out_cells.push_back(power_usage_label(g->power_usage));
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+        }
+    }
+}
+
+void build_process_cells(
+    const ktm::ProcessInfo* p,
+    const std::string& display_title,
+    const ktm::SystemSnapshot& snap,
+    const std::vector<size_t>& active_cols,
+    bool detailed_heat,
+    std::vector<std::string>& out_cells,
+    std::vector<ktui::DataGridCellMeta>& out_meta) {
+    std::string cstat = p->is_efficiency_mode
+                            ? "效率模式"
+                            : (p->status == ktm::ProcessStatus::Running ? "" : proc_status_label(p->status));
+    const double mem_pct = (snap.performance.memory.total_physical_bytes > 0)
+                               ? (static_cast<double>(p->private_working_set_bytes) * 100.0 /
+                                  static_cast<double>(snap.performance.memory.total_physical_bytes))
+                               : 0.0;
+
+    out_cells.reserve(active_cols.size());
+    out_meta.reserve(active_cols.size());
+    for (size_t idx : active_cols) {
+        switch (kProcCols[idx].id) {
+            case ProcColId::Name:
+                out_cells.push_back(display_title);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Pid:
+                out_cells.push_back(std::to_string(p->pid));
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Type:
+                out_cells.push_back(category_label(p->category));
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Status:
+                out_cells.push_back(cstat);
+                out_meta.push_back(efficiency_status_cell_meta(p->is_efficiency_mode));
+                break;
+            case ProcColId::Publisher:
+                out_cells.push_back(p->publisher);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::ImageName:
+                out_cells.push_back(p->name);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::CommandLine:
+                out_cells.push_back(p->command_line);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Cpu:
+                out_cells.push_back(fmt_percent(p->cpu_percent));
+                out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(p->cpu_percent)});
+                break;
+            case ProcColId::Memory:
+                out_cells.push_back(fmt_bytes(p->private_working_set_bytes));
+                out_meta.push_back(detailed_heat ? ktui::DataGridCellMeta{.heat = heat_from_percent(mem_pct * 2.5)} : ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Disk:
+                out_cells.push_back(fmt_rate_mb(p->disk_total_bytes_per_sec));
+                out_meta.push_back(detailed_heat ? ktui::DataGridCellMeta{.heat = heat_from_percent(p->disk_total_bytes_per_sec / (1024.0 * 1024.0) * 4.0)} : ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Network:
+                out_cells.push_back(fmt_net_mbps(p->network_bytes_per_sec * 8.0));
+                out_meta.push_back(detailed_heat ? ktui::DataGridCellMeta{.heat = heat_from_percent(p->network_bytes_per_sec * 8.0 / 1'000'000.0 * 4.0)} : ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::Gpu:
+                out_cells.push_back(fmt_percent(p->gpu_percent));
+                out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(p->gpu_percent)});
+                break;
+            case ProcColId::PowerUsage:
+                out_cells.push_back(power_usage_label(p->power_usage));
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+        }
     }
 }
 
 std::vector<ktui::DataGridRow> build_process_tree_rows(
     UiAppState& state,
     const ktm::SystemSnapshot& snap,
+    const std::vector<size_t>& active_cols,
     int sort_col,
     ktui::DataGridSortDirection sort_dir) {
     state.proc_row_pids.clear();
@@ -35,12 +323,33 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         pid_map.emplace(p.pid, &p);
     }
 
-    const bool has_sort = (sort_col >= 0 && sort_dir != ktui::DataGridSortDirection::None);
-    const auto sort_enum = has_sort ? map_proc_col(sort_col) : ktm::ProcessSortColumn::Name;
+    const bool has_sort = (sort_col >= 0 && static_cast<size_t>(sort_col) < active_cols.size() &&
+                           sort_dir != ktui::DataGridSortDirection::None);
+    const ProcColId sort_id = has_sort ? kProcCols[active_cols[static_cast<size_t>(sort_col)]].id : ProcColId::Name;
+    const auto sort_enum = has_sort ? map_proc_col_id(sort_id) : ktm::ProcessSortColumn::Name;
     const bool descending = has_sort ? (sort_dir == ktui::DataGridSortDirection::Descending) : false;
 
     auto groups = ktm::SnapshotQuery::query_process_groups(
         snap, sort_enum, {state.search_query.get(), descending}, true);
+
+    if (has_sort && needs_custom_group_sort(sort_id)) {
+        std::stable_sort(groups.begin(), groups.end(), [&](const ktm::ProcessGroup* a, const ktm::ProcessGroup* b) {
+            int ord = 0;
+            if (sort_id == ProcColId::Type) {
+                ord = (a->category < b->category) ? -1 : ((a->category > b->category) ? 1 : 0);
+            } else if (sort_id == ProcColId::PowerUsage) {
+                ord = (a->power_usage < b->power_usage) ? -1 : ((a->power_usage > b->power_usage) ? 1 : 0);
+            } else {
+                auto ia = pid_map.find(a->primary_pid);
+                auto ib = pid_map.find(b->primary_pid);
+                if (ia != pid_map.end() && ib != pid_map.end()) {
+                    ord = cmp_proc_info_extra(ia->second, ib->second, sort_id);
+                }
+            }
+            if (ord == 0) return lower_copy(a->name) < lower_copy(b->name);
+            return descending ? (ord > 0) : (ord < 0);
+        });
+    }
 
     std::vector<const ktm::ProcessGroup*> apps, bg, win_procs;
     for (const auto* g : groups) {
@@ -50,46 +359,20 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
     }
 
     auto make_group_row = [&](const ktm::ProcessGroup* g, bool parent_expanded) -> ktui::DataGridRow {
-        std::string title = g->name;
-        if (g->child_pids.size() > 1) {
-            title += " (" + std::to_string(g->child_pids.size()) + ")";
+        const ktm::ProcessInfo* primary = nullptr;
+        if (auto pit = pid_map.find(g->primary_pid); pit != pid_map.end()) {
+            primary = pit->second;
         }
+        std::vector<std::string> cells;
+        std::vector<ktui::DataGridCellMeta> metas;
+        build_group_cells(g, primary, snap, active_cols, cells, metas);
 
-        std::string status_str;
-        if (g->any_not_responding) status_str = "无响应";
-        else if (g->any_efficiency_mode) status_str = "效率模式";
-        else if (g->any_suspended) status_str = "已挂起";
-
-        double mem_pct = (snap.performance.memory.total_physical_bytes > 0)
-                             ? (static_cast<double>(g->memory_bytes) * 100.0 /
-                                static_cast<double>(snap.performance.memory.total_physical_bytes))
-                             : 0.0;
-
-        ktui::DataGridRow row({
-            title,
-            status_str,
-            fmt_percent(g->cpu_percent),
-            fmt_bytes(g->memory_bytes),
-            fmt_rate_mb(g->disk_bytes_per_sec),
-            fmt_net_mbps(g->network_bytes_per_sec * 8.0),
-            fmt_percent(g->gpu_percent),
-            power_usage_label(g->power_usage)
-        });
+        ktui::DataGridRow row(std::move(cells));
         std::string grp_id = "grp:" + g->group_key;
         row.id(grp_id);
-        row.icon_svg("M0 0"); // Reserve 20px slot for RealIconDataGridStyle RGBA bitmap icon
+        row.icon_svg("M0 0");
         (*state.proc_row_icons)[grp_id] = resolve_row_icon(state.engine.icon_cache(), g->primary_image_path);
-
-        row.cell_meta({
-            ktui::DataGridCellMeta{},
-            efficiency_status_cell_meta(g->any_efficiency_mode),
-            ktui::DataGridCellMeta{.heat = heat_from_percent(g->cpu_percent)},
-            ktui::DataGridCellMeta{.heat = heat_from_percent(mem_pct * 2.5)},
-            ktui::DataGridCellMeta{.heat = heat_from_percent(g->disk_bytes_per_sec / (1024.0 * 1024.0) * 4.0)},
-            ktui::DataGridCellMeta{.heat = heat_from_percent(g->network_bytes_per_sec * 8.0 / 1'000'000.0 * 4.0)},
-            ktui::DataGridCellMeta{.heat = heat_from_percent(g->gpu_percent)},
-            ktui::DataGridCellMeta{}
-        });
+        row.cell_meta(std::move(metas));
 
         if (parent_expanded) {
             state.proc_row_pids.push_back(g->primary_pid);
@@ -105,34 +388,16 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                 if (it == pid_map.end()) continue;
                 const auto* cp = it->second;
                 std::string cname = cp->display_name + " [" + std::to_string(cp->pid) + "]";
-                std::string cstat = cp->is_efficiency_mode
-                                        ? "效率模式"
-                                        : (cp->status == ktm::ProcessStatus::Running ? "" : proc_status_label(cp->status));
-                ktui::DataGridRow crow({
-                    cname,
-                    cstat,
-                    fmt_percent(cp->cpu_percent),
-                    fmt_bytes(cp->private_working_set_bytes),
-                    fmt_rate_mb(cp->disk_total_bytes_per_sec),
-                    fmt_net_mbps(cp->network_bytes_per_sec * 8.0),
-                    fmt_percent(cp->gpu_percent),
-                    power_usage_label(cp->power_usage)
-                });
+                std::vector<std::string> ccells;
+                std::vector<ktui::DataGridCellMeta> cmetas;
+                build_process_cells(cp, cname, snap, active_cols, false, ccells, cmetas);
+
+                ktui::DataGridRow crow(std::move(ccells));
                 std::string cid = "pid:" + std::to_string(cp->pid);
                 crow.id(cid);
                 crow.icon_svg("M0 0");
-                // Pre-populate icon even while collapsed so expanding renders in 0ms!
                 (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), cp->image_path);
-                crow.cell_meta({
-                    ktui::DataGridCellMeta{},
-                    efficiency_status_cell_meta(cp->is_efficiency_mode),
-                    ktui::DataGridCellMeta{.heat = heat_from_percent(cp->cpu_percent)},
-                    ktui::DataGridCellMeta{},
-                    ktui::DataGridCellMeta{},
-                    ktui::DataGridCellMeta{},
-                    ktui::DataGridCellMeta{.heat = heat_from_percent(cp->gpu_percent)},
-                    ktui::DataGridCellMeta{}
-                });
+                crow.cell_meta(std::move(cmetas));
                 children.push_back(std::move(crow));
                 if (parent_expanded && is_exp) {
                     state.proc_row_pids.push_back(cp->pid);
@@ -145,17 +410,17 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
     };
 
     std::vector<ktui::DataGridRow> roots;
-
     auto add_category = [&](const char* cat_id, const std::string& label,
                             const std::vector<const ktm::ProcessGroup*>& list) {
         if (list.empty()) return;
         const bool cat_expanded = (state.collapsed_categories.count(cat_id) == 0);
-        std::string hdr = label + " (" + std::to_string(list.size()) + ")";
-        ktui::DataGridRow cat({hdr, "", "", "", "", "", "", ""});
+        std::vector<std::string> hdr_cells(active_cols.size(), "");
+        hdr_cells[0] = label + " (" + std::to_string(list.size()) + ")";
+        ktui::DataGridRow cat(std::move(hdr_cells));
         cat.id(cat_id);
         cat.is_group_header(true);
         cat.is_expanded(cat_expanded);
-        state.proc_row_pids.push_back(0); // Header row has no PID
+        state.proc_row_pids.push_back(0);
 
         std::vector<ktui::DataGridRow> children;
         children.reserve(list.size());
@@ -176,17 +441,28 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
 std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
     UiAppState& state,
     const ktm::SystemSnapshot& snap,
+    const std::vector<size_t>& active_cols,
     int sort_col,
     ktui::DataGridSortDirection sort_dir) {
     state.proc_row_pids.clear();
     state.proc_row_icons->clear();
 
-    const bool has_sort = (sort_col >= 0 && sort_dir != ktui::DataGridSortDirection::None);
-    const auto sort_enum = has_sort ? map_proc_col(sort_col) : ktm::ProcessSortColumn::Name;
+    const bool has_sort = (sort_col >= 0 && static_cast<size_t>(sort_col) < active_cols.size() &&
+                           sort_dir != ktui::DataGridSortDirection::None);
+    const ProcColId sort_id = has_sort ? kProcCols[active_cols[static_cast<size_t>(sort_col)]].id : ProcColId::Name;
+    const auto sort_enum = has_sort ? map_proc_col_id(sort_id) : ktm::ProcessSortColumn::Name;
     const bool descending = has_sort ? (sort_dir == ktui::DataGridSortDirection::Descending) : false;
 
     auto filtered = ktm::SnapshotQuery::query_processes(
         snap, sort_enum, {state.search_query.get(), descending});
+
+    if (has_sort && needs_custom_group_sort(sort_id)) {
+        std::stable_sort(filtered.begin(), filtered.end(), [&](const ktm::ProcessInfo* a, const ktm::ProcessInfo* b) {
+            int ord = cmp_proc_info_extra(a, b, sort_id);
+            if (ord == 0) return lower_copy(a->display_name) < lower_copy(b->display_name);
+            return descending ? (ord > 0) : (ord < 0);
+        });
+    }
 
     std::unordered_map<uint32_t, const ktm::ProcessInfo*> pid_map;
     pid_map.reserve(filtered.size());
@@ -205,39 +481,17 @@ std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
     std::unordered_set<uint32_t> visited;
     auto build_node = [&](auto&& self, const ktm::ProcessInfo* p, bool parent_visible) -> ktui::DataGridRow {
         visited.insert(p->pid);
-        std::string status_str = p->is_efficiency_mode
-                                     ? "效率模式"
-                                     : (p->status == ktm::ProcessStatus::Running ? "" : proc_status_label(p->status));
-        double mem_pct = (snap.performance.memory.total_physical_bytes > 0)
-                             ? (static_cast<double>(p->private_working_set_bytes) * 100.0 /
-                                static_cast<double>(snap.performance.memory.total_physical_bytes))
-                             : 0.0;
-
         std::string title = p->display_name + " [" + std::to_string(p->pid) + "]";
-        ktui::DataGridRow row({
-            title,
-            status_str,
-            fmt_percent(p->cpu_percent),
-            fmt_bytes(p->private_working_set_bytes),
-            fmt_rate_mb(p->disk_total_bytes_per_sec),
-            fmt_net_mbps(p->network_bytes_per_sec * 8.0),
-            fmt_percent(p->gpu_percent),
-            power_usage_label(p->power_usage)
-        });
+        std::vector<std::string> cells;
+        std::vector<ktui::DataGridCellMeta> metas;
+        build_process_cells(p, title, snap, active_cols, true, cells, metas);
+
+        ktui::DataGridRow row(std::move(cells));
         std::string tid = "tree:" + std::to_string(p->pid);
         row.id(tid);
         row.icon_svg("M0 0");
         (*state.proc_row_icons)[tid] = resolve_row_icon(state.engine.icon_cache(), p->image_path);
-        row.cell_meta({
-            ktui::DataGridCellMeta{},
-            efficiency_status_cell_meta(p->is_efficiency_mode),
-            ktui::DataGridCellMeta{.heat = heat_from_percent(p->cpu_percent)},
-            ktui::DataGridCellMeta{.heat = heat_from_percent(mem_pct * 2.5)},
-            ktui::DataGridCellMeta{.heat = heat_from_percent(p->disk_total_bytes_per_sec / (1024.0 * 1024.0) * 4.0)},
-            ktui::DataGridCellMeta{.heat = heat_from_percent(p->network_bytes_per_sec * 8.0 / 1'000'000.0 * 4.0)},
-            ktui::DataGridCellMeta{.heat = heat_from_percent(p->gpu_percent)},
-            ktui::DataGridCellMeta{}
-        });
+        row.cell_meta(std::move(metas));
 
         if (parent_visible) {
             state.proc_row_pids.push_back(p->pid);
@@ -269,8 +523,83 @@ std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
     return out;
 }
 
-void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid) {
+void show_select_proc_columns_dialog(UiAppState& state) {
+    if (!state.window) return;
+    ensure_proc_cols_init(state);
+
+    auto draft = std::make_shared<std::vector<bool>>(state.proc_visible_cols);
+    std::vector<ktui::WidgetPtr> checks;
+    checks.reserve(kProcColCount - 1);
+    for (size_t i = 1; i < kProcColCount; ++i) {
+        checks.push_back(
+            ktui::Checkbox(kProcCols[i].title)
+                .checked((*draft)[i])
+                .on_change([draft, i](bool on) {
+                    (*draft)[i] = on;
+                })
+        );
+    }
+
+    ktui::WidgetPtr body = ktui::ScrollView {
+        ktui::VStack(std::move(checks))
+            .align_items(ktui::AlignItems::Stretch)
+            .spacing(8.0f)
+    }.max_height(320.0f);
+
+    ktui::ContentDialog("选择列 (进程)")
+        .content("选择要在「进程」页面显示的列。")
+        .content_widget(std::move(body))
+        .primary_button("确定")
+        .secondary_button("恢复默认")
+        .close_button("取消")
+        .width(360.0f)
+        .on_result([&state, draft](ktui::ContentDialogResult res) {
+            if (res == ktui::ContentDialogResult::Primary) {
+                state.proc_visible_cols = *draft;
+                state.proc_visible_cols[0] = true;
+                ++state.proc_cols_rev;
+                state.rev.set(state.rev.get() + 1);
+                save_ui_config(state);
+            } else if (res == ktui::ContentDialogResult::Secondary) {
+                state.proc_visible_cols.clear();
+                ensure_proc_cols_init(state);
+                ++state.proc_cols_rev;
+                state.rev.set(state.rev.get() + 1);
+                save_ui_config(state);
+            }
+        })
+        .show();
+}
+
+void sync_proc_layout_from_grid(UiAppState& state, ktui::RenderDataGrid& grid, const std::vector<size_t>& active_cols) {
+    const auto& widths = grid.column_widths();
+    if (widths.size() == active_cols.size()) {
+        for (size_t i = 0; i < active_cols.size(); ++i) {
+            state.proc_col_widths[active_cols[i]] = widths[i];
+        }
+    }
+    state.proc_sort_col = grid.sorted_column();
+    state.proc_sort_dir = static_cast<int>(grid.sort_direction());
+}
+
+void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool allow_freeze) {
     if (!state.snapshot) return;
+    ensure_proc_cols_init(state);
+
+    const bool cols_changed = (state.proc_applied_cols_rev != state.proc_cols_rev);
+    auto active_cols = active_proc_col_indices(state);
+    if (!cols_changed) {
+        sync_proc_layout_from_grid(state, grid, active_cols);
+    } else {
+        grid.set_columns(build_proc_grid_columns(state));
+        state.proc_applied_cols_rev = state.proc_cols_rev;
+        active_cols = active_proc_col_indices(state);
+        if (state.proc_sort_col >= 0 && static_cast<size_t>(state.proc_sort_col) < active_cols.size() &&
+            state.proc_sort_dir > 0 && state.proc_sort_dir <= 2) {
+            grid.set_sort_state(state.proc_sort_col, static_cast<ktui::DataGridSortDirection>(state.proc_sort_dir));
+        }
+    }
+
     const auto& snap = *state.snapshot;
     const auto& perf = snap.performance;
 
@@ -292,34 +621,38 @@ void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid) {
     }
     double net_pct = (total_link_bps > 0) ? std::min(100.0, total_net_bps * 100.0 / static_cast<double>(total_link_bps)) : 0.0;
 
-    grid.update_column_summary(2, fmt_percent(perf.cpu.total_utilization, 0));
-    grid.update_column_summary(3, fmt_percent(perf.memory.utilization_percent, 0));
-    grid.update_column_summary(4, fmt_percent(max_disk, 0));
-    grid.update_column_summary(5, fmt_percent(net_pct, 0));
-    grid.update_column_summary(6, fmt_percent(max_gpu, 0));
+    for (size_t i = 0; i < active_cols.size(); ++i) {
+        switch (kProcCols[active_cols[i]].id) {
+            case ProcColId::Cpu:     grid.update_column_summary(i, fmt_percent(perf.cpu.total_utilization, 0)); break;
+            case ProcColId::Memory:  grid.update_column_summary(i, fmt_percent(perf.memory.utilization_percent, 0)); break;
+            case ProcColId::Disk:    grid.update_column_summary(i, fmt_percent(max_disk, 0)); break;
+            case ProcColId::Network: grid.update_column_summary(i, fmt_percent(net_pct, 0)); break;
+            case ProcColId::Gpu:     grid.update_column_summary(i, fmt_percent(max_gpu, 0)); break;
+            default: break;
+        }
+    }
 
-    // Preserve user's active column sort and category/group/tree expand states across ticks!
+    // Native Task Manager parity: holding Ctrl temporarily freezes row sorting and row additions/removals
+    const bool ctrl_held = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (allow_freeze && ctrl_held && !cols_changed && !state.proc_row_pids.empty()) {
+        return;
+    }
+
     if (state.proc_view_mode.get() == 1) {
-        grid.set_tree_rows(build_process_hierarchy_rows(state, snap, grid.sorted_column(), grid.sort_direction()));
+        grid.set_tree_rows(build_process_hierarchy_rows(state, snap, active_cols, grid.sorted_column(), grid.sort_direction()));
     } else {
-        grid.set_tree_rows(build_process_tree_rows(state, snap, grid.sorted_column(), grid.sort_direction()));
+        grid.set_tree_rows(build_process_tree_rows(state, snap, active_cols, grid.sorted_column(), grid.sort_direction()));
     }
 }
 
 } // namespace
 
 ktui::WidgetPtr build_processes_page(UiAppState& state) {
+    ensure_proc_cols_init(state);
+    state.proc_applied_cols_rev = state.proc_cols_rev;
+
     auto grid = ktui::DataGrid()
-        .columns({
-            ktui::DataGridColumn("名称").width(270.0f).sortable(true),
-            ktui::DataGridColumn("状态").width(106.0f).sortable(true),
-            ktui::DataGridColumn("CPU").summary("0%").width(86.0f).sortable(true).numeric(true),
-            ktui::DataGridColumn("内存").summary("0%").width(102.0f).sortable(true).numeric(true),
-            ktui::DataGridColumn("磁盘").summary("0%").width(96.0f).sortable(true).numeric(true),
-            ktui::DataGridColumn("网络").summary("0%").width(96.0f).sortable(true).numeric(true),
-            ktui::DataGridColumn("GPU").summary("0%").width(82.0f).sortable(true).numeric(true),
-            ktui::DataGridColumn("电源使用情况").width(100.0f).sortable(true)
-        })
+        .columns(build_proc_grid_columns(state))
         .row_height(30.0f)
         .tabular_nums(true)
         .style(RealIconDataGridStyle(state.proc_row_icons))
@@ -341,6 +674,38 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                 if (expanded) state.collapsed_tree_pids.erase(tpid);
                 else state.collapsed_tree_pids.insert(tpid);
             }
+        })
+        .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent&) -> std::vector<ktui::MenuFlyoutItem> {
+            ensure_proc_cols_init(state);
+            std::vector<ktui::MenuFlyoutItem> items;
+            for (size_t i = 1; i < kProcColCount; ++i) {
+                const bool on = state.proc_visible_cols[i];
+                items.push_back(
+                    ktui::MenuFlyoutItem(kProcCols[i].title)
+                        .is_checkable(true)
+                        .checked(on)
+                        .on_click([&state, i, on]() {
+                            state.proc_visible_cols[i] = !on;
+                            ++state.proc_cols_rev;
+                            state.rev.set(state.rev.get() + 1);
+                            save_ui_config(state);
+                        }));
+            }
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(
+                ktui::MenuFlyoutItem("选择列...")
+                    .on_click([&state]() { show_select_proc_columns_dialog(state); }));
+            items.push_back(
+                ktui::MenuFlyoutItem("恢复默认列")
+                    .on_click([&state]() {
+                        state.proc_visible_cols.clear();
+                        state.proc_col_widths.clear();
+                        ensure_proc_cols_init(state);
+                        ++state.proc_cols_rev;
+                        state.rev.set(state.rev.get() + 1);
+                        save_ui_config(state);
+                    }));
+            return items;
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
             uint32_t pid = state.selected_proc_pid.get();
@@ -436,16 +801,17 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             return items;
         })
         .bind(state.rev, [&state](ktui::RenderDataGrid& n, uint64_t) {
-            update_processes_grid(state, n);
+            update_processes_grid(state, n, true);
         })
         .bind(state.proc_view_mode, [&state](ktui::RenderDataGrid& n, int) {
-            update_processes_grid(state, n);
+            update_processes_grid(state, n, false);
         })
         .bind(state.search_query, [&state](ktui::RenderDataGrid& n, const std::string&) {
-            update_processes_grid(state, n);
+            update_processes_grid(state, n, false);
         });
 
-    return std::move(grid);
+    auto node = std::move(grid);
+    return node;
 }
 
 } // namespace ktm::ui

@@ -355,6 +355,23 @@ Status ProcessController::set_efficiency_mode(uint32_t pid, bool enable) {
     return Status::success();
 }
 
+Status ProcessController::set_uac_virtualization(uint32_t pid, bool enable) {
+    win::UniqueHandle h(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!h) {
+        return status_from_last_error("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)");
+    }
+    HANDLE raw_token = nullptr;
+    if (!::OpenProcessToken(h.get(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &raw_token)) {
+        return status_from_last_error("OpenProcessToken");
+    }
+    win::UniqueHandle token(raw_token);
+    DWORD virt = enable ? 1u : 0u;
+    if (!::SetTokenInformation(token.get(), TokenVirtualizationEnabled, &virt, sizeof(virt))) {
+        return status_from_last_error("SetTokenInformation(TokenVirtualizationEnabled)");
+    }
+    return Status::success();
+}
+
 Result<bool> ProcessController::get_efficiency_mode(uint32_t pid) {
     win::UniqueHandle h(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     if (!h) {

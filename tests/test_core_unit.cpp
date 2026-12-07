@@ -1,9 +1,14 @@
 #include "test_harness.hpp"
 
+#include "ktm/app_history_collector.hpp"
+#include "ktm/config.hpp"
+#include "ktm/controllers.hpp"
 #include "ktm/models.hpp"
 #include "ktm/process_collector.hpp"
 #include "ktm/query.hpp"
 #include "ktm/types.hpp"
+
+#include <Windows.h>
 
 using namespace ktm;
 
@@ -57,6 +62,7 @@ static void test_process_grouping() {
 
     ProcessInfo chrome_bg;
     chrome_bg.pid = 100;
+    chrome_bg.parent_pid = 101;
     chrome_bg.name = "chrome.exe";
     chrome_bg.display_name = "Google Chrome";
     chrome_bg.category = ProcessCategory::Background;
@@ -75,6 +81,15 @@ static void test_process_grouping() {
     chrome_ui.is_efficiency_mode = true;
     procs.push_back(chrome_ui);
 
+    ProcessInfo standalone_worker;
+    standalone_worker.pid = 102;
+    standalone_worker.parent_pid = 999;
+    standalone_worker.name = "chrome.exe";
+    standalone_worker.display_name = "Google Chrome";
+    standalone_worker.category = ProcessCategory::Background;
+    standalone_worker.cpu_percent = 1.0;
+    procs.push_back(standalone_worker);
+
     ProcessInfo svchost;
     svchost.pid = 200;
     svchost.name = "svchost.exe";
@@ -85,16 +100,17 @@ static void test_process_grouping() {
     procs.push_back(svchost);
 
     auto groups = ProcessCollector::build_process_groups(procs);
-    // PID 0 excluded, two chrome.exe merged -> 2 groups total
-    KTM_EXPECT_EQ(groups.size(), 2u);
+    // PID 0 excluded, chrome_bg + chrome_ui merged by process tree, standalone_worker + svchost separate -> 3 groups
+    KTM_EXPECT_EQ(groups.size(), 3u);
 
     const ProcessGroup* chrome_grp = nullptr;
+    const ProcessGroup* worker_grp = nullptr;
     for (const auto& g : groups) {
-        if (g.group_key == "chrome.exe") {
-            chrome_grp = &g;
-        }
+        if (g.group_key == "tree:101") chrome_grp = &g;
+        if (g.group_key == "tree:102") worker_grp = &g;
     }
     KTM_EXPECT_TRUE(chrome_grp != nullptr);
+    KTM_EXPECT_TRUE(worker_grp != nullptr);
     if (chrome_grp) {
         KTM_EXPECT_EQ(chrome_grp->category, ProcessCategory::App);
         KTM_EXPECT_EQ(chrome_grp->primary_pid, 101u);
@@ -102,6 +118,10 @@ static void test_process_grouping() {
         KTM_EXPECT_NEAR(chrome_grp->cpu_percent, 10.0, 1e-5);
         KTM_EXPECT_EQ(chrome_grp->memory_bytes, 300 * 1024 * 1024ULL);
         KTM_EXPECT_TRUE(chrome_grp->any_efficiency_mode);
+    }
+    if (worker_grp) {
+        KTM_EXPECT_EQ(worker_grp->category, ProcessCategory::Background);
+        KTM_EXPECT_EQ(worker_grp->child_pids.size(), 1u);
     }
 }
 
@@ -167,10 +187,118 @@ static void test_snapshot_query_sort_and_search() {
     KTM_EXPECT_EQ(svcs[0]->name, "EventLog");
 }
 
+static void test_app_config_roundtrip() {
+    wchar_t tmp_dir[MAX_PATH]{};
+    KTM_EXPECT_TRUE(::GetTempPathW(MAX_PATH, tmp_dir) > 0);
+    wchar_t cfg_path_w[MAX_PATH]{};
+    ::swprintf(cfg_path_w, MAX_PATH, L"%sktm_test_cfg_%lu.ini", tmp_dir, ::GetCurrentProcessId());
+    char cfg_path[MAX_PATH * 2]{};
+    ::WideCharToMultiByte(CP_UTF8, 0, cfg_path_w, -1, cfg_path, sizeof(cfg_path), nullptr, nullptr);
+
+    AppConfig in;
+    in.is_dark = false;
+    in.backdrop_idx = 2;
+    in.update_speed_idx = 0;
+    in.byte_unit_idx = 1;
+    in.default_page = "performance";
+    in.always_on_top = true;
+    in.minimize_to_tray = true;
+    in.auto_elevate_on_startup = true;
+    in.proc_view_mode = 1;
+    in.cpu_show_logical_cores = true;
+    in.cpu_show_kernel_times = false;
+    in.gpu_view_mode = 2;
+    in.perf_selected = "disk:0";
+    in.app_history_show_all = true;
+    in.window_width = 1420.0f;
+    in.window_height = 860.0f;
+    in.proc_visible_cols = {1, 1, 0, 1};
+    in.proc_col_widths = {260.0f, 80.0f, 90.0f, 110.0f};
+    in.proc_sort_col = 2;
+    in.proc_sort_dir = 2;
+    in.detail_visible_cols = {1, 0, 1};
+    in.detail_col_widths = {210.0f, 75.0f, 120.0f};
+    in.detail_sort_col = 1;
+    in.detail_sort_dir = 1;
+
+    KTM_EXPECT_TRUE(AppConfig::save(in, cfg_path));
+    AppConfig out = AppConfig::load(cfg_path);
+    ::DeleteFileW(cfg_path_w);
+
+    KTM_EXPECT_EQ(out.is_dark, in.is_dark);
+    KTM_EXPECT_EQ(out.backdrop_idx, in.backdrop_idx);
+    KTM_EXPECT_EQ(out.update_speed_idx, in.update_speed_idx);
+    KTM_EXPECT_EQ(out.byte_unit_idx, in.byte_unit_idx);
+    KTM_EXPECT_EQ(out.default_page, in.default_page);
+    KTM_EXPECT_EQ(out.always_on_top, in.always_on_top);
+    KTM_EXPECT_EQ(out.minimize_to_tray, in.minimize_to_tray);
+    KTM_EXPECT_EQ(out.auto_elevate_on_startup, in.auto_elevate_on_startup);
+    KTM_EXPECT_EQ(out.proc_view_mode, in.proc_view_mode);
+    KTM_EXPECT_EQ(out.cpu_show_logical_cores, in.cpu_show_logical_cores);
+    KTM_EXPECT_EQ(out.cpu_show_kernel_times, in.cpu_show_kernel_times);
+    KTM_EXPECT_EQ(out.gpu_view_mode, in.gpu_view_mode);
+    KTM_EXPECT_EQ(out.perf_selected, in.perf_selected);
+    KTM_EXPECT_EQ(out.app_history_show_all, in.app_history_show_all);
+    KTM_EXPECT_NEAR(out.window_width, in.window_width, 0.2f);
+    KTM_EXPECT_NEAR(out.window_height, in.window_height, 0.2f);
+    KTM_EXPECT_EQ(out.proc_visible_cols.size(), 4u);
+    KTM_EXPECT_EQ(out.proc_col_widths.size(), 4u);
+    KTM_EXPECT_EQ(out.proc_sort_col, 2);
+    KTM_EXPECT_EQ(out.proc_sort_dir, 2);
+    KTM_EXPECT_EQ(out.detail_visible_cols.size(), 3u);
+    KTM_EXPECT_EQ(out.detail_sort_col, 1);
+}
+
+static void test_app_history_and_uac_api() {
+    AppHistoryCollector collector;
+    ProcessInfo desktop_p;
+    desktop_p.pid = 5001;
+    desktop_p.name = "notepad.exe";
+    desktop_p.display_name = "记事本";
+    desktop_p.cpu_time_100ns = 5000000ULL;
+
+    ProcessInfo pkg_p;
+    pkg_p.pid = 5002;
+    pkg_p.name = "CalculatorApp.exe";
+    pkg_p.display_name = "计算器";
+    pkg_p.package_full_name = "Microsoft.WindowsCalculator_11.0_x64__8wekyb3d8bbwe";
+    pkg_p.cpu_time_100ns = 9000000ULL;
+
+    std::vector<AppHistoryEntry> entries;
+    collector.collect({desktop_p, pkg_p}, 1.0, entries);
+    // Simulate a second tick (+500ms CPU delta) so both SRUM-seeded and live-only modes accumulate delta
+    desktop_p.cpu_time_100ns += 5000000ULL;
+    pkg_p.cpu_time_100ns += 5000000ULL;
+    collector.collect({desktop_p, pkg_p}, 1.0, entries);
+
+    bool found_desktop = false;
+    bool found_pkg = false;
+    for (const auto& e : entries) {
+        if (e.package_family_name == "win32:notepad.exe") {
+            found_desktop = true;
+            KTM_EXPECT_TRUE(!e.is_packaged);
+            KTM_EXPECT_GE(e.cpu_time_ms, 500ULL);
+        }
+        if (e.package_family_name == "Microsoft.WindowsCalculator") {
+            found_pkg = true;
+            KTM_EXPECT_TRUE(e.is_packaged);
+        }
+    }
+    KTM_EXPECT_TRUE(found_desktop);
+    KTM_EXPECT_TRUE(found_pkg);
+
+    collector.reset_history();
+    // Calling set_uac_virtualization on invalid PID 0 returns a clean non-crash error Status
+    Status uac_st = ProcessController::set_uac_virtualization(0, true);
+    KTM_EXPECT_TRUE(!uac_st.ok());
+}
+
 int main() {
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);
     ktm::test::run_test("ProcessGrouping", test_process_grouping);
     ktm::test::run_test("SnapshotQuerySortAndSearch", test_snapshot_query_sort_and_search);
+    ktm::test::run_test("AppConfigRoundTrip", test_app_config_roundtrip);
+    ktm::test::run_test("AppHistoryAndUacApi", test_app_history_and_uac_api);
     return ktm::test::summarize_tests();
 }

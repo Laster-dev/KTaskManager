@@ -30,6 +30,7 @@ public:
 
     static Status set_efficiency_mode(uint32_t pid, bool enable);
     static Result<bool> get_efficiency_mode(uint32_t pid);
+    static Status set_uac_virtualization(uint32_t pid, bool enable);
 
     static Status create_memory_dump(uint32_t pid, const std::string& output_path, bool full_memory = true);
     static Result<std::vector<ThreadWaitChain>> analyze_wait_chain(uint32_t pid);

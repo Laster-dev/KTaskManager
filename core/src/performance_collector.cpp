@@ -112,12 +112,19 @@ void query_cpu_p_e_cores(CpuPerformance& cpu) {
         return;
     }
     std::map<BYTE, std::unordered_set<BYTE>> class_to_cores;
+    uint32_t max_logical_idx = 0;
+    std::vector<std::pair<uint32_t, BYTE>> logical_classes;
     ULONG offset = 0;
     while (offset < len) {
         const auto* info = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buf.data() + offset);
         if (info->Size == 0) break;
         if (info->Type == CpuSetInformation) {
             class_to_cores[info->CpuSet.EfficiencyClass].insert(info->CpuSet.CoreIndex);
+            const uint32_t lp = info->CpuSet.LogicalProcessorIndex;
+            if (lp < 256) {
+                logical_classes.emplace_back(lp, info->CpuSet.EfficiencyClass);
+                if (lp > max_logical_idx) max_logical_idx = lp;
+            }
         }
         offset += info->Size;
     }
@@ -127,6 +134,13 @@ void query_cpu_p_e_cores(CpuPerformance& cpu) {
         auto it_high = std::prev(class_to_cores.end());
         cpu.e_cores = static_cast<uint32_t>(it_low->second.size());
         cpu.p_cores = static_cast<uint32_t>(it_high->second.size());
+        const BYTE p_class = it_high->first;
+        cpu.logical_is_p_core.assign(static_cast<size_t>(max_logical_idx) + 1, 0);
+        for (const auto& [lp, eff_class] : logical_classes) {
+            if (eff_class == p_class) {
+                cpu.logical_is_p_core[lp] = 1;
+            }
+        }
     }
 }
 

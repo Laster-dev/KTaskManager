@@ -105,6 +105,15 @@ static void test_admin_privileged_features() {
     for (const auto& d : snap2->performance.disks) {
         KTM_EXPECT_GE(d.capacity_bytes, 1ULL);
     }
+
+    // Hybrid P/E core flags (empty on uniform CPUs, else per-logical-processor binary classification)
+    const auto& cpu = snap2->performance.cpu;
+    if (!cpu.logical_is_p_core.empty()) {
+        KTM_EXPECT_GE(cpu.logical_is_p_core.size(), static_cast<size_t>(cpu.logical_processors));
+        for (uint8_t flag : cpu.logical_is_p_core) {
+            KTM_EXPECT_TRUE(flag == 0 || flag == 1);
+        }
+    }
 }
 
 static void test_sampling_performance_and_handle_leak() {

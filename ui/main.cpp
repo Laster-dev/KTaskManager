@@ -127,9 +127,23 @@ int main(int argc, char** argv) {
     // Step up global font, icon & control scale uniformly by one step (+12%).
     ktui::Window::set_global_ui_scale(1.12f);
 
+    auto state = std::make_shared<ktm::ui::UiAppState>();
+    state->app = &app;
+    ktm::ui::load_ui_config(*state);
+
+    const bool is_admin = ktm::SystemController::is_elevated();
+    if (!is_admin && !smoke_pages && state->auto_elevate_on_startup.get()) {
+        if (ktm::SystemController::relaunch_as_admin().ok()) {
+            if (SUCCEEDED(com_hr)) ::CoUninitialize();
+            return 0;
+        }
+    }
+
+    app.set_theme(state->is_dark.get() ? ktui::Theme::dark() : ktui::Theme::light());
+
     ktui::WindowDesc desc;
     desc.title = "任务管理器";
-    desc.size = {1280.0f, 820.0f};
+    desc.size = {state->saved_normal_width, state->saved_normal_height};
     desc.min_size = {920.0f, 600.0f};
     desc.custom_titlebar = true;
 
@@ -138,8 +152,6 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    auto state = std::make_shared<ktm::ui::UiAppState>();
-    state->app = &app;
     state->window = win.get();
 
     HWND main_hwnd = win->platform_window()
@@ -157,9 +169,19 @@ int main(int argc, char** argv) {
         const bool next = !w->is_always_on_top();
         w->set_always_on_top(next);
         state->always_on_top.set(next);
+        ktm::ui::save_ui_config(*state);
         w->request_redraw();
     };
-    win->set_backdrop(ktui::WindowBackdrop::Mica);
+    static constexpr ktui::WindowBackdrop kBackdropMap[] = {
+        ktui::WindowBackdrop::Mica,
+        ktui::WindowBackdrop::MicaAlt,
+        ktui::WindowBackdrop::None
+    };
+    const int bd_idx = std::clamp(state->backdrop_idx.get(), 0, 2);
+    win->set_backdrop(kBackdropMap[bd_idx]);
+    if (state->always_on_top.get()) {
+        win->set_always_on_top(true);
+    }
 
     // Native Windows 11 Task Manager style centered search box in the tall titlebar
     win->set_titlebar_center_widget(
@@ -221,7 +243,7 @@ int main(int argc, char** argv) {
                     ktm::ui::show_run_new_task_dialog(*state);
                 })
         })
-        .selected_id("processes")
+        .selected_id(state->nav_selected.get())
         // .pane_title("")
         .pane_display_mode(ktui::NavigationPaneDisplayMode::Auto)
         .open_pane_length(196.0f)
@@ -240,23 +262,36 @@ int main(int argc, char** argv) {
             if (id == "connections")  return ktm::ui::build_connections_page(*state);
             return ktm::ui::build_processes_page(*state);
         })
+        .bind(state->perf_summary_mode, [](ktui::RenderNavigationView& nv, int mode) {
+            const bool summary = (mode != 0);
+            nv.set_pane_display_mode(summary ? ktui::NavigationPaneDisplayMode::LeftMinimal
+                                             : ktui::NavigationPaneDisplayMode::Auto);
+            if (summary) {
+                nv.set_pane_open(false, false);
+            }
+        })
         .bind_two_way(state->nav_selected);
 
-    const bool is_admin = ktm::SystemController::is_elevated();
     state->low_priv_infobar_open.set(!is_admin);
 
     ktui::WidgetPtr content = std::move(nav);
     if (!is_admin) {
         content = ktui::VStack {
-            ktui::InfoBar("当前为低权限模式，部分受保护进程、服务控制及系统信息可能展示不全。")
-                .title("权限提示")
-                .severity(ktui::InfoBarSeverity::Warning)
-                .action_text("立即提权")
-                .is_closable(true)
-                .on_action([state]() {
-                    ktm::ui::relaunch_self_as_admin(*state);
-                })
-                .bind_two_way(state->low_priv_infobar_open),
+            ktui::Visibility {
+                ktui::InfoBar("当前为低权限模式，部分受保护进程、服务控制及系统信息可能展示不全。")
+                    .title("权限提示")
+                    .severity(ktui::InfoBarSeverity::Warning)
+                    .action_text("立即提权")
+                    .is_closable(true)
+                    .on_action([state]() {
+                        ktm::ui::relaunch_self_as_admin(*state);
+                    })
+                    .bind_two_way(state->low_priv_infobar_open)
+            }
+            .visible(true)
+            .bind(state->perf_summary_mode, [](ktui::RenderVisibility& v, int mode) {
+                v.set_visible(mode == 0);
+            }),
             ktui::Expanded { std::move(content) }
         }
         .spacing(0.0f)
@@ -265,7 +300,16 @@ int main(int argc, char** argv) {
 
     win->set_content(std::move(content));
 
-    // Register global Task Manager shortcuts: F5 (refresh now), Alt+N (run new task), Ctrl+F (quick filter)
+    win->on_close([state, w = win.get(), smoke_pages]() -> bool {
+        if (!smoke_pages && !state->force_quitting && state->minimize_to_tray.get()) {
+            w->hide();
+            return false;
+        }
+        ktm::ui::save_ui_config(*state);
+        return true;
+    });
+
+    // Register global Task Manager shortcuts: F5 (refresh now), Alt+N (run new task), Ctrl+F (quick filter), Space (pause/resume)
     win->focus_manager().register_shortcut(
         ktui::ShortcutActivator{ktui::LogicalKey::f5, false, false, false, false},
         [state]() -> bool {
@@ -289,11 +333,30 @@ int main(int argc, char** argv) {
             }
             return true;
         });
+    win->focus_manager().register_shortcut(
+        ktui::ShortcutActivator{ktui::LogicalKey::space, false, false, false, false},
+        [state, w = win.get()]() -> bool {
+            if (w->has_blinking_cursor()) {
+                return false;
+            }
+            ktm::ui::toggle_pause_update_speed(*state);
+            ktm::ui::save_ui_config(*state);
+            return true;
+        });
 
     // Start background worker BEFORE win->show() so the 15ms fast_initial Tick 1
     // overlaps with window/swapchain creation and the process list is populated on frame 1!
-    state->engine.set_active_mask(mask_for_page("processes"));
-    state->engine.start(ktm::UpdateSpeed::Normal);
+    const std::string start_page = state->nav_selected.get();
+    on_perf_page->store(start_page == "performance", std::memory_order_relaxed);
+    state->engine.set_active_mask(mask_for_page(start_page));
+    static constexpr ktm::UpdateSpeed kStartSpeeds[] = {
+        ktm::UpdateSpeed::High,
+        ktm::UpdateSpeed::Normal,
+        ktm::UpdateSpeed::Low,
+        ktm::UpdateSpeed::Paused
+    };
+    const int sp_idx = std::clamp(state->update_speed_idx.get(), 0, 3);
+    state->engine.start(kStartSpeeds[sp_idx]);
     win->show();
     if (!smoke_pages) {
         ktm::win32_tray::activate_window_foreground(main_hwnd);
@@ -303,6 +366,7 @@ int main(int argc, char** argv) {
         tray_cbs.on_show_activate = [](void* ud) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (st && st->window) {
+                st->window->show();
                 if (auto* pw = st->window->platform_window()) {
                     ktm::win32_tray::activate_window_foreground(static_cast<HWND>(pw->get_native_handle()));
                 }
@@ -316,6 +380,7 @@ int main(int argc, char** argv) {
                 const bool next = !st->window->is_always_on_top();
                 st->window->set_always_on_top(next);
                 st->always_on_top.set(next);
+                ktm::ui::save_ui_config(*st);
                 st->window->request_redraw();
             }
         };
@@ -323,9 +388,24 @@ int main(int argc, char** argv) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             return st && st->window && st->window->is_always_on_top();
         };
+        tray_cbs.get_update_speed = [](void* ud) -> int {
+            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
+            return st ? st->update_speed_idx.get() : 1;
+        };
+        tray_cbs.on_set_update_speed = [](void* ud, int speed_idx) {
+            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
+            if (st && st->app) {
+                st->app->dispatcher().post_task([st, speed_idx]() {
+                    ktm::ui::apply_update_speed(*st, speed_idx);
+                    ktm::ui::save_ui_config(*st);
+                });
+            }
+        };
         tray_cbs.on_exit = [](void* ud) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (st && st->app) {
+                st->force_quitting = true;
+                ktm::ui::save_ui_config(*st);
                 st->app->quit(0);
             }
         };

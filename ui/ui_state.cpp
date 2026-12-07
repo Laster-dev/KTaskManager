@@ -1,4 +1,5 @@
 #include "ui_state.hpp"
+#include "ktm/config.hpp"
 
 #include <Windows.h>
 #include <algorithm>
@@ -397,36 +398,93 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
     }
 
     const uint64_t sys_mask = aff.value.system_mask;
-    auto mask_state = std::make_shared<uint64_t>(aff.value.process_mask);
+    auto mask_state = std::make_shared<ktui::State<uint64_t>>(aff.value.process_mask);
+    auto syncing = std::make_shared<bool>(false);
+
+    std::vector<uint8_t> is_p_core;
+    if (state.snapshot) {
+        is_p_core = state.snapshot->performance.cpu.logical_is_p_core;
+    }
+    const bool hybrid_cpu = !is_p_core.empty();
+    uint64_t p_mask = 0;
+    uint64_t e_mask = 0;
+    if (hybrid_cpu) {
+        for (uint32_t cpu = 0; cpu < 64 && cpu < is_p_core.size(); ++cpu) {
+            if ((sys_mask & (1ULL << cpu)) == 0) continue;
+            if (is_p_core[cpu] != 0) p_mask |= (1ULL << cpu);
+            else e_mask |= (1ULL << cpu);
+        }
+    }
 
     std::vector<ktui::WidgetPtr> checks;
     for (uint32_t cpu = 0; cpu < 64; ++cpu) {
         if ((sys_mask & (1ULL << cpu)) == 0) continue;
-        bool on = ((*mask_state) & (1ULL << cpu)) != 0;
+        std::string label = "CPU " + std::to_string(cpu);
+        if (hybrid_cpu && cpu < is_p_core.size()) {
+            label += (is_p_core[cpu] != 0) ? " (P 核)" : " (E 核)";
+        }
+        bool on = (mask_state->get() & (1ULL << cpu)) != 0;
         checks.push_back(
-            ktui::Checkbox("CPU " + std::to_string(cpu))
+            ktui::Checkbox(std::move(label))
                 .checked(on)
-                .on_change([mask_state, cpu](bool checked) {
-                    if (checked) *mask_state |= (1ULL << cpu);
-                    else *mask_state &= ~(1ULL << cpu);
+                .on_change([mask_state, syncing, cpu](bool checked) {
+                    if (*syncing) return;
+                    uint64_t m = mask_state->get();
+                    if (checked) m |= (1ULL << cpu);
+                    else m &= ~(1ULL << cpu);
+                    *syncing = true;
+                    mask_state->set(m);
+                    *syncing = false;
+                })
+                .bind(*mask_state, [syncing, cpu](ktui::RenderCheckbox& cb, uint64_t m) {
+                    const bool want = (m & (1ULL << cpu)) != 0;
+                    if (cb.checked() != want) {
+                        *syncing = true;
+                        cb.set_checked(want);
+                        *syncing = false;
+                    }
                 })
         );
     }
 
-    ktui::WidgetPtr body = ktui::ScrollView {
-        ktui::Wrap(std::move(checks))
-            .spacing(12.0f)
-            .run_spacing(8.0f)
-    }.max_height(240.0f);
+    std::vector<ktui::WidgetPtr> quick_btns;
+    quick_btns.push_back(
+        ktui::Button("所有处理器")
+            .variant(ktui::ButtonVariant::Subtle)
+            .on_click([mask_state, sys_mask]() { mask_state->set(sys_mask); })
+    );
+    if (hybrid_cpu && p_mask != 0 && e_mask != 0) {
+        quick_btns.push_back(
+            ktui::Button("仅 P 核 (性能核心)")
+                .variant(ktui::ButtonVariant::Subtle)
+                .on_click([mask_state, p_mask]() { mask_state->set(p_mask); })
+        );
+        quick_btns.push_back(
+            ktui::Button("仅 E 核 (能效核心)")
+                .variant(ktui::ButtonVariant::Subtle)
+                .on_click([mask_state, e_mask]() { mask_state->set(e_mask); })
+        );
+    }
+
+    ktui::WidgetPtr body = ktui::VStack {
+        ktui::HStack(std::move(quick_btns)).spacing(8.0f),
+        ktui::ScrollView {
+            ktui::Wrap(std::move(checks))
+                .spacing(12.0f)
+                .run_spacing(8.0f)
+        }.max_height(240.0f)
+    }
+    .align_items(ktui::AlignItems::Stretch)
+    .spacing(10.0f);
 
     ktui::ContentDialog("处理器相关性 - " + proc_name)
         .content_widget(std::move(body))
         .primary_button("确定")
         .close_button("取消")
-        .width(460.0f)
+        .width(500.0f)
         .on_result([pid, mask_state](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Primary) {
-                auto st = ktm::ProcessController::set_affinity(pid, *mask_state);
+                auto st = ktm::ProcessController::set_affinity(pid, mask_state->get());
                 notify_status("设置相关性", st);
             }
         })
@@ -698,6 +756,200 @@ void show_file_lock_inspector_flow(UiAppState& state) {
             .width(520.0f)
             .show();
     });
+}
+
+namespace {
+
+constexpr const char* kDefaultPageIds[] = {
+    "processes",
+    "performance",
+    "app_history",
+    "startup",
+    "users",
+    "details",
+    "services",
+    "connections"
+};
+
+} // namespace
+
+void apply_update_speed(UiAppState& state, int speed_idx) {
+    const int idx = std::clamp(speed_idx, 0, 3);
+    static constexpr ktm::UpdateSpeed kSpeeds[] = {
+        ktm::UpdateSpeed::High,
+        ktm::UpdateSpeed::Normal,
+        ktm::UpdateSpeed::Low,
+        ktm::UpdateSpeed::Paused
+    };
+    if (idx != 3) {
+        state.prev_non_paused_speed_idx = idx;
+    } else if (state.update_speed_idx.get() != 3) {
+        state.prev_non_paused_speed_idx = std::clamp(state.update_speed_idx.get(), 0, 2);
+    }
+    state.update_speed_idx.set(idx);
+    state.engine.set_update_speed(kSpeeds[idx]);
+}
+
+void toggle_pause_update_speed(UiAppState& state) {
+    if (state.update_speed_idx.get() == 3) {
+        apply_update_speed(state, std::clamp(state.prev_non_paused_speed_idx, 0, 2));
+    } else {
+        apply_update_speed(state, 3);
+    }
+}
+
+void toggle_perf_summary_view(UiAppState& state, int mode) {
+    const int target = (state.perf_summary_mode.get() == mode) ? 0 : std::clamp(mode, 0, 2);
+    if (state.perf_summary_mode.get() == target) {
+        return;
+    }
+    if (target != 0) {
+        if (state.window && state.perf_summary_mode.get() == 0) {
+            const auto sz = state.window->size();
+            if (sz.x >= 500.0f && sz.y >= 400.0f) {
+                state.saved_normal_width = sz.x;
+                state.saved_normal_height = sz.y;
+                state.has_saved_normal_size = true;
+            }
+        }
+        if (state.nav_selected.get() != "performance") {
+            state.nav_selected.set("performance");
+        }
+        state.perf_summary_mode.set(target);
+        if (state.window) {
+            if (auto* pw = state.window->platform_window()) {
+                pw->set_min_size(target == 1 ? ktui::Vec2{260.0f, 360.0f} : ktui::Vec2{340.0f, 240.0f});
+            }
+            state.window->set_size(target == 1 ? ktui::Vec2{300.0f, 580.0f} : ktui::Vec2{460.0f, 320.0f});
+            state.window->request_redraw();
+        }
+    } else {
+        state.perf_summary_mode.set(0);
+        if (state.window) {
+            if (auto* pw = state.window->platform_window()) {
+                pw->set_min_size({920.0f, 600.0f});
+            }
+            const float w = std::max(920.0f, state.saved_normal_width);
+            const float h = std::max(600.0f, state.saved_normal_height);
+            state.window->set_size({w, h});
+            state.window->request_redraw();
+        }
+    }
+    save_ui_config(state);
+}
+
+void load_ui_config(UiAppState& state) {
+    ktm::AppConfig cfg = ktm::AppConfig::load();
+    state.is_dark.set(cfg.is_dark);
+    state.backdrop_idx.set(cfg.backdrop_idx);
+    state.update_speed_idx.set(cfg.update_speed_idx);
+    state.prev_non_paused_speed_idx = (cfg.update_speed_idx != 3) ? cfg.update_speed_idx : 1;
+    state.byte_unit_idx.set(cfg.byte_unit_idx);
+    set_byte_unit_mode(cfg.byte_unit_idx);
+
+    int def_idx = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (cfg.default_page == kDefaultPageIds[i]) {
+            def_idx = i;
+            break;
+        }
+    }
+    state.default_page_idx.set(def_idx);
+    state.nav_selected.set(kDefaultPageIds[def_idx]);
+    state.last_real_nav_id = kDefaultPageIds[def_idx];
+
+    state.always_on_top.set(cfg.always_on_top);
+    state.minimize_to_tray.set(cfg.minimize_to_tray);
+    state.auto_elevate_on_startup.set(cfg.auto_elevate_on_startup);
+
+    state.proc_view_mode.set(cfg.proc_view_mode);
+    state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
+    state.cpu_show_kernel_times.set(cfg.cpu_show_kernel_times);
+    state.gpu_view_mode.set(cfg.gpu_view_mode);
+    if (!cfg.perf_selected.empty()) {
+        state.perf_selected.set(cfg.perf_selected);
+    }
+    state.app_history_show_all.set(cfg.app_history_show_all);
+
+    state.saved_normal_width = std::clamp(cfg.window_width, 920.0f, 3840.0f);
+    state.saved_normal_height = std::clamp(cfg.window_height, 600.0f, 2160.0f);
+
+    if (!cfg.proc_visible_cols.empty()) {
+        state.proc_visible_cols.clear();
+        state.proc_visible_cols.reserve(cfg.proc_visible_cols.size());
+        for (int v : cfg.proc_visible_cols) {
+            state.proc_visible_cols.push_back(v != 0);
+        }
+    }
+    if (!cfg.proc_col_widths.empty()) {
+        state.proc_col_widths = std::move(cfg.proc_col_widths);
+    }
+    state.proc_sort_col = cfg.proc_sort_col;
+    state.proc_sort_dir = cfg.proc_sort_dir;
+
+    if (!cfg.detail_visible_cols.empty()) {
+        state.detail_visible_cols.clear();
+        state.detail_visible_cols.reserve(cfg.detail_visible_cols.size());
+        for (int v : cfg.detail_visible_cols) {
+            state.detail_visible_cols.push_back(v != 0);
+        }
+    }
+    if (!cfg.detail_col_widths.empty()) {
+        state.detail_col_widths = std::move(cfg.detail_col_widths);
+    }
+    state.detail_sort_col = cfg.detail_sort_col;
+    state.detail_sort_dir = cfg.detail_sort_dir;
+}
+
+void save_ui_config(UiAppState& state) {
+    ktm::AppConfig cfg;
+    cfg.is_dark = state.is_dark.get();
+    cfg.backdrop_idx = state.backdrop_idx.get();
+    cfg.update_speed_idx = state.update_speed_idx.get();
+    cfg.byte_unit_idx = state.byte_unit_idx.get();
+
+    const int def_idx = std::clamp(state.default_page_idx.get(), 0, 7);
+    cfg.default_page = kDefaultPageIds[def_idx];
+
+    cfg.always_on_top = state.always_on_top.get();
+    cfg.minimize_to_tray = state.minimize_to_tray.get();
+    cfg.auto_elevate_on_startup = state.auto_elevate_on_startup.get();
+
+    cfg.proc_view_mode = state.proc_view_mode.get();
+    cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();
+    cfg.cpu_show_kernel_times = state.cpu_show_kernel_times.get();
+    cfg.gpu_view_mode = state.gpu_view_mode.get();
+    cfg.perf_summary_view = false;
+    cfg.perf_selected = state.perf_selected.get();
+    cfg.app_history_show_all = state.app_history_show_all.get();
+
+    if (state.window && state.perf_summary_mode.get() == 0) {
+        const auto sz = state.window->size();
+        if (sz.x >= 500.0f && sz.y >= 400.0f) {
+            state.saved_normal_width = sz.x;
+            state.saved_normal_height = sz.y;
+        }
+    }
+    cfg.window_width = state.saved_normal_width;
+    cfg.window_height = state.saved_normal_height;
+
+    cfg.proc_visible_cols.reserve(state.proc_visible_cols.size());
+    for (bool b : state.proc_visible_cols) {
+        cfg.proc_visible_cols.push_back(b ? 1 : 0);
+    }
+    cfg.proc_col_widths = state.proc_col_widths;
+    cfg.proc_sort_col = state.proc_sort_col;
+    cfg.proc_sort_dir = state.proc_sort_dir;
+
+    cfg.detail_visible_cols.reserve(state.detail_visible_cols.size());
+    for (bool b : state.detail_visible_cols) {
+        cfg.detail_visible_cols.push_back(b ? 1 : 0);
+    }
+    cfg.detail_col_widths = state.detail_col_widths;
+    cfg.detail_sort_col = state.detail_sort_col;
+    cfg.detail_sort_dir = state.detail_sort_dir;
+
+    ktm::AppConfig::save(cfg);
 }
 
 } // namespace ktm::ui

@@ -25,6 +25,8 @@ struct TrayCallbacks {
     void (*on_show_activate)(void* user_data) = nullptr;
     void (*on_toggle_topmost)(void* user_data) = nullptr;
     bool (*is_topmost)(void* user_data) = nullptr;
+    int (*get_update_speed)(void* user_data) = nullptr;
+    void (*on_set_update_speed)(void* user_data, int speed_idx) = nullptr;
     void (*on_exit)(void* user_data) = nullptr;
 };
 

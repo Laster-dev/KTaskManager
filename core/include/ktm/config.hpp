@@ -1,0 +1,45 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace ktm {
+
+struct AppConfig {
+    bool is_dark = true;
+    int backdrop_idx = 0;         // 0=Mica, 1=MicaAlt, 2=Acrylic
+    int update_speed_idx = 1;     // 0=High(0.5s), 1=Normal(1s), 2=Low(2s), 3=Paused
+    int byte_unit_idx = 0;        // 0=Auto, 1=MB
+    std::string default_page = "processes";
+
+    bool always_on_top = false;
+    bool minimize_to_tray = false;
+    bool auto_elevate_on_startup = false;
+
+    int proc_view_mode = 0;       // 0=grouped, 1=flat
+    bool cpu_show_logical_cores = false;
+    bool cpu_show_kernel_times = false;
+    int gpu_view_mode = 0;
+    bool perf_summary_view = false;
+    std::string perf_selected = "cpu";
+    bool app_history_show_all = false;
+
+    float window_width = 1180.0f;
+    float window_height = 760.0f;
+
+    std::vector<int> proc_visible_cols;
+    std::vector<float> proc_col_widths;
+    int proc_sort_col = -1;
+    int proc_sort_dir = 0;        // 0=None, 1=Asc, 2=Desc
+
+    std::vector<int> detail_visible_cols;
+    std::vector<float> detail_col_widths;
+    int detail_sort_col = -1;
+    int detail_sort_dir = 0;      // 0=None, 1=Asc, 2=Desc
+
+    [[nodiscard]] static std::string default_path();
+    [[nodiscard]] static AppConfig load(const std::string& path = {});
+    static bool save(const AppConfig& cfg, const std::string& path = {});
+};
+
+} // namespace ktm
