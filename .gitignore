@@ -1,0 +1,50 @@
+# Build directories
+/build/
+/out/
+cmake-build-*/
+
+# CMake generated / user files
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+Makefile
+*.ninja
+.ninja_deps
+.ninja_log
+
+# MSVC / Windows build artifacts
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.a
+*.dll
+*.exe
+*.idb
+*.tlog
+*.lastbuildstate
+*.suo
+*.user
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+x64/
+Win32/
+Debug/
+Release/
+RelWithDebInfo/
+MinSizeRel/
+
+# IDE & caches
+.vs/
+.vscode/
+.idea/
+.cache/
+*.log
+*.tmp

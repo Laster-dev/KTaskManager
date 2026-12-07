@@ -1,0 +1,164 @@
+cmake_minimum_required(VERSION 3.20)
+project(KTaskManager VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(BUILD_TESTING "Build KTaskManager automated test suite" ON)
+option(KTM_BUILD_CLI "Build KTaskManager CLI diagnostic tool" ON)
+option(KTM_BUILD_UI "Build KTaskManager KerneTile (KTUI) desktop UI" ON)
+
+if (MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    string(REPLACE "/GR" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    add_compile_definitions(
+        _CRT_SECURE_NO_WARNINGS
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        UNICODE
+        _UNICODE
+        _HAS_EXCEPTIONS=0
+        _HAS_STATIC_RTTI=0
+    )
+    add_compile_options(
+        /W4
+        /permissive-
+        /utf-8
+        /EHs-c-
+        /GR-
+        /wd4100
+        /wd4201
+        $<$<CONFIG:Release>:/O1>
+        $<$<CONFIG:Release>:/Os>
+        $<$<CONFIG:Release>:/Gy>
+        $<$<CONFIG:Release>:/Gw>
+        $<$<CONFIG:Release>:/GL>
+    )
+    add_link_options(
+        $<$<CONFIG:Release>:/LTCG>
+        $<$<CONFIG:Release>:/OPT:REF>
+        $<$<CONFIG:Release>:/OPT:ICF=5>
+        $<$<CONFIG:Release>:/INCREMENTAL:NO>
+    )
+endif()
+
+# ==================== ktm_core (Pure Logic Kernel) ====================
+add_library(ktm_core STATIC
+    core/src/win_utils.cpp
+    core/src/icon_cache.cpp
+    core/src/network_monitor.cpp
+    core/src/process_collector.cpp
+    core/src/performance_collector.cpp
+    core/src/app_history_collector.cpp
+    core/src/startup_collector.cpp
+    core/src/user_collector.cpp
+    core/src/service_collector.cpp
+    core/src/connection_collector.cpp
+    core/src/controllers.cpp
+    core/src/query.cpp
+    core/src/engine.cpp
+)
+
+target_include_directories(ktm_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/include
+)
+
+target_link_libraries(ktm_core PUBLIC
+    ntdll
+    pdh
+    dxgi
+    iphlpapi
+    wtsapi32
+    advapi32
+    psapi
+    dbghelp
+    shell32
+    version
+    ole32
+    oleaut32
+    powrprof
+    setupapi
+    user32
+    wlanapi
+    ws2_32
+    uuid
+)
+
+# ==================== ktm_cli (Diagnostic CLI Tool) ====================
+if (KTM_BUILD_CLI)
+    add_executable(ktm_cli cli/main.cpp)
+    target_link_libraries(ktm_cli PRIVATE ktm_core)
+endif()
+
+# ==================== KTaskManager (KerneTile / KTUI Desktop UI) ====================
+if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/kernetile.cpp")
+    add_library(kernetile_sdk STATIC
+        third_party/kernetile/kernetile.cpp
+    )
+    target_include_directories(kernetile_sdk PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile
+    )
+    if (MSVC)
+        target_compile_options(kernetile_sdk PRIVATE /W0 /bigobj)
+        set_target_properties(kernetile_sdk PROPERTIES STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
+        set_target_properties(ktm_core PROPERTIES STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
+    endif()
+
+    add_executable(KTaskManager WIN32
+        ui/ui_state.cpp
+        ui/page_processes.cpp
+        ui/page_performance.cpp
+        ui/page_details.cpp
+        ui/page_tabs.cpp
+        ui/page_connections.cpp
+        ui/main.cpp
+    )
+    target_include_directories(KTaskManager PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/ui
+    )
+    target_link_libraries(KTaskManager PRIVATE
+        ktm_core
+        kernetile_sdk
+    )
+    set_source_files_properties(
+        third_party/kernetile/kernetile.cpp
+        ui/ui_state.cpp
+        ui/page_processes.cpp
+        ui/page_performance.cpp
+        ui/page_details.cpp
+        ui/page_tabs.cpp
+        ui/page_connections.cpp
+        ui/main.cpp
+        PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/kernetile.hpp"
+    )
+    if (MSVC)
+        target_compile_options(KTaskManager PRIVATE /bigobj)
+        target_link_options(KTaskManager PRIVATE
+            "/SUBSYSTEM:WINDOWS"
+            "/ENTRY:mainCRTStartup"
+            $<$<CONFIG:Release>:/OPT:REF>
+            $<$<CONFIG:Release>:/OPT:ICF=5>
+            $<$<CONFIG:Release>:/NODEFAULTLIB:libucrt.lib>
+            $<$<CONFIG:Release>:ucrt.lib>
+        )
+    endif()
+endif()
+
+# ==================== Automated Test Suite ====================
+if (BUILD_TESTING)
+    enable_testing()
+
+    function(add_ktm_test test_name source_file)
+        add_executable(${test_name} ${source_file})
+        target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+        target_link_libraries(${test_name} PRIVATE ktm_core)
+        add_test(NAME ${test_name} COMMAND ${test_name})
+    endfunction()
+
+    add_ktm_test(ktm_unit_tests                tests/test_core_unit.cpp)
+    add_ktm_test(ktm_collectors_live_tests     tests/test_collectors_live.cpp)
+    add_ktm_test(ktm_controllers_sandbox_tests tests/test_controllers_sandbox.cpp)
+    add_ktm_test(ktm_perf_and_icons_tests      tests/test_perf_and_icons.cpp)
+endif()

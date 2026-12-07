@@ -1,0 +1,210 @@
+#include "ktm/win_utils.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <vector>
+
+namespace ktm::win {
+
+std::string wide_to_utf8(const wchar_t* wstr, int len) {
+    if (!wstr || len == 0) {
+        return {};
+    }
+    if (len < 0) {
+        if (wstr[0] == L'\0') {
+            return {};
+        }
+        len = static_cast<int>(::wcslen(wstr));
+    }
+    int needed = ::WideCharToMultiByte(CP_UTF8, 0, wstr, len, nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, wstr, len, out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::string wide_to_utf8(const std::wstring& wstr) {
+    if (wstr.empty()) {
+        return {};
+    }
+    return wide_to_utf8(wstr.data(), static_cast<int>(wstr.size()));
+}
+
+std::wstring utf8_to_wide(const std::string& str) {
+    if (str.empty()) {
+        return {};
+    }
+    int needed = ::MultiByteToWideChar(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<std::size_t>(needed), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), out.data(), needed);
+    return out;
+}
+
+std::string to_lower_ascii(std::string s) {
+    for (char& ch : s) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    return s;
+}
+
+std::string format_win32_error(DWORD err) {
+    if (err == 0) {
+        return {};
+    }
+    wchar_t* buf = nullptr;
+    DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    DWORD len = ::FormatMessageW(flags, nullptr, err, 0, reinterpret_cast<LPWSTR>(&buf), 0, nullptr);
+    std::string msg;
+    if (len > 0 && buf) {
+        while (len > 0 && (buf[len - 1] == L'\r' || buf[len - 1] == L'\n' || buf[len - 1] == L' ')) {
+            --len;
+        }
+        msg = wide_to_utf8(buf, static_cast<int>(len));
+        ::LocalFree(buf);
+    }
+    return msg;
+}
+
+ErrorCode map_win32_error(DWORD err) noexcept {
+    switch (err) {
+        case ERROR_SUCCESS:
+            return ErrorCode::Ok;
+        case ERROR_ACCESS_DENIED:
+        case ERROR_PRIVILEGE_NOT_HELD:
+            return ErrorCode::AccessDenied;
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:
+        case ERROR_SERVICE_DOES_NOT_EXIST:
+        case ERROR_NOT_FOUND:
+            return ErrorCode::NotFound;
+        case ERROR_INVALID_PARAMETER:
+        case ERROR_INVALID_HANDLE:
+            return ErrorCode::InvalidArgument;
+        case ERROR_NOT_SUPPORTED:
+            return ErrorCode::NotSupported;
+        case ERROR_TIMEOUT:
+        case WAIT_TIMEOUT:
+            return ErrorCode::Timeout;
+        case ERROR_ALREADY_EXISTS:
+        case ERROR_SERVICE_ALREADY_RUNNING:
+            return ErrorCode::AlreadyExists;
+        default:
+            return ErrorCode::SystemError;
+    }
+}
+
+bool is_process_elevated() noexcept {
+    HANDLE raw_token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &raw_token)) {
+        return false;
+    }
+    UniqueHandle token(raw_token);
+    TOKEN_ELEVATION elevation{};
+    DWORD ret_len = 0;
+    if (!::GetTokenInformation(token.get(), TokenElevation, &elevation, sizeof(elevation), &ret_len)) {
+        return false;
+    }
+    return elevation.TokenIsElevated != 0;
+}
+
+bool enable_debug_privilege() noexcept {
+    HANDLE raw_token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &raw_token)) {
+        return false;
+    }
+    UniqueHandle token(raw_token);
+    LUID luid{};
+    if (!::LookupPrivilegeValueW(nullptr, SE_DEBUG_NAME, &luid)) {
+        return false;
+    }
+    TOKEN_PRIVILEGES tp{};
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Luid = luid;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!::AdjustTokenPrivileges(token.get(), FALSE, &tp, sizeof(tp), nullptr, nullptr)) {
+        return false;
+    }
+    return ::GetLastError() == ERROR_SUCCESS;
+}
+
+uint64_t now_monotonic_ms() noexcept {
+    return static_cast<uint64_t>(::GetTickCount64());
+}
+
+uint64_t now_filetime_100ns() noexcept {
+    FILETIME ft{};
+    ::GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli{};
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    return uli.QuadPart;
+}
+
+FileVersionStrings query_file_version_strings(const std::wstring& path) {
+    FileVersionStrings result;
+    if (path.empty()) {
+        return result;
+    }
+    DWORD dummy = 0;
+    DWORD size = ::GetFileVersionInfoSizeW(path.c_str(), &dummy);
+    if (size == 0) {
+        return result;
+    }
+    std::vector<uint8_t> buffer(size);
+    if (!::GetFileVersionInfoW(path.c_str(), 0, size, buffer.data())) {
+        return result;
+    }
+
+    struct LangCodePage {
+        WORD language;
+        WORD code_page;
+    };
+    LangCodePage* trans = nullptr;
+    UINT trans_len = 0;
+    WORD lang = 0x0409;
+    WORD cp = 0x04B0;
+    if (::VerQueryValueW(buffer.data(), L"\\VarFileInfo\\Translation",
+                         reinterpret_cast<void**>(&trans), &trans_len) &&
+        trans && trans_len >= sizeof(LangCodePage)) {
+        lang = trans[0].language;
+        cp = trans[0].code_page;
+    }
+
+    auto query_str = [&](const wchar_t* field) -> std::string {
+        wchar_t subblock[128]{};
+        ::swprintf_s(subblock, L"\\StringFileInfo\\%04x%04x\\%s", lang, cp, field);
+        wchar_t* val = nullptr;
+        UINT val_len = 0;
+        if (::VerQueryValueW(buffer.data(), subblock, reinterpret_cast<void**>(&val), &val_len) &&
+            val && val_len > 0) {
+            // Trim trailing null if included
+            while (val_len > 0 && val[val_len - 1] == L'\0') {
+                --val_len;
+            }
+            return wide_to_utf8(val, static_cast<int>(val_len));
+        }
+        return {};
+    };
+
+    result.file_description = query_str(L"FileDescription");
+    result.company_name = query_str(L"CompanyName");
+    result.product_name = query_str(L"ProductName");
+    return result;
+}
+
+std::string extract_filename(const std::string& path) {
+    auto pos = path.find_last_of("\\/");
+    if (pos == std::string::npos) {
+        return path;
+    }
+    return path.substr(pos + 1);
+}
+
+} // namespace ktm::win

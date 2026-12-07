@@ -1,0 +1,366 @@
+#include "ktm/engine.hpp"
+#include "ktm/app_history_collector.hpp"
+#include "ktm/connection_collector.hpp"
+#include "ktm/network_monitor.hpp"
+#include "ktm/performance_collector.hpp"
+#include "ktm/process_collector.hpp"
+#include "ktm/service_collector.hpp"
+#include "ktm/startup_collector.hpp"
+#include "ktm/user_collector.hpp"
+#include "ktm/win_utils.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace ktm {
+
+struct TaskManagerEngine::Impl {
+    ProcessCollector process_collector;
+    std::unique_ptr<PerformanceCollector> perf_collector;
+    AppHistoryCollector app_history_collector;
+    StartupCollector startup_collector;
+    UserCollector user_collector;
+    ServiceCollector service_collector;
+    ConnectionCollector connection_collector;
+    ProcessNetworkMonitor net_monitor;
+    IconCache icons;
+
+    std::mutex sample_mutex;
+    uint64_t sequence_id = 0;
+    uint64_t last_sample_ms = 0;
+    bool elevated = false;
+
+    // Cached slower-changing tabs to minimize per-tick latency
+    std::vector<StartupAppInfo> cached_startup;
+    uint64_t last_startup_refresh_ms = 0;
+    std::vector<ServiceInfo> cached_services;
+    uint64_t last_services_refresh_ms = 0;
+    std::vector<AppHistoryEntry> cached_app_history;
+    std::vector<UserSessionInfo> cached_users;
+    std::vector<NetworkConnectionInfo> cached_connections;
+    PerformanceSnapshot cached_perf;
+    std::vector<ProcessInfo> cached_procs;
+    std::vector<ProcessGroup> cached_groups;
+
+    mutable std::mutex snapshot_mutex;
+    SnapshotPtr latest;
+
+    std::mutex sub_mutex;
+    uint64_t next_sub_token = 1;
+    std::unordered_map<uint64_t, SnapshotCallback> subscribers;
+
+    std::atomic<bool> running{false};
+    std::atomic<bool> wake_now{false};
+    std::atomic<UpdateSpeed> speed{UpdateSpeed::Normal};
+    std::atomic<uint32_t> active_mask{static_cast<uint32_t>(SampleMask::All)};
+    std::mutex wake_mutex;
+    std::condition_variable wake_cv;
+    std::thread worker;
+
+    bool net_monitor_started = false;
+    uint32_t last_bios_time_ms = 0;
+    std::string app_history_since_date;
+
+    static uint32_t query_last_bios_time_ms() noexcept {
+        win::UniqueRegKey key;
+        if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
+                            0, KEY_READ, key.put()) != ERROR_SUCCESS) {
+            return 0;
+        }
+        DWORD val = 0;
+        DWORD sz = sizeof(val);
+        DWORD type = 0;
+        if (::RegQueryValueExW(key.get(), L"FwPOSTTime", nullptr, &type,
+                               reinterpret_cast<LPBYTE>(&val), &sz) == ERROR_SUCCESS &&
+            type == REG_DWORD) {
+            return static_cast<uint32_t>(val);
+        }
+        return 0;
+    }
+
+    static std::string query_app_history_since_date() {
+        SYSTEMTIME st{};
+        wchar_t win_dir[MAX_PATH]{};
+        if (::GetWindowsDirectoryW(win_dir, MAX_PATH) > 0) {
+            std::wstring sru_path = std::wstring(win_dir) + L"\\System32\\sru\\SRUDB.dat";
+            WIN32_FILE_ATTRIBUTE_DATA fad{};
+            if (::GetFileAttributesExW(sru_path.c_str(), GetFileExInfoStandard, &fad)) {
+                FILETIME local_ft{};
+                if (::FileTimeToLocalFileTime(&fad.ftCreationTime, &local_ft)) {
+                    ::FileTimeToSystemTime(&local_ft, &st);
+                }
+            }
+        }
+        if (st.wYear < 2000) {
+            ::GetLocalTime(&st);
+        }
+        char buf[32]{};
+        std::snprintf(buf, sizeof(buf), "%04u/%02u/%02u", st.wYear, st.wMonth, st.wDay);
+        return buf;
+    }
+
+    Impl() {
+        elevated = win::is_process_elevated();
+        if (elevated) {
+            win::enable_debug_privilege();
+        }
+        last_bios_time_ms = query_last_bios_time_ms();
+        app_history_since_date = query_app_history_since_date();
+    }
+
+    ~Impl() {
+        stop_worker();
+        net_monitor.stop();
+    }
+
+    SnapshotPtr do_sample(SampleMask mask, bool fast_initial = false) {
+        std::lock_guard<std::mutex> lock(sample_mutex);
+
+        const uint64_t now_ms = win::now_monotonic_ms();
+        const double dt_sec = (last_sample_ms > 0 && now_ms > last_sample_ms)
+                                  ? (static_cast<double>(now_ms - last_sample_ms) / 1000.0)
+                                  : 0.0;
+
+        auto snap = std::make_shared<SystemSnapshot>();
+        snap->sequence_id = ++sequence_id;
+        snap->timestamp_ms = now_ms;
+        snap->sample_interval_sec = dt_sec;
+        snap->is_elevated = elevated;
+        snap->last_bios_time_ms = last_bios_time_ms;
+        snap->app_history_since_date = app_history_since_date;
+
+        const bool want_procs = has_flag(mask, SampleMask::Processes) ||
+                                has_flag(mask, SampleMask::Users) ||
+                                has_flag(mask, SampleMask::AppHistory) ||
+                                has_flag(mask, SampleMask::Connections);
+
+        auto net_rates = net_monitor.is_active() ? net_monitor.sample_rates(dt_sec)
+                                                 : std::unordered_map<uint32_t, ProcessNetworkRate>{};
+
+        if (want_procs) {
+            process_collector.collect(
+                cached_procs, cached_groups, nullptr,
+                net_rates.empty() ? nullptr : &net_rates,
+                fast_initial);
+        }
+
+        uint32_t total_threads = 0;
+        uint32_t total_handles = 0;
+        for (const auto& p : cached_procs) {
+            total_threads += p.thread_count;
+            total_handles += p.handle_count;
+        }
+
+        if (!perf_collector) {
+            perf_collector = std::make_unique<PerformanceCollector>();
+        }
+
+        // Zero-PDH pure-kernel PerformanceCollector::collect() runs in < 3ms & < 1MB RAM:
+        // always run full collection on Tick 1 and every tick so Disks/GPUs/Networks/Battery
+        // are 100% present immediately with ZERO lazy-loading delay!
+        std::unordered_map<uint32_t, ProcessGpuUsage> gpu_by_pid;
+        perf_collector->collect(
+            cached_perf,
+            static_cast<uint32_t>(cached_procs.size()),
+            total_threads,
+            total_handles,
+            gpu_by_pid);
+
+        if (want_procs && !gpu_by_pid.empty()) {
+            for (auto& p : cached_procs) {
+                auto it = gpu_by_pid.find(p.pid);
+                if (it != gpu_by_pid.end()) {
+                    p.gpu_percent = it->second.gpu_percent;
+                    p.gpu_dedicated_bytes = it->second.dedicated_bytes;
+                    p.gpu_shared_bytes = it->second.shared_bytes;
+                    p.gpu_engine = it->second.top_engine;
+                    p.power_usage = ProcessCollector::estimate_power_usage(
+                        p.cpu_percent, p.gpu_percent, p.disk_total_bytes_per_sec);
+                }
+            }
+            cached_groups = ProcessCollector::build_process_groups(cached_procs);
+        }
+
+        if (has_flag(mask, SampleMask::AppHistory)) {
+            app_history_collector.collect(cached_procs, dt_sec, cached_app_history);
+        }
+
+        if (has_flag(mask, SampleMask::Startup) && (cached_startup.empty() || (now_ms - last_startup_refresh_ms) >= 5000)) {
+            startup_collector.collect(cached_startup);
+            last_startup_refresh_ms = now_ms;
+        }
+
+        if (has_flag(mask, SampleMask::Users)) {
+            user_collector.collect(cached_procs, cached_users);
+        }
+
+        if (has_flag(mask, SampleMask::Services) && (cached_services.empty() || (now_ms - last_services_refresh_ms) >= 2000)) {
+            service_collector.collect(cached_services);
+            last_services_refresh_ms = now_ms;
+        }
+
+        if (has_flag(mask, SampleMask::Connections)) {
+            connection_collector.collect(cached_procs, cached_connections);
+        }
+
+        snap->processes = cached_procs;
+        snap->process_groups = cached_groups;
+        snap->performance = cached_perf;
+        snap->app_history = cached_app_history;
+        snap->startup_apps = cached_startup;
+        snap->users = cached_users;
+        snap->services = cached_services;
+        snap->connections = cached_connections;
+
+        last_sample_ms = now_ms;
+
+        SnapshotPtr immutable = snap;
+        {
+            std::lock_guard<std::mutex> slock(snapshot_mutex);
+            latest = immutable;
+        }
+
+        std::vector<SnapshotCallback> cbs;
+        {
+            std::lock_guard<std::mutex> clock(sub_mutex);
+            cbs.reserve(subscribers.size());
+            for (const auto& [tok, fn] : subscribers) {
+                if (fn) cbs.push_back(fn);
+            }
+        }
+        for (const auto& fn : cbs) {
+            fn(immutable);
+        }
+
+        return immutable;
+    }
+
+    void start_worker(UpdateSpeed s) {
+        speed.store(s, std::memory_order_relaxed);
+        bool expected = false;
+        if (!running.compare_exchange_strong(expected, true)) {
+            wake_cv.notify_all();
+            return;
+        }
+        worker = std::thread([this]() {
+            bool first_tick = true;
+            while (running.load(std::memory_order_acquire)) {
+                UpdateSpeed cur_speed = speed.load(std::memory_order_relaxed);
+                if (cur_speed != UpdateSpeed::Paused) {
+                    auto mask = static_cast<SampleMask>(active_mask.load(std::memory_order_relaxed));
+                    do_sample(mask, first_tick);
+                }
+
+                if (first_tick) {
+                    first_tick = false;
+                    // Start ETW network monitor asynchronously after Tick 1 has already published!
+                    if (elevated && !net_monitor_started) {
+                        net_monitor_started = true;
+                        net_monitor.start();
+                    }
+                    // Follow up quickly (150ms) so Tick 2 enriches display names & real CPU % deltas
+                    std::unique_lock<std::mutex> lk(wake_mutex);
+                    wake_cv.wait_for(lk, std::chrono::milliseconds(150), [this]() {
+                        return !running.load(std::memory_order_acquire) || wake_now.exchange(false, std::memory_order_acq_rel);
+                    });
+                    continue;
+                }
+
+                uint32_t wait_ms = update_speed_ms(speed.load(std::memory_order_relaxed));
+                if (wait_ms == 0) wait_ms = 250;
+                std::unique_lock<std::mutex> lk(wake_mutex);
+                wake_cv.wait_for(lk, std::chrono::milliseconds(wait_ms), [this]() {
+                    return !running.load(std::memory_order_acquire) || wake_now.exchange(false, std::memory_order_acq_rel);
+                });
+            }
+        });
+    }
+
+    void stop_worker() {
+        bool expected = true;
+        if (running.compare_exchange_strong(expected, false)) {
+            wake_cv.notify_all();
+        }
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
+};
+
+TaskManagerEngine::TaskManagerEngine() : impl_(std::make_unique<Impl>()) {}
+TaskManagerEngine::~TaskManagerEngine() = default;
+
+SnapshotPtr TaskManagerEngine::sample_once(SampleMask mask) {
+    return impl_->do_sample(mask);
+}
+
+void TaskManagerEngine::start(UpdateSpeed speed) {
+    impl_->start_worker(speed);
+}
+
+void TaskManagerEngine::stop() {
+    impl_->stop_worker();
+}
+
+bool TaskManagerEngine::is_running() const noexcept {
+    return impl_->running.load(std::memory_order_acquire);
+}
+
+void TaskManagerEngine::set_update_speed(UpdateSpeed speed) {
+    impl_->speed.store(speed, std::memory_order_relaxed);
+    impl_->wake_cv.notify_all();
+}
+
+UpdateSpeed TaskManagerEngine::update_speed() const noexcept {
+    return impl_->speed.load(std::memory_order_relaxed);
+}
+
+void TaskManagerEngine::set_active_mask(SampleMask mask) noexcept {
+    uint32_t next = static_cast<uint32_t>(mask);
+    if (impl_->active_mask.exchange(next, std::memory_order_relaxed) != next) {
+        impl_->wake_now.store(true, std::memory_order_release);
+        impl_->wake_cv.notify_all();
+    }
+}
+
+SampleMask TaskManagerEngine::active_mask() const noexcept {
+    return static_cast<SampleMask>(impl_->active_mask.load(std::memory_order_relaxed));
+}
+
+SnapshotPtr TaskManagerEngine::latest_snapshot() const {
+    std::lock_guard<std::mutex> lock(impl_->snapshot_mutex);
+    return impl_->latest;
+}
+
+IconCache& TaskManagerEngine::icon_cache() noexcept {
+    return impl_->icons;
+}
+
+bool TaskManagerEngine::is_network_etw_active() const noexcept {
+    return impl_->net_monitor.is_active();
+}
+
+uint64_t TaskManagerEngine::subscribe(SnapshotCallback cb) {
+    std::lock_guard<std::mutex> lock(impl_->sub_mutex);
+    uint64_t tok = impl_->next_sub_token++;
+    impl_->subscribers.emplace(tok, std::move(cb));
+    return tok;
+}
+
+void TaskManagerEngine::unsubscribe(uint64_t token) {
+    std::lock_guard<std::mutex> lock(impl_->sub_mutex);
+    impl_->subscribers.erase(token);
+}
+
+void TaskManagerEngine::reset_app_history() {
+    std::lock_guard<std::mutex> lock(impl_->sample_mutex);
+    impl_->app_history_collector.reset_history();
+}
+
+} // namespace ktm

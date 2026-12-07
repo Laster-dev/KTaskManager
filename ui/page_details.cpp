@@ -1,0 +1,489 @@
+#include "ui_state.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace ktm::ui {
+
+namespace {
+
+enum class DetailColId : uint8_t {
+    Name = 0,
+    Pid,
+    ParentPid,
+    SessionId,
+    Status,
+    UserName,
+    Cpu,
+    CpuTime,
+    PrivateWorkingSet,
+    WorkingSet,
+    PeakWorkingSet,
+    CommitSize,
+    VirtualSize,
+    PagedPool,
+    NonPagedPool,
+    PageFaults,
+    BasePriority,
+    Threads,
+    Handles,
+    GdiObjects,
+    UserObjects,
+    IoReadOps,
+    IoWriteOps,
+    IoOtherOps,
+    IoReadBytes,
+    IoWriteBytes,
+    IoOtherBytes,
+    Gpu,
+    GpuDedicated,
+    GpuShared,
+    Arch,
+    Integrity,
+    Elevated,
+    UacVirtualization,
+    DepEnabled,
+    PackageName,
+    Publisher,
+    ImagePath,
+    CommandLine,
+    Description,
+    Count
+};
+
+struct DetailColumnDef {
+    DetailColId id;
+    const char* title;
+    float width;
+    bool numeric;
+    bool default_on;
+};
+
+constexpr DetailColumnDef kDetailCols[] = {
+    {DetailColId::Name,              "名称",                    190.0f, false, true},
+    {DetailColId::Pid,               "PID",                      68.0f, true,  true},
+    {DetailColId::Status,            "状态",                     82.0f, false, true},
+    {DetailColId::UserName,          "用户名",                  135.0f, false, true},
+    {DetailColId::SessionId,         "会话 ID",                  68.0f, true,  false},
+    {DetailColId::ParentPid,         "父 PID",                   72.0f, true,  false},
+    {DetailColId::Cpu,               "CPU",                      58.0f, true,  true},
+    {DetailColId::CpuTime,           "CPU 时间",                 92.0f, true,  false},
+    {DetailColId::PrivateWorkingSet, "内存(活动的专用工作集)",  145.0f, true,  true},
+    {DetailColId::WorkingSet,        "工作集(内存)",            112.0f, true,  false},
+    {DetailColId::PeakWorkingSet,    "峰值工作集(内存)",        124.0f, true,  false},
+    {DetailColId::CommitSize,        "提交大小",                104.0f, true,  false},
+    {DetailColId::VirtualSize,       "虚拟大小",                104.0f, true,  false},
+    {DetailColId::PagedPool,         "分页缓冲池",               98.0f, true,  false},
+    {DetailColId::NonPagedPool,      "非分页缓冲池",            104.0f, true,  false},
+    {DetailColId::PageFaults,        "页面错误",                 96.0f, true,  false},
+    {DetailColId::BasePriority,      "基本优先级",               88.0f, false, false},
+    {DetailColId::Handles,           "句柄",                     72.0f, true,  true},
+    {DetailColId::Threads,           "线程",                     64.0f, true,  true},
+    {DetailColId::UserObjects,       "USER 对象",                84.0f, true,  false},
+    {DetailColId::GdiObjects,        "GDI 对象",                 82.0f, true,  false},
+    {DetailColId::IoReadOps,         "I/O 读取",                 92.0f, true,  false},
+    {DetailColId::IoWriteOps,        "I/O 写入",                 92.0f, true,  false},
+    {DetailColId::IoOtherOps,        "I/O 其他",                 92.0f, true,  false},
+    {DetailColId::IoReadBytes,       "I/O 读取字节",            110.0f, true,  false},
+    {DetailColId::IoWriteBytes,      "I/O 写入字节",            110.0f, true,  false},
+    {DetailColId::IoOtherBytes,      "I/O 其他字节",            110.0f, true,  false},
+    {DetailColId::Gpu,               "GPU",                      68.0f, true,  false},
+    {DetailColId::GpuDedicated,      "专用 GPU 内存",           116.0f, true,  false},
+    {DetailColId::GpuShared,         "共享 GPU 内存",           116.0f, true,  false},
+    {DetailColId::Arch,              "体系结构",                 72.0f, false, true},
+    {DetailColId::Integrity,         "完整性",                   82.0f, false, true},
+    {DetailColId::Elevated,          "已提升",                   68.0f, false, false},
+    {DetailColId::UacVirtualization, "UAC 虚拟化",               90.0f, false, false},
+    {DetailColId::DepEnabled,        "数据执行保护",            100.0f, false, false},
+    {DetailColId::PackageName,       "程序包名称",              220.0f, false, false},
+    {DetailColId::Publisher,         "发布者",                  160.0f, false, false},
+    {DetailColId::ImagePath,         "映像路径名称",            280.0f, false, false},
+    {DetailColId::CommandLine,       "命令行",                  320.0f, false, false},
+    {DetailColId::Description,       "描述",                    200.0f, false, true},
+};
+
+constexpr size_t kDetailColCount = sizeof(kDetailCols) / sizeof(kDetailCols[0]);
+
+void ensure_detail_cols_init(UiAppState& state) {
+    if (state.detail_visible_cols.size() == kDetailColCount) return;
+    state.detail_visible_cols.resize(kDetailColCount);
+    for (size_t i = 0; i < kDetailColCount; ++i) {
+        state.detail_visible_cols[i] = kDetailCols[i].default_on;
+    }
+    state.detail_visible_cols[0] = true; // Name always visible
+}
+
+std::vector<size_t> active_detail_col_indices(const UiAppState& state) {
+    std::vector<size_t> out;
+    out.push_back(0); // Name
+    for (size_t i = 1; i < kDetailColCount && i < state.detail_visible_cols.size(); ++i) {
+        if (state.detail_visible_cols[i]) out.push_back(i);
+    }
+    return out;
+}
+
+std::vector<ktui::DataGridColumn> build_detail_grid_columns(const UiAppState& state) {
+    std::vector<ktui::DataGridColumn> cols;
+    auto indices = active_detail_col_indices(state);
+    cols.reserve(indices.size());
+    for (size_t idx : indices) {
+        const auto& d = kDetailCols[idx];
+        ktui::DataGridColumn c(d.title);
+        c.width(d.width).sortable(true).numeric(d.numeric);
+        cols.push_back(std::move(c));
+    }
+    return cols;
+}
+
+std::string lower_copy(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
+const char* prio_label(ktm::ProcessPriority p) noexcept {
+    switch (p) {
+        case ktm::ProcessPriority::Realtime:    return "实时";
+        case ktm::ProcessPriority::High:        return "高";
+        case ktm::ProcessPriority::AboveNormal: return "高于正常";
+        case ktm::ProcessPriority::Normal:      return "正常";
+        case ktm::ProcessPriority::BelowNormal: return "低于正常";
+        case ktm::ProcessPriority::Idle:        return "低";
+        default:                                return "-";
+    }
+}
+
+std::string format_detail_cell(const ktm::ProcessInfo& p, DetailColId id) {
+    char buf[32]{};
+    switch (id) {
+        case DetailColId::Name:              return p.name;
+        case DetailColId::Pid:               return std::to_string(p.pid);
+        case DetailColId::ParentPid:         return std::to_string(p.parent_pid);
+        case DetailColId::SessionId:         return std::to_string(p.session_id);
+        case DetailColId::Status:            return proc_status_label(p.status);
+        case DetailColId::UserName:          return p.user_name.empty() ? "-" : p.user_name;
+        case DetailColId::Cpu:
+            std::snprintf(buf, sizeof(buf), "%02d", static_cast<int>(p.cpu_percent + 0.5));
+            return buf;
+        case DetailColId::CpuTime:           return fmt_cpu_time(p.cpu_time_100ns);
+        case DetailColId::PrivateWorkingSet: return fmt_bytes(p.private_working_set_bytes);
+        case DetailColId::WorkingSet:        return fmt_bytes(p.working_set_bytes);
+        case DetailColId::PeakWorkingSet:    return fmt_bytes(p.peak_working_set_bytes);
+        case DetailColId::CommitSize:        return fmt_bytes(p.commit_bytes);
+        case DetailColId::VirtualSize:       return fmt_bytes(p.virtual_size_bytes);
+        case DetailColId::PagedPool:         return fmt_bytes(p.paged_pool_bytes);
+        case DetailColId::NonPagedPool:      return fmt_bytes(p.non_paged_pool_bytes);
+        case DetailColId::PageFaults:        return std::to_string(p.page_fault_count);
+        case DetailColId::BasePriority:      return prio_label(p.priority);
+        case DetailColId::Threads:           return std::to_string(p.thread_count);
+        case DetailColId::Handles:           return std::to_string(p.handle_count);
+        case DetailColId::GdiObjects:        return std::to_string(p.gdi_object_count);
+        case DetailColId::UserObjects:       return std::to_string(p.user_object_count);
+        case DetailColId::IoReadOps:         return std::to_string(p.io_read_ops);
+        case DetailColId::IoWriteOps:        return std::to_string(p.io_write_ops);
+        case DetailColId::IoOtherOps:        return std::to_string(p.io_other_ops);
+        case DetailColId::IoReadBytes:       return fmt_bytes(p.io_read_bytes);
+        case DetailColId::IoWriteBytes:      return fmt_bytes(p.io_write_bytes);
+        case DetailColId::IoOtherBytes:      return fmt_bytes(p.io_other_bytes);
+        case DetailColId::Gpu:               return fmt_percent(p.gpu_percent);
+        case DetailColId::GpuDedicated:      return fmt_bytes(p.gpu_dedicated_bytes);
+        case DetailColId::GpuShared:         return fmt_bytes(p.gpu_shared_bytes);
+        case DetailColId::Arch:              return arch_label(p.arch);
+        case DetailColId::Integrity:         return integrity_label(p.integrity);
+        case DetailColId::Elevated:          return p.is_elevated ? "是" : "否";
+        case DetailColId::UacVirtualization: return p.is_uac_virtualized ? "已启用" : "已禁用";
+        case DetailColId::DepEnabled:        return p.dep_enabled ? "已启用" : "已禁用";
+        case DetailColId::PackageName:       return p.package_full_name;
+        case DetailColId::Publisher:         return p.publisher;
+        case DetailColId::ImagePath:         return p.image_path;
+        case DetailColId::CommandLine:       return p.command_line;
+        case DetailColId::Description:       return p.display_name;
+        default:                             return "";
+    }
+}
+
+int compare_detail_col(const ktm::ProcessInfo& a, const ktm::ProcessInfo& b, DetailColId id) {
+    auto cmp_u64 = [](uint64_t x, uint64_t y) { return (x < y) ? -1 : ((x > y) ? 1 : 0); };
+    auto cmp_dbl = [](double x, double y) { return (x < y) ? -1 : ((x > y) ? 1 : 0); };
+    auto cmp_str = [](const std::string& x, const std::string& y) {
+        auto lx = lower_copy(x), ly = lower_copy(y);
+        return (lx < ly) ? -1 : ((lx > ly) ? 1 : 0);
+    };
+
+    switch (id) {
+        case DetailColId::Name:              return cmp_str(a.name, b.name);
+        case DetailColId::Pid:               return cmp_u64(a.pid, b.pid);
+        case DetailColId::ParentPid:         return cmp_u64(a.parent_pid, b.parent_pid);
+        case DetailColId::SessionId:         return cmp_u64(a.session_id, b.session_id);
+        case DetailColId::Status:            return cmp_u64(static_cast<uint64_t>(a.status), static_cast<uint64_t>(b.status));
+        case DetailColId::UserName:          return cmp_str(a.user_name, b.user_name);
+        case DetailColId::Cpu:               return cmp_dbl(a.cpu_percent, b.cpu_percent);
+        case DetailColId::CpuTime:           return cmp_u64(a.cpu_time_100ns, b.cpu_time_100ns);
+        case DetailColId::PrivateWorkingSet: return cmp_u64(a.private_working_set_bytes, b.private_working_set_bytes);
+        case DetailColId::WorkingSet:        return cmp_u64(a.working_set_bytes, b.working_set_bytes);
+        case DetailColId::PeakWorkingSet:    return cmp_u64(a.peak_working_set_bytes, b.peak_working_set_bytes);
+        case DetailColId::CommitSize:        return cmp_u64(a.commit_bytes, b.commit_bytes);
+        case DetailColId::VirtualSize:       return cmp_u64(a.virtual_size_bytes, b.virtual_size_bytes);
+        case DetailColId::PagedPool:         return cmp_u64(a.paged_pool_bytes, b.paged_pool_bytes);
+        case DetailColId::NonPagedPool:      return cmp_u64(a.non_paged_pool_bytes, b.non_paged_pool_bytes);
+        case DetailColId::PageFaults:        return cmp_u64(a.page_fault_count, b.page_fault_count);
+        case DetailColId::BasePriority:      return cmp_u64(static_cast<uint64_t>(a.base_priority + 64), static_cast<uint64_t>(b.base_priority + 64));
+        case DetailColId::Threads:           return cmp_u64(a.thread_count, b.thread_count);
+        case DetailColId::Handles:           return cmp_u64(a.handle_count, b.handle_count);
+        case DetailColId::GdiObjects:        return cmp_u64(a.gdi_object_count, b.gdi_object_count);
+        case DetailColId::UserObjects:       return cmp_u64(a.user_object_count, b.user_object_count);
+        case DetailColId::IoReadOps:         return cmp_u64(a.io_read_ops, b.io_read_ops);
+        case DetailColId::IoWriteOps:        return cmp_u64(a.io_write_ops, b.io_write_ops);
+        case DetailColId::IoOtherOps:        return cmp_u64(a.io_other_ops, b.io_other_ops);
+        case DetailColId::IoReadBytes:       return cmp_u64(a.io_read_bytes, b.io_read_bytes);
+        case DetailColId::IoWriteBytes:      return cmp_u64(a.io_write_bytes, b.io_write_bytes);
+        case DetailColId::IoOtherBytes:      return cmp_u64(a.io_other_bytes, b.io_other_bytes);
+        case DetailColId::Gpu:               return cmp_dbl(a.gpu_percent, b.gpu_percent);
+        case DetailColId::GpuDedicated:      return cmp_u64(a.gpu_dedicated_bytes, b.gpu_dedicated_bytes);
+        case DetailColId::GpuShared:         return cmp_u64(a.gpu_shared_bytes, b.gpu_shared_bytes);
+        case DetailColId::Arch:              return cmp_u64(static_cast<uint64_t>(a.arch), static_cast<uint64_t>(b.arch));
+        case DetailColId::Integrity:         return cmp_u64(static_cast<uint64_t>(a.integrity), static_cast<uint64_t>(b.integrity));
+        case DetailColId::Elevated:          return cmp_u64(a.is_elevated ? 1 : 0, b.is_elevated ? 1 : 0);
+        case DetailColId::UacVirtualization: return cmp_u64(a.is_uac_virtualized ? 1 : 0, b.is_uac_virtualized ? 1 : 0);
+        case DetailColId::DepEnabled:        return cmp_u64(a.dep_enabled ? 1 : 0, b.dep_enabled ? 1 : 0);
+        case DetailColId::PackageName:       return cmp_str(a.package_full_name, b.package_full_name);
+        case DetailColId::Publisher:         return cmp_str(a.publisher, b.publisher);
+        case DetailColId::ImagePath:         return cmp_str(a.image_path, b.image_path);
+        case DetailColId::CommandLine:       return cmp_str(a.command_line, b.command_line);
+        case DetailColId::Description:       return cmp_str(a.display_name, b.display_name);
+        default:                             return 0;
+    }
+}
+
+// 1:1 Windows 11 Task Manager "选择列" (Select Columns) modal dialog
+void show_select_columns_dialog(UiAppState& state) {
+    if (!state.window) return;
+    ensure_detail_cols_init(state);
+
+    auto draft = std::make_shared<std::vector<bool>>(state.detail_visible_cols);
+
+    std::vector<ktui::WidgetPtr> checks;
+    checks.reserve(kDetailColCount - 1);
+    for (size_t i = 1; i < kDetailColCount; ++i) {
+        checks.push_back(
+            ktui::Checkbox(kDetailCols[i].title)
+                .checked((*draft)[i])
+                .on_change([draft, i](bool on) {
+                    (*draft)[i] = on;
+                })
+        );
+    }
+
+    ktui::WidgetPtr body = ktui::ScrollView {
+        ktui::VStack(std::move(checks))
+            .align_items(ktui::AlignItems::Stretch)
+            .spacing(8.0f)
+    }.max_height(320.0f);
+
+    ktui::ContentDialog("选择列")
+        .content("选择将显示在表上的列。")
+        .content_widget(std::move(body))
+        .primary_button("确定")
+        .secondary_button("恢复默认")
+        .close_button("取消")
+        .width(360.0f)
+        .on_result([&state, draft](ktui::ContentDialogResult res) {
+            if (res == ktui::ContentDialogResult::Primary) {
+                state.detail_visible_cols = *draft;
+                state.detail_visible_cols[0] = true;
+                ++state.detail_cols_rev;
+                state.rev.set(state.rev.get() + 1);
+            } else if (res == ktui::ContentDialogResult::Secondary) {
+                state.detail_visible_cols.clear();
+                ensure_detail_cols_init(state);
+                ++state.detail_cols_rev;
+                state.rev.set(state.rev.get() + 1);
+            }
+        })
+        .show();
+}
+
+void update_details_grid(UiAppState& state, ktui::RenderDataGrid& grid) {
+    if (!state.snapshot) return;
+    ensure_detail_cols_init(state);
+
+    if (state.detail_applied_cols_rev != state.detail_cols_rev) {
+        grid.set_columns(build_detail_grid_columns(state));
+        state.detail_applied_cols_rev = state.detail_cols_rev;
+    }
+
+    const auto& snap = *state.snapshot;
+    const auto active_cols = active_detail_col_indices(state);
+
+    const int scol = grid.sorted_column();
+    const auto sdir = grid.sort_direction();
+    const bool has_sort = (scol >= 0 && static_cast<size_t>(scol) < active_cols.size() &&
+                           sdir != ktui::DataGridSortDirection::None);
+    const DetailColId sort_col_id = has_sort ? kDetailCols[active_cols[static_cast<size_t>(scol)]].id : DetailColId::Name;
+    const bool descending = has_sort ? (sdir == ktui::DataGridSortDirection::Descending) : false;
+
+    const std::string q = lower_copy(state.search_query.get());
+    std::vector<const ktm::ProcessInfo*> list;
+    list.reserve(snap.processes.size());
+    for (const auto& p : snap.processes) {
+        if (!q.empty()) {
+            bool match = lower_copy(p.name).find(q) != std::string::npos ||
+                         lower_copy(p.display_name).find(q) != std::string::npos ||
+                         lower_copy(p.user_name).find(q) != std::string::npos ||
+                         std::to_string(p.pid).find(q) != std::string::npos ||
+                         lower_copy(p.command_line).find(q) != std::string::npos;
+            if (!match) continue;
+        }
+        list.push_back(&p);
+    }
+
+    std::stable_sort(list.begin(), list.end(), [&](const ktm::ProcessInfo* a, const ktm::ProcessInfo* b) {
+        int ord = compare_detail_col(*a, *b, sort_col_id);
+        if (ord == 0) ord = compare_detail_col(*a, *b, DetailColId::Pid);
+        return descending ? (ord > 0) : (ord < 0);
+    });
+
+    state.detail_row_pids.clear();
+    state.detail_row_pids.reserve(list.size());
+    state.detail_row_icons->clear();
+
+    std::vector<ktui::DataGridRow> rows;
+    rows.reserve(list.size());
+
+    for (const auto* p : list) {
+        state.detail_row_pids.push_back(p->pid);
+        std::string rid = "det:" + std::to_string(p->pid);
+        (*state.detail_row_icons)[rid] = resolve_row_icon(state.engine.icon_cache(), p->image_path);
+
+        std::vector<std::string> cells;
+        cells.reserve(active_cols.size());
+        for (size_t cidx : active_cols) {
+            cells.push_back(format_detail_cell(*p, kDetailCols[cidx].id));
+        }
+        ktui::DataGridRow r(std::move(cells));
+        r.id(std::move(rid));
+        r.icon_svg("M0 0");
+        rows.push_back(std::move(r));
+    }
+
+    grid.set_tree_rows(std::move(rows));
+
+    if (state.pending_select_detail_pid != 0) {
+        const uint32_t target = state.pending_select_detail_pid;
+        if (grid.select_row_by_id("det:" + std::to_string(target), true)) {
+            state.selected_detail_pid.set(target);
+            state.pending_select_detail_pid = 0;
+        }
+    }
+}
+
+} // namespace
+
+ktui::WidgetPtr build_details_page(UiAppState& state) {
+    ensure_detail_cols_init(state);
+    state.detail_applied_cols_rev = state.detail_cols_rev;
+
+    auto grid = ktui::DataGrid()
+        .columns(build_detail_grid_columns(state))
+        .row_height(28.0f)
+        .tabular_nums(true)
+        .style(RealIconDataGridStyle(state.detail_row_icons))
+        .on_row_selected([&state](size_t idx) {
+            if (idx < state.detail_row_pids.size()) {
+                state.selected_detail_pid.set(state.detail_row_pids[idx]);
+            }
+        })
+        .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
+            uint32_t pid = state.selected_detail_pid.get();
+            if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.detail_row_pids.size()) {
+                pid = state.detail_row_pids[static_cast<size_t>(ev.vis_row)];
+                state.selected_detail_pid.set(pid);
+            }
+            if (pid == 0 || !state.snapshot) {
+                return {
+                    ktui::MenuFlyoutItem("选择列")
+                        .on_click([&state]() { show_select_columns_dialog(state); })
+                };
+            }
+
+            const auto* proc = ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid);
+            std::string pname = proc ? proc->name : ("PID " + std::to_string(pid));
+            std::string ppath = proc ? proc->image_path : "";
+            bool is_eff = proc ? proc->is_efficiency_mode : false;
+            auto cur_prio = proc ? proc->priority : ktm::ProcessPriority::Unknown;
+
+            auto make_prio_item = [&](const char* label, ktm::ProcessPriority p) {
+                return ktui::MenuFlyoutItem(label)
+                    .is_radio(true)
+                    .checked(cur_prio == p)
+                    .on_click([pid, p]() {
+                        notify_status("设置优先级", ktm::ProcessController::set_priority(pid, p));
+                    });
+            };
+
+            return {
+                ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+                    .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
+                ktui::MenuFlyoutItem("选择列")
+                    .on_click([&state]() { show_select_columns_dialog(state); }),
+                ktui::MenuFlyoutItem("文件锁检查器...")
+                    .on_click([&state]() { show_file_lock_inspector_flow(state); }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem("结束任务")
+                    .shortcut("Del")
+                    .on_click([pid]() { notify_status("结束任务", ktm::ProcessController::terminate_process(pid)); }),
+                ktui::MenuFlyoutItem("结束进程树")
+                    .on_click([pid]() { notify_status("结束进程树", ktm::ProcessController::terminate_process_tree(pid)); }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem("设置优先级").sub_items({
+                    make_prio_item("实时", ktm::ProcessPriority::Realtime),
+                    make_prio_item("高", ktm::ProcessPriority::High),
+                    make_prio_item("高于正常", ktm::ProcessPriority::AboveNormal),
+                    make_prio_item("正常", ktm::ProcessPriority::Normal),
+                    make_prio_item("低于正常", ktm::ProcessPriority::BelowNormal),
+                    make_prio_item("低", ktm::ProcessPriority::Idle)
+                }),
+                ktui::MenuFlyoutItem("设置相关性")
+                    .on_click([&state, pid, pname]() { show_set_affinity_dialog(state, pid, pname); }),
+                ktui::MenuFlyoutItem("效率模式")
+                    .is_checkable(true)
+                    .checked(is_eff)
+                    .on_click([pid, is_eff]() {
+                        notify_status("效率模式", ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
+                    }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem("暂停进程")
+                    .on_click([pid]() { notify_status("暂停进程", ktm::ProcessController::suspend_process(pid)); }),
+                ktui::MenuFlyoutItem("恢复进程")
+                    .on_click([pid]() { notify_status("恢复进程", ktm::ProcessController::resume_process(pid)); }),
+                ktui::MenuFlyoutItem("分析等待链")
+                    .on_click([pid, pname]() { show_wait_chain_dialog(pid, pname); }),
+                ktui::MenuFlyoutItem("创建转储文件")
+                    .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem("打开文件所在的位置")
+                    .disabled(ppath.empty())
+                    .on_click([ppath]() { notify_status("打开文件所在的位置", ktm::ProcessController::open_file_location(ppath)); }),
+                ktui::MenuFlyoutItem("属性")
+                    .disabled(ppath.empty())
+                    .on_click([ppath]() { notify_status("属性", ktm::ProcessController::show_file_properties(ppath)); }),
+                ktui::MenuFlyoutItem("转到服务")
+                    .on_click([&state, pid]() {
+                        state.pending_select_service_pid = pid;
+                        state.nav_selected.set("services");
+                    })
+            };
+        })
+        .bind(state.rev, [&state](ktui::RenderDataGrid& n, uint64_t) {
+            update_details_grid(state, n);
+        })
+        .bind(state.search_query, [&state](ktui::RenderDataGrid& n, const std::string&) {
+            update_details_grid(state, n);
+        });
+
+    return std::move(grid);
+}
+
+} // namespace ktm::ui

@@ -1,0 +1,197 @@
+#include "ktm/engine.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <Windows.h>
+
+using namespace ktm;
+
+namespace {
+
+std::string format_bytes(uint64_t bytes) {
+    char buf[64]{};
+    const double kb = static_cast<double>(bytes) / 1024.0;
+    const double mb = kb / 1024.0;
+    const double gb = mb / 1024.0;
+    if (gb >= 1.0) {
+        std::snprintf(buf, sizeof(buf), "%.2f GB", gb);
+    } else if (mb >= 1.0) {
+        std::snprintf(buf, sizeof(buf), "%.1f MB", mb);
+    } else if (kb >= 1.0) {
+        std::snprintf(buf, sizeof(buf), "%.0f KB", kb);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+    }
+    return buf;
+}
+
+const char* service_state_str(ServiceState st) noexcept {
+    switch (st) {
+        case ServiceState::Running: return "Running";
+        case ServiceState::Stopped: return "Stopped";
+        case ServiceState::Paused: return "Paused";
+        case ServiceState::StartPending: return "StartPending";
+        case ServiceState::StopPending: return "StopPending";
+        default: return "Unknown";
+    }
+}
+
+const char* media_type_str(DiskMediaType t) noexcept {
+    switch (t) {
+        case DiskMediaType::NVMe: return "NVMe SSD";
+        case DiskMediaType::SSD: return "SSD";
+        case DiskMediaType::HDD: return "HDD";
+        default: return "Unknown";
+    }
+}
+
+void print_summary(const SystemSnapshot& s) {
+    const auto& cpu = s.performance.cpu;
+    const auto& mem = s.performance.memory;
+    std::printf("=== KTaskManager Core Summary ===\n");
+    std::printf("Elevated:   %s\n", s.is_elevated ? "Yes (Admin)" : "No (Standard)");
+    std::printf("CPU:        %s (%.1f%% | %.2f GHz | %uC/%uT | Uptime %llus)\n",
+                cpu.name.c_str(), cpu.total_utilization, cpu.current_speed_ghz,
+                cpu.physical_cores, cpu.logical_processors,
+                static_cast<unsigned long long>(cpu.uptime_seconds));
+    std::printf("Memory:     %s / %s (%.1f%% | %u MT/s | %u/%u slots | %s)\n",
+                format_bytes(mem.in_use_bytes).c_str(),
+                format_bytes(mem.total_physical_bytes).c_str(),
+                mem.utilization_percent, mem.speed_mts, mem.slots_used, mem.slots_total,
+                mem.form_factor.c_str());
+    std::printf("Counts:     %zu Processes (%zu Groups) | %u Threads | %u Handles\n",
+                s.processes.size(), s.process_groups.size(), cpu.thread_count, cpu.handle_count);
+    std::printf("Devices:    %zu Disks | %zu Network Adapters | %zu GPUs\n",
+                s.performance.disks.size(), s.performance.networks.size(), s.performance.gpus.size());
+    std::printf("Tabs:       %zu Services | %zu Startup Apps | %zu Users | %zu App History\n",
+                s.services.size(), s.startup_apps.size(), s.users.size(), s.app_history.size());
+}
+
+void print_top_processes(const SystemSnapshot& s, std::size_t limit) {
+    auto list = SnapshotQuery::query_processes(s, ProcessSortColumn::Memory, {"", true});
+    std::printf("\n=== Top %zu Processes (by Memory) ===\n", limit);
+    std::printf("%-7s %-28s %6s %10s %10s %6s %7s\n",
+                "PID", "Name", "CPU%", "Memory", "Disk/s", "GPU%", "Threads");
+    std::size_t shown = 0;
+    for (const auto* p : list) {
+        if (p->pid == 0) continue;
+        std::printf("%-7u %-28.28s %5.1f%% %10s %10s %5.1f%% %7u\n",
+                    p->pid, p->name.c_str(), p->cpu_percent,
+                    format_bytes(p->private_working_set_bytes).c_str(),
+                    format_bytes(static_cast<uint64_t>(p->disk_total_bytes_per_sec)).c_str(),
+                    p->gpu_percent, p->thread_count);
+        if (++shown >= limit) break;
+    }
+}
+
+void print_performance(const SystemSnapshot& s) {
+    const auto& perf = s.performance;
+    std::printf("\n=== Performance Details ===\n");
+    std::printf("CPU: %s | Total %.1f%% (Kernel %.1f%%) | L1=%s L2=%s L3=%s\n",
+                perf.cpu.name.c_str(), perf.cpu.total_utilization, perf.cpu.kernel_utilization,
+                format_bytes(perf.cpu.l1_cache_bytes).c_str(),
+                format_bytes(perf.cpu.l2_cache_bytes).c_str(),
+                format_bytes(perf.cpu.l3_cache_bytes).c_str());
+
+    for (const auto& d : perf.disks) {
+        std::printf("Disk: %-18s | %-28.28s | %-8s | %10s | PF:%s | Active %5.1f%% | R:%s/s W:%s/s\n",
+                    d.name.c_str(), d.model.c_str(), media_type_str(d.media_type),
+                    format_bytes(d.capacity_bytes).c_str(), d.has_page_file ? "Y" : "N",
+                    d.active_time_percent,
+                    format_bytes(static_cast<uint64_t>(d.read_bytes_per_sec)).c_str(),
+                    format_bytes(static_cast<uint64_t>(d.write_bytes_per_sec)).c_str());
+    }
+    for (const auto& n : perf.networks) {
+        std::printf("Net:  %-14.14s | %-8s | %-15s | %s | SSID:%-12.12s (%u%%) | S:%.1f R:%.1f Kbps\n",
+                    n.name.c_str(), n.connection_type.c_str(), n.ipv4_address.c_str(),
+                    n.connected ? "Up  " : "Down", n.ssid.c_str(), n.signal_strength,
+                    n.send_bps / 1000.0, n.recv_bps / 1000.0);
+    }
+    for (const auto& g : perf.gpus) {
+        std::printf("GPU%u: %-32.32s | Drv %-16s | Util %5.1f%% | VRAM %s / %s\n",
+                    g.index, g.name.c_str(), g.driver_version.c_str(), g.overall_utilization,
+                    format_bytes(g.dedicated_used_bytes).c_str(),
+                    format_bytes(g.dedicated_total_bytes).c_str());
+    }
+}
+
+void print_services(const SystemSnapshot& s, std::size_t limit) {
+    std::printf("\n=== Services (first %zu of %zu) ===\n", limit, s.services.size());
+    std::printf("%-24s %-8s %-10s %-18s %s\n", "Name", "PID", "Status", "Group", "Description");
+    std::size_t shown = 0;
+    for (const auto& svc : s.services) {
+        std::printf("%-24.24s %-8u %-10s %-18.18s %.40s\n",
+                    svc.name.c_str(), svc.pid, service_state_str(svc.state),
+                    svc.group.c_str(), svc.description.c_str());
+        if (++shown >= limit) break;
+    }
+}
+
+void print_startup(const SystemSnapshot& s) {
+    std::printf("\n=== Startup Apps (%zu) ===\n", s.startup_apps.size());
+    std::printf("%-30s %-10s %-24s %s\n", "Name", "Status", "Publisher", "Target");
+    for (const auto& item : s.startup_apps) {
+        std::printf("%-30.30s %-10s %-24.24s %.50s\n",
+                    item.name.c_str(), item.enabled ? "Enabled" : "Disabled",
+                    item.publisher.c_str(), item.target_path.c_str());
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    ::SetConsoleOutputCP(CP_UTF8);
+
+    bool show_summary = false;
+    bool show_top = false;
+    bool show_perf = false;
+    bool show_services = false;
+    bool show_startup = false;
+    std::size_t limit = 15;
+
+    if (argc <= 1) {
+        show_summary = true;
+        show_top = true;
+        show_perf = true;
+    } else {
+        for (int i = 1; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--summary") == 0) {
+                show_summary = true;
+            } else if (std::strcmp(argv[i], "--top-processes") == 0) {
+                show_top = true;
+                if (i + 1 < argc && argv[i + 1][0] != '-') {
+                    limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
+                }
+            } else if (std::strcmp(argv[i], "--performance") == 0) {
+                show_perf = true;
+            } else if (std::strcmp(argv[i], "--services") == 0) {
+                show_services = true;
+            } else if (std::strcmp(argv[i], "--startup") == 0) {
+                show_startup = true;
+            } else if (std::strcmp(argv[i], "--limit") == 0 && i + 1 < argc) {
+                limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
+            }
+        }
+    }
+
+    TaskManagerEngine engine;
+    engine.sample_once();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    auto snap = engine.sample_once();
+    if (!snap) {
+        std::fprintf(stderr, "Failed to collect system snapshot.\n");
+        return 1;
+    }
+
+    if (show_summary) print_summary(*snap);
+    if (show_top) print_top_processes(*snap, limit);
+    if (show_perf) print_performance(*snap);
+    if (show_services) print_services(*snap, limit);
+    if (show_startup) print_startup(*snap);
+
+    return 0;
+}

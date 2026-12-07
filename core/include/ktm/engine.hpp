@@ -1,0 +1,63 @@
+#pragma once
+
+#include "ktm/connection_collector.hpp"
+#include "ktm/controllers.hpp"
+#include "ktm/icon_cache.hpp"
+#include "ktm/models.hpp"
+#include "ktm/query.hpp"
+#include "ktm/types.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+
+namespace ktm {
+
+using SnapshotPtr = std::shared_ptr<const SystemSnapshot>;
+using SnapshotCallback = std::function<void(const SnapshotPtr&)>;
+
+class TaskManagerEngine {
+public:
+    TaskManagerEngine();
+    ~TaskManagerEngine();
+
+    TaskManagerEngine(const TaskManagerEngine&) = delete;
+    TaskManagerEngine& operator=(const TaskManagerEngine&) = delete;
+
+    // Deterministic single-tick sampling (supports SampleMask for fast tab-focused refresh)
+    SnapshotPtr sample_once(SampleMask mask = SampleMask::All);
+
+    // Background periodic sampling loop
+    void start(UpdateSpeed speed = UpdateSpeed::Normal);
+    void stop();
+    [[nodiscard]] bool is_running() const noexcept;
+
+    void set_update_speed(UpdateSpeed speed);
+    [[nodiscard]] UpdateSpeed update_speed() const noexcept;
+
+    // Sets which subsystems are sampled on every periodic tick (UI sets based on active tab)
+    void set_active_mask(SampleMask mask) noexcept;
+    [[nodiscard]] SampleMask active_mask() const noexcept;
+
+    // Thread-safe latest immutable snapshot
+    [[nodiscard]] SnapshotPtr latest_snapshot() const;
+
+    // Shared icon cache for Processes / Startup / Window RGBA bitmaps
+    [[nodiscard]] IconCache& icon_cache() noexcept;
+
+    // Whether ETW per-process network tracking is active (requires admin)
+    [[nodiscard]] bool is_network_etw_active() const noexcept;
+
+    // Register observer notified whenever a new snapshot is published
+    uint64_t subscribe(SnapshotCallback cb);
+    void unsubscribe(uint64_t token);
+
+    // Reset accumulated App History counters
+    void reset_app_history();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace ktm

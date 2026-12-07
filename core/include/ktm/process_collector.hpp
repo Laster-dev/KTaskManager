@@ -1,0 +1,101 @@
+#pragma once
+
+#include "ktm/models.hpp"
+#include "ktm/network_monitor.hpp"
+
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+namespace ktm {
+
+struct ProcessGpuUsage {
+    double gpu_percent = 0.0;
+    uint64_t dedicated_bytes = 0;
+    uint64_t shared_bytes = 0;
+    std::string top_engine;
+};
+
+class ProcessCollector {
+public:
+    ProcessCollector();
+    ~ProcessCollector();
+
+    ProcessCollector(const ProcessCollector&) = delete;
+    ProcessCollector& operator=(const ProcessCollector&) = delete;
+
+    // Collects all processes and builds grouped view.
+    // When fast_initial is true, skips slow disk/token metadata (GetFileVersionInfoW, etc.)
+    // so Tick 1 publishes the process table in < 20ms.
+    void collect(
+        std::vector<ProcessInfo>& out_processes,
+        std::vector<ProcessGroup>& out_groups,
+        const std::unordered_map<uint32_t, ProcessGpuUsage>* gpu_usage_by_pid = nullptr,
+        const std::unordered_map<uint32_t, ProcessNetworkRate>* net_rates_by_pid = nullptr,
+        bool fast_initial = false);
+
+    // Pure logic helpers (directly unit-testable)
+    static std::vector<ProcessGroup> build_process_groups(const std::vector<ProcessInfo>& processes);
+
+    static double compute_cpu_percent(
+        uint64_t delta_proc_100ns,
+        uint64_t delta_wall_100ns,
+        uint32_t logical_processors) noexcept;
+
+    static PowerUsageLevel estimate_power_usage(
+        double cpu_percent,
+        double gpu_percent,
+        double disk_bytes_per_sec) noexcept;
+
+private:
+    struct ProcessKey {
+        uint32_t pid = 0;
+        uint64_t create_time_100ns = 0;
+
+        bool operator==(const ProcessKey& o) const noexcept {
+            return pid == o.pid && create_time_100ns == o.create_time_100ns;
+        }
+    };
+
+    struct ProcessKeyHash {
+        std::size_t operator()(const ProcessKey& k) const noexcept {
+            return (static_cast<std::size_t>(k.pid) * 1315423911ULL) ^
+                   static_cast<std::size_t>(k.create_time_100ns);
+        }
+    };
+
+    struct StaticProcessCache {
+        std::string image_path;
+        std::string display_name;
+        std::string publisher;
+        std::string command_line;
+        std::string user_name;
+        std::string package_full_name;
+        ProcessArchitecture arch = ProcessArchitecture::Unknown;
+        IntegrityLevel integrity = IntegrityLevel::Unknown;
+        bool is_elevated = false;
+        bool is_uac_virtualized = false;
+        bool is_immersive = false;
+        bool dep_enabled = false;
+    };
+
+    struct PrevProcessSample {
+        uint64_t cpu_time_100ns = 0;
+        uint64_t io_read_bytes = 0;
+        uint64_t io_write_bytes = 0;
+    };
+
+    struct CachedVersionInfo {
+        std::string display_name;
+        std::string publisher;
+    };
+
+    uint32_t logical_processors_ = 1;
+    uint64_t last_sample_time_100ns_ = 0;
+    std::vector<uint8_t> sys_info_buf_; // Reused across ticks to avoid 512KB+ heap churn
+    std::unordered_map<ProcessKey, StaticProcessCache, ProcessKeyHash> static_cache_;
+    std::unordered_map<std::string, CachedVersionInfo> version_cache_; // Keyed by lowercased image_path
+    std::unordered_map<ProcessKey, PrevProcessSample, ProcessKeyHash> prev_samples_;
+};
+
+} // namespace ktm

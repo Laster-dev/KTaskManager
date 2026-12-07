@@ -1,0 +1,214 @@
+#include "ktm/icon_cache.hpp"
+#include "ktm/win_utils.hpp"
+
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
+#include <Windows.h>
+#include <shellapi.h>
+
+namespace ktm {
+
+namespace {
+
+RgbaImagePtr hicon_to_rgba(HICON hicon) {
+    if (!hicon) {
+        return nullptr;
+    }
+
+    ICONINFO icon_info{};
+    if (!::GetIconInfo(hicon, &icon_info)) {
+        return nullptr;
+    }
+
+    BITMAP bm{};
+    HBITMAP target_bmp = icon_info.hbmColor ? icon_info.hbmColor : icon_info.hbmMask;
+    if (!target_bmp || ::GetObjectW(target_bmp, sizeof(bm), &bm) == 0) {
+        if (icon_info.hbmColor) ::DeleteObject(icon_info.hbmColor);
+        if (icon_info.hbmMask) ::DeleteObject(icon_info.hbmMask);
+        return nullptr;
+    }
+
+    const int width = bm.bmWidth;
+    const int height = icon_info.hbmColor ? bm.bmHeight : (bm.bmHeight / 2);
+    if (width <= 0 || height <= 0 || width > 256 || height > 256) {
+        if (icon_info.hbmColor) ::DeleteObject(icon_info.hbmColor);
+        if (icon_info.hbmMask) ::DeleteObject(icon_info.hbmMask);
+        return nullptr;
+    }
+
+    HDC screen_dc = ::GetDC(nullptr);
+    HDC mem_dc = ::CreateCompatibleDC(screen_dc);
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height; // Top-down DIB
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HBITMAP dib = ::CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    RgbaImagePtr result;
+
+    if (dib && bits) {
+        HGDIOBJ old_obj = ::SelectObject(mem_dc, dib);
+        std::memset(bits, 0, static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+        ::DrawIconEx(mem_dc, 0, 0, hicon, width, height, 0, nullptr, DI_NORMAL);
+        ::SelectObject(mem_dc, old_obj);
+
+        auto img = std::make_shared<RgbaImage>();
+        img->width = static_cast<uint32_t>(width);
+        img->height = static_cast<uint32_t>(height);
+        img->pixels.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+
+        const auto* src = static_cast<const uint8_t*>(bits);
+        uint8_t* dst = img->pixels.data();
+        const std::size_t pixel_count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+
+        bool has_any_alpha = false;
+        for (std::size_t i = 0; i < pixel_count; ++i) {
+            // Convert BGRA -> RGBA
+            dst[i * 4 + 0] = src[i * 4 + 2];
+            dst[i * 4 + 1] = src[i * 4 + 1];
+            dst[i * 4 + 2] = src[i * 4 + 0];
+            dst[i * 4 + 3] = src[i * 4 + 3];
+            if (src[i * 4 + 3] != 0) {
+                has_any_alpha = true;
+            }
+        }
+
+        // Legacy 24-bit icons without alpha channel: force opaque for non-black pixels
+        if (!has_any_alpha) {
+            for (std::size_t i = 0; i < pixel_count; ++i) {
+                if (dst[i * 4 + 0] != 0 || dst[i * 4 + 1] != 0 || dst[i * 4 + 2] != 0) {
+                    dst[i * 4 + 3] = 255;
+                }
+            }
+        }
+        result = std::move(img);
+    }
+
+    if (dib) ::DeleteObject(dib);
+    if (mem_dc) ::DeleteDC(mem_dc);
+    if (screen_dc) ::ReleaseDC(nullptr, screen_dc);
+    if (icon_info.hbmColor) ::DeleteObject(icon_info.hbmColor);
+    if (icon_info.hbmMask) ::DeleteObject(icon_info.hbmMask);
+
+    return result;
+}
+
+RgbaImagePtr extract_file_icon_rgba(const std::wstring& wpath, bool large_icon) {
+    if (wpath.empty()) {
+        return nullptr;
+    }
+    // Primary: ExtractIconExW reads PE icon resources directly without initializing
+    // the full Explorer/Shell32/windows.storage COM stack (10x faster, ~15MB less RAM).
+    HICON hicon = nullptr;
+    UINT extracted = large_icon
+                         ? ::ExtractIconExW(wpath.c_str(), 0, &hicon, nullptr, 1)
+                         : ::ExtractIconExW(wpath.c_str(), 0, nullptr, &hicon, 1);
+    if (extracted > 0 && hicon) {
+        auto img = hicon_to_rgba(hicon);
+        ::DestroyIcon(hicon);
+        if (img) {
+            return img;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+struct IconCache::Impl {
+    mutable std::mutex mutex;
+    std::unordered_map<std::string, RgbaImagePtr> cache;
+    RgbaImagePtr default_small;
+    RgbaImagePtr default_large;
+
+    RgbaImagePtr get_default_locked(bool large_icon) {
+        auto& slot = large_icon ? default_large : default_small;
+        if (!slot) {
+            // Avoid SHGetStockIconInfo (loads windows.storage.dll + Shell32 icon cache);
+            // use lightweight user32 LoadImageW(IDI_APPLICATION) directly.
+            const int dim = large_icon ? 32 : 16;
+            HICON h = static_cast<HICON>(::LoadImageW(
+                nullptr, MAKEINTRESOURCEW(32512), IMAGE_ICON, dim, dim, LR_SHARED));
+            if (!h) {
+                h = ::LoadIconW(nullptr, IDI_APPLICATION);
+            }
+            slot = hicon_to_rgba(h);
+        }
+        return slot;
+    }
+};
+
+IconCache::IconCache() : impl_(std::make_unique<Impl>()) {}
+IconCache::~IconCache() = default;
+
+RgbaImagePtr IconCache::get_icon_for_path(const std::string& file_path, bool large_icon) {
+    if (file_path.empty()) {
+        return default_app_icon(large_icon);
+    }
+
+    std::string key = (large_icon ? "L:" : "S:") + win::to_lower_ascii(file_path);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        auto it = impl_->cache.find(key);
+        if (it != impl_->cache.end()) {
+            return it->second;
+        }
+    }
+
+    RgbaImagePtr img = extract_file_icon_rgba(win::utf8_to_wide(file_path), large_icon);
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!img) {
+        img = impl_->get_default_locked(large_icon);
+    }
+    impl_->cache.emplace(std::move(key), img);
+    return img;
+}
+
+RgbaImagePtr IconCache::get_icon_for_window(uint64_t hwnd_value, const std::string& fallback_path) {
+    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_value));
+    if (hwnd && ::IsWindow(hwnd)) {
+        DWORD_PTR icon_res = 0;
+        if (::SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 50, &icon_res) && icon_res) {
+            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res))) {
+                return img;
+            }
+        }
+        if (::SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 50, &icon_res) && icon_res) {
+            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res))) {
+                return img;
+            }
+        }
+        ULONG_PTR cls_icon = ::GetClassLongPtrW(hwnd, GCLP_HICONSM);
+        if (cls_icon) {
+            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(cls_icon))) {
+                return img;
+            }
+        }
+    }
+    return get_icon_for_path(fallback_path, false);
+}
+
+RgbaImagePtr IconCache::default_app_icon(bool large_icon) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->get_default_locked(large_icon);
+}
+
+void IconCache::clear() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->cache.clear();
+}
+
+std::size_t IconCache::cached_count() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->cache.size();
+}
+
+} // namespace ktm

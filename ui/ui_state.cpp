@@ -1,0 +1,646 @@
+#include "ui_state.hpp"
+
+#include <Windows.h>
+#include <algorithm>
+#include <cstdio>
+
+namespace ktm::ui {
+
+namespace {
+int g_byte_unit_mode = 0; // 0=Traditional, 1=IEC, 2=SI
+} // namespace
+
+void set_byte_unit_mode(int mode) noexcept {
+    g_byte_unit_mode = std::clamp(mode, 0, 2);
+}
+
+std::string fmt_bytes(uint64_t bytes) {
+    char buf[64]{};
+    const double base = (g_byte_unit_mode == 2) ? 1000.0 : 1024.0;
+    const char* u_kb = (g_byte_unit_mode == 1) ? "KiB" : ((g_byte_unit_mode == 2) ? "kB" : "KB");
+    const char* u_mb = (g_byte_unit_mode == 1) ? "MiB" : "MB";
+    const char* u_gb = (g_byte_unit_mode == 1) ? "GiB" : "GB";
+
+    const double kb = static_cast<double>(bytes) / base;
+    const double mb = kb / base;
+    const double gb = mb / base;
+    if (gb >= 1.0) {
+        std::snprintf(buf, sizeof(buf), "%.1f %s", gb, u_gb);
+    } else if (mb >= 1.0) {
+        std::snprintf(buf, sizeof(buf), "%.1f %s", mb, u_mb);
+    } else if (kb >= 1.0) {
+        std::snprintf(buf, sizeof(buf), "%.0f %s", kb, u_kb);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+    }
+    return buf;
+}
+
+std::string fmt_rate_mb(double bytes_per_sec) {
+    char buf[64]{};
+    const double mb = bytes_per_sec / (1024.0 * 1024.0);
+    if (mb >= 0.1) {
+        std::snprintf(buf, sizeof(buf), "%.1f MB/s", mb);
+    } else if (bytes_per_sec >= 1024.0) {
+        std::snprintf(buf, sizeof(buf), "%.0f KB/s", bytes_per_sec / 1024.0);
+    } else {
+        std::snprintf(buf, sizeof(buf), "0 MB/s");
+    }
+    return buf;
+}
+
+std::string fmt_net_mbps(double bps) {
+    char buf[64]{};
+    const double mbps = bps / 1'000'000.0;
+    if (mbps >= 0.1) {
+        std::snprintf(buf, sizeof(buf), "%.1f Mbps", mbps);
+    } else if (bps >= 1000.0) {
+        std::snprintf(buf, sizeof(buf), "%.0f Kbps", bps / 1000.0);
+    } else {
+        std::snprintf(buf, sizeof(buf), "0 Mbps");
+    }
+    return buf;
+}
+
+std::string fmt_percent(double pct, int decimals) {
+    char buf[32]{};
+    if (decimals <= 0) {
+        std::snprintf(buf, sizeof(buf), "%.0f%%", pct);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.1f%%", pct);
+    }
+    return buf;
+}
+
+std::string fmt_uptime(uint64_t seconds) {
+    const uint64_t days = seconds / 86400ULL;
+    const uint64_t hrs = (seconds % 86400ULL) / 3600ULL;
+    const uint64_t mins = (seconds % 3600ULL) / 60ULL;
+    const uint64_t secs = seconds % 60ULL;
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%llu:%02llu:%02llu:%02llu",
+                  static_cast<unsigned long long>(days),
+                  static_cast<unsigned long long>(hrs),
+                  static_cast<unsigned long long>(mins),
+                  static_cast<unsigned long long>(secs));
+    return buf;
+}
+
+std::string fmt_cpu_time(uint64_t time_100ns) {
+    const uint64_t total_sec = time_100ns / 10'000'000ULL;
+    const uint64_t hrs = total_sec / 3600ULL;
+    const uint64_t mins = (total_sec % 3600ULL) / 60ULL;
+    const uint64_t secs = total_sec % 60ULL;
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%llu:%02llu:%02llu",
+                  static_cast<unsigned long long>(hrs),
+                  static_cast<unsigned long long>(mins),
+                  static_cast<unsigned long long>(secs));
+    return buf;
+}
+
+const char* proc_status_label(ktm::ProcessStatus s) noexcept {
+    switch (s) {
+        case ktm::ProcessStatus::Running: return "正在运行";
+        case ktm::ProcessStatus::Suspended: return "已挂起";
+        case ktm::ProcessStatus::NotResponding: return "无响应";
+    }
+    return "";
+}
+
+const char* power_usage_label(ktm::PowerUsageLevel p) noexcept {
+    switch (p) {
+        case ktm::PowerUsageLevel::VeryLow: return "非常低";
+        case ktm::PowerUsageLevel::Low: return "低";
+        case ktm::PowerUsageLevel::Moderate: return "中";
+        case ktm::PowerUsageLevel::High: return "高";
+        case ktm::PowerUsageLevel::VeryHigh: return "非常高";
+    }
+    return "非常低";
+}
+
+const char* arch_label(ktm::ProcessArchitecture a) noexcept {
+    switch (a) {
+        case ktm::ProcessArchitecture::X64: return "x64";
+        case ktm::ProcessArchitecture::X86: return "x86";
+        case ktm::ProcessArchitecture::Arm64: return "ARM64";
+        default: return "-";
+    }
+}
+
+const char* integrity_label(ktm::IntegrityLevel i) noexcept {
+    switch (i) {
+        case ktm::IntegrityLevel::System: return "系统";
+        case ktm::IntegrityLevel::High: return "高";
+        case ktm::IntegrityLevel::Medium: return "中";
+        case ktm::IntegrityLevel::Low: return "低";
+        case ktm::IntegrityLevel::Untrusted: return "不受信任";
+        default: return "-";
+    }
+}
+
+const char* service_state_label(ktm::ServiceState s) noexcept {
+    switch (s) {
+        case ktm::ServiceState::Running: return "正在运行";
+        case ktm::ServiceState::Stopped: return "已停止";
+        case ktm::ServiceState::Paused: return "已暂停";
+        case ktm::ServiceState::StartPending: return "正在启动";
+        case ktm::ServiceState::StopPending: return "正在停止";
+        default: return "未知";
+    }
+}
+
+const char* media_type_label(ktm::DiskMediaType t) noexcept {
+    switch (t) {
+        case ktm::DiskMediaType::NVMe: return "SSD (NVMe)";
+        case ktm::DiskMediaType::SSD: return "SSD";
+        case ktm::DiskMediaType::HDD: return "HDD";
+        default: return "未知";
+    }
+}
+
+const char* user_state_label(ktm::UserSessionState s) noexcept {
+    switch (s) {
+        case ktm::UserSessionState::Active: return "活动";
+        case ktm::UserSessionState::Connected: return "已连接";
+        case ktm::UserSessionState::Disconnected: return "已断开";
+        case ktm::UserSessionState::Idle: return "空闲";
+        default: return "未知";
+    }
+}
+
+float heat_from_percent(double pct) noexcept {
+    if (pct < 1.0) return 0.0f;
+    return static_cast<float>(std::clamp(pct / 100.0, 0.08, 0.95));
+}
+
+namespace {
+
+uint64_t hash_icon_key(const std::string& path) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : path) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return (h == 0) ? 1ULL : (h | 0x8000000000000000ULL);
+}
+
+} // namespace
+
+CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path) {
+    CachedRowIcon out;
+    out.cache_key = hash_icon_key(path.empty() ? "__default_app__" : path);
+    out.image = cache.get_icon_for_path(path, false);
+    return out;
+}
+
+ktui::DataGridCellMeta efficiency_status_cell_meta(bool is_efficiency_mode) {
+    if (!is_efficiency_mode) {
+        return ktui::DataGridCellMeta{};
+    }
+    // Windows 11 Efficiency Mode green leaf SVG icon
+    return ktui::DataGridCellMeta{
+        .heat = 0.0f,
+        .icon_svg = "M17 8C8 10 5.9 16.17 3.82 21.34l1.89.66.95-2.3c.48.17.98.3 1.34.3C19 20 22 3 22 3c-1 2-8 2.25-13 3.25S2 11.5 2 13.5s1.75 3.75 1.75 3.75C7 8 17 8 17 8z",
+        .icon_tint = ktui::Color{0.42f, 0.80f, 0.37f, 1.0f}
+    };
+}
+
+void RealIconDataGridStyle::paint(
+    ktui::PaintContext& ctx,
+    ktui::Vec2 size,
+    const ktui::DataGridStyleConfig& config,
+    const ktui::DataGridPaintState& state,
+    const ktui::Theme& theme,
+    ktui::StyleHost& host) {
+    ktui::FluentDataGridStyle::paint(ctx, size, config, state, theme, host);
+
+    if (!icons_ || icons_->empty()) {
+        return;
+    }
+
+    const ktui::Rect body_vp = state.body_rect;
+    if (body_vp.width() <= 4.0f || body_vp.height() <= 4.0f) {
+        return;
+    }
+
+    const float row_h = (config.row_height > 0.0f) ? config.row_height : 30.0f;
+    const float scroll_y = state.scroll ? state.scroll->offset() : 0.0f;
+
+    ctx.push_clip(body_vp);
+
+    const size_t vis_count = state.order.size();
+    for (size_t v = 0; v < vis_count; ++v) {
+        const float y_top = (state.row_tops && v < state.row_tops->size()) ? (*state.row_tops)[v] : (static_cast<float>(v) * row_h);
+        const float y_bot = (state.row_tops && v + 1 < state.row_tops->size()) ? (*state.row_tops)[v + 1] : (y_top + row_h);
+        const float ry = body_vp.min_y + y_top - scroll_y;
+        const float cur_rh = y_bot - y_top;
+        if (ry + cur_rh < body_vp.min_y) continue;
+        if (ry > body_vp.max_y) break;
+        if (cur_rh < 12.0f) continue;
+
+        const size_t orig = state.order[v];
+        const ktui::DataGridRowVisual* rv = (state.row_visuals && orig < state.row_visuals->size())
+                                                ? &(*state.row_visuals)[orig]
+                                                : nullptr;
+        if (!rv || rv->is_group_header || rv->row_id.empty()) continue;
+
+        auto it = icons_->find(rv->row_id);
+        if (it == icons_->end()) continue;
+        const auto& ci = it->second;
+        if (!ci.image || !ci.image->valid()) continue;
+
+        const float indent_px = static_cast<float>(rv->depth) * 18.0f;
+        const float icon_x = body_vp.min_x - std::round(state.scroll_x) + 6.0f + indent_px + 20.0f;
+        const float icon_y = std::round(ry + (row_h - 16.0f) * 0.5f);
+
+        ctx.draw_image(
+            ci.cache_key,
+            ktui::Rect::from_xywh(icon_x, icon_y, 16.0f, 16.0f),
+            ci.image->width,
+            ci.image->height,
+            ci.image->pixels.data());
+    }
+
+    ctx.pop_clip();
+}
+
+void notify_status(const std::string& title, const ktm::Status& st) {
+    if (st.ok()) {
+        return; // Keep UI clean: only surface errors via Toast
+    }
+    std::string msg = st.message.empty() ? "操作失败（可能缺少管理员权限）" : st.message;
+    ktui::Toast(msg)
+        .title(title)
+        .severity(ktui::ToastSeverity::Error)
+        .show();
+}
+
+void show_run_new_task_dialog(UiAppState& state) {
+    if (!state.window) return;
+    const bool is_admin = ktm::SystemController::is_elevated();
+    ktui::State<std::string> cmd_text{""};
+    ktui::State<int> priv_idx{is_admin ? 2 : 1};
+
+    ktui::WidgetPtr body = ktui::VStack {
+        ktui::TextBox()
+            .placeholder("例如: cmd、powershell、regedit 或程序完整路径")
+            .bind_two_way(cmd_text),
+        ktui::HStack {
+            ktui::Text("运行权限等级:")
+                .font_size(12.5f)
+                .color(ktui::ThemeContext::current().colors.text_secondary),
+            ktui::Expanded {
+                ktui::ComboBox({
+                    ktui::ComboBoxItem("低权限 (Low Integrity)"),
+                    ktui::ComboBoxItem("标准用户 (Medium)"),
+                    ktui::ComboBoxItem("管理员 (Administrator)"),
+                    ktui::ComboBoxItem("SYSTEM (NT AUTHORITY\\SYSTEM)", !is_admin),
+                    ktui::ComboBoxItem("TrustedInstaller (NT SERVICE\\TrustedInstaller)", !is_admin)
+                })
+                .bind_two_way(priv_idx)
+            }
+        }
+        .spacing(10.0f)
+        .align_items(ktui::AlignItems::Center)
+    }
+    .spacing(12.0f)
+    .align_items(ktui::AlignItems::Stretch);
+
+    ktui::ContentDialog("创建新任务")
+        .content(is_admin
+                     ? "请输入程序、文件夹、文档或 Internet 资源的名称，并选择目标权限等级。"
+                     : "请输入程序、文件夹、文档或 Internet 资源的名称，并选择目标权限等级（当前非管理员，SYSTEM 及以上已禁用）。")
+        .content_widget(std::move(body))
+        .primary_button("确定")
+        .close_button("取消")
+        .width(480.0f)
+        .on_result([cmd_text, priv_idx, is_admin](ktui::ContentDialogResult res) {
+            if (res == ktui::ContentDialogResult::Primary) {
+                std::string cmd = cmd_text.get();
+                if (!cmd.empty()) {
+                    const int max_idx = is_admin ? 4 : 2;
+                    const int idx = std::clamp(priv_idx.get(), 0, max_idx);
+                    auto level = static_cast<ktm::RunPrivilegeLevel>(idx);
+                    auto st = ktm::SystemController::run_new_task(cmd, {}, level);
+                    notify_status("运行新任务", st);
+                }
+            }
+        })
+        .show();
+}
+
+void show_wait_chain_dialog(uint32_t pid, const std::string& proc_name) {
+    auto res = ktm::ProcessController::analyze_wait_chain(pid);
+    std::string body;
+    if (!res.ok()) {
+        body = "无法分析等待链：" + res.status.message;
+    } else if (res.value.empty()) {
+        body = proc_name + " 正在正常运行，未检测到阻塞等待链。";
+    } else {
+        int deadlocks = 0;
+        int blocked = 0;
+        for (const auto& ch : res.value) {
+            if (ch.is_deadlock) ++deadlocks;
+            if (ch.nodes.size() > 1) ++blocked;
+        }
+        char hdr[160]{};
+        std::snprintf(hdr, sizeof(hdr), "进程 %s (PID %u) 共检测 %zu 条线程：%d 条存在等待链，%d 处死锁。\n",
+                      proc_name.c_str(), pid, res.value.size(), blocked, deadlocks);
+        body = hdr;
+        int shown = 0;
+        for (const auto& ch : res.value) {
+            if (ch.nodes.size() <= 1 && !ch.is_deadlock) continue;
+            char line[160]{};
+            std::snprintf(line, sizeof(line), "• 线程 %u %s (%zu 个节点)\n",
+                          ch.root_thread_id, ch.is_deadlock ? "[死锁]" : "[等待]", ch.nodes.size());
+            body += line;
+            if (++shown >= 8) break;
+        }
+        if (shown == 0) {
+            body += "\n所有线程均处于正常调度状态，无外部资源死锁。";
+        }
+    }
+
+    ktui::ContentDialog("分析等待链")
+        .content(body)
+        .close_button("关闭")
+        .width(480.0f)
+        .show();
+}
+
+void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string& proc_name) {
+    if (!state.window) return;
+    auto aff = ktm::ProcessController::get_affinity(pid);
+    if (!aff.ok()) {
+        notify_status("设置相关性", aff.status);
+        return;
+    }
+
+    const uint64_t sys_mask = aff.value.system_mask;
+    auto mask_state = std::make_shared<uint64_t>(aff.value.process_mask);
+
+    std::vector<ktui::WidgetPtr> checks;
+    for (uint32_t cpu = 0; cpu < 64; ++cpu) {
+        if ((sys_mask & (1ULL << cpu)) == 0) continue;
+        bool on = ((*mask_state) & (1ULL << cpu)) != 0;
+        checks.push_back(
+            ktui::Checkbox("CPU " + std::to_string(cpu))
+                .checked(on)
+                .on_change([mask_state, cpu](bool checked) {
+                    if (checked) *mask_state |= (1ULL << cpu);
+                    else *mask_state &= ~(1ULL << cpu);
+                })
+        );
+    }
+
+    ktui::WidgetPtr body = ktui::ScrollView {
+        ktui::Wrap(std::move(checks))
+            .spacing(12.0f)
+            .run_spacing(8.0f)
+    }.max_height(240.0f);
+
+    ktui::ContentDialog("处理器相关性 - " + proc_name)
+        .content_widget(std::move(body))
+        .primary_button("确定")
+        .close_button("取消")
+        .width(460.0f)
+        .on_result([pid, mask_state](ktui::ContentDialogResult res) {
+            if (res == ktui::ContentDialogResult::Primary) {
+                auto st = ktm::ProcessController::set_affinity(pid, *mask_state);
+                notify_status("设置相关性", st);
+            }
+        })
+        .show();
+}
+
+void show_create_dump_flow(uint32_t pid, const std::string& proc_name) {
+    ktui::FileDialogOptions opt;
+    opt.title = "保存进程内存转储文件";
+    opt.default_name = proc_name + "_" + std::to_string(pid) + ".dmp";
+    opt.filters = {{"转储文件 (*.dmp)", "*.dmp"}};
+    ktui::FileDialog::save_file(opt, [pid](const ktui::FileDialogResult& res) {
+        if (!res.accepted) return;
+        std::string path = res.first_path();
+        if (path.empty()) return;
+        auto st = ktm::ProcessController::create_memory_dump(pid, path, true);
+        notify_status("创建内存转储文件", st);
+    });
+}
+
+bool copy_text_to_clipboard(const std::string& utf8_text) {
+    if (utf8_text.empty()) return false;
+    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, utf8_text.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return false;
+    HGLOBAL hmem = ::GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wlen) * sizeof(wchar_t));
+    if (!hmem) return false;
+    auto* ptr = static_cast<wchar_t*>(::GlobalLock(hmem));
+    if (!ptr) {
+        ::GlobalFree(hmem);
+        return false;
+    }
+    ::MultiByteToWideChar(CP_UTF8, 0, utf8_text.c_str(), -1, ptr, wlen);
+    ::GlobalUnlock(hmem);
+    if (!::OpenClipboard(nullptr)) {
+        ::GlobalFree(hmem);
+        return false;
+    }
+    ::EmptyClipboard();
+    if (!::SetClipboardData(CF_UNICODETEXT, hmem)) {
+        ::CloseClipboard();
+        ::GlobalFree(hmem);
+        return false;
+    }
+    ::CloseClipboard();
+    return true;
+}
+
+void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
+    if (!state.window || !state.snapshot) return;
+    const auto* p = ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid);
+    if (!p) {
+        ktui::Toast("目标进程已退出").title("进程检查器").severity(ktui::ToastSeverity::Warning).show();
+        return;
+    }
+
+    const bool dark = state.is_dark.get();
+    const ktui::Color sec_color = dark ? ktui::Color{0.68f, 0.72f, 0.78f, 1.0f}
+                                       : ktui::Color{0.35f, 0.38f, 0.44f, 1.0f};
+
+    std::string img_path = p->image_path;
+    std::string cmd_line = p->command_line;
+
+    auto make_kv = [&](const char* k, const std::string& v) -> ktui::WidgetPtr {
+        return ktui::HStack {
+            ktui::Box {
+                ktui::Text(k).font_size(12.0f).color(sec_color)
+            }.width(118.0f),
+            ktui::Expanded {
+                ktui::Text(v.empty() ? "-" : v).font_size(12.0f).tabular_nums(true)
+            }
+        }.spacing(8.0f).align_items(ktui::AlignItems::FlexStart);
+    };
+
+    auto make_section_hdr = [&](const std::string& title) -> ktui::WidgetPtr {
+        return ktui::Text(title)
+            .font_size(13.0f)
+            .font_weight(ktui::FontWeight::SemiBold);
+    };
+
+    std::vector<ktui::WidgetPtr> rows;
+    rows.push_back(make_section_hdr("基本与安全属性"));
+    rows.push_back(make_kv("进程名称 / PID:", p->name + "  (PID " + std::to_string(p->pid) + ", 父 PID " + std::to_string(p->parent_pid) + ")"));
+    rows.push_back(make_kv("描述 / 发布者:", (p->display_name.empty() ? "-" : p->display_name) + "  |  " + (p->publisher.empty() ? "-" : p->publisher)));
+    rows.push_back(make_kv("用户名 / 会话:", (p->user_name.empty() ? "-" : p->user_name) + "  (会话 " + std::to_string(p->session_id) + ")"));
+    rows.push_back(make_kv("架构 / 完整性:", std::string(arch_label(p->arch)) + "  |  " + integrity_label(p->integrity) +
+                                              "  |  已提升: " + (p->is_elevated ? "是" : "否") +
+                                              "  |  DEP: " + (p->dep_enabled ? "已启用" : "已禁用")));
+    rows.push_back(make_kv("状态 / 效率模式:", std::string(proc_status_label(p->status)) +
+                                              "  |  效率模式: " + (p->is_efficiency_mode ? "已开启" : "未开启") +
+                                              "  |  UAC 虚拟化: " + (p->is_uac_virtualized ? "已启用" : "未启用")));
+    if (!p->package_full_name.empty()) {
+        rows.push_back(make_kv("程序包全名:", p->package_full_name));
+    }
+
+    rows.push_back(make_section_hdr("映像与命令行"));
+    rows.push_back(make_kv("映像路径:", img_path));
+    rows.push_back(make_kv("命令行:", cmd_line));
+
+    rows.push_back(make_section_hdr("内存明细"));
+    rows.push_back(make_kv("专用工作集:", fmt_bytes(p->private_working_set_bytes) + "   (工作集: " + fmt_bytes(p->working_set_bytes) + ", 峰值: " + fmt_bytes(p->peak_working_set_bytes) + ")"));
+    rows.push_back(make_kv("提交 / 虚拟大小:", fmt_bytes(p->commit_bytes) + "  /  " + fmt_bytes(p->virtual_size_bytes)));
+    rows.push_back(make_kv("分页 / 非分页池:", fmt_bytes(p->paged_pool_bytes) + "  /  " + fmt_bytes(p->non_paged_pool_bytes) + "   (页面错误: " + std::to_string(p->page_fault_count) + ")"));
+
+    rows.push_back(make_section_hdr("CPU / 句柄 / I/O / GPU"));
+    rows.push_back(make_kv("CPU / CPU 时间:", fmt_percent(p->cpu_percent) + "   (累计: " + fmt_cpu_time(p->cpu_time_100ns) + ", 基本优先级: " + std::to_string(p->base_priority) + ")"));
+    rows.push_back(make_kv("线程 / 句柄:", std::to_string(p->thread_count) + " 线程  |  " + std::to_string(p->handle_count) +
+                                          " 句柄  |  GDI: " + std::to_string(p->gdi_object_count) +
+                                          "  |  USER: " + std::to_string(p->user_object_count)));
+    rows.push_back(make_kv("I/O 读写统计:", "读 " + std::to_string(p->io_read_ops) + " 次 (" + fmt_bytes(p->io_read_bytes) +
+                                          ")  |  写 " + std::to_string(p->io_write_ops) + " 次 (" + fmt_bytes(p->io_write_bytes) + ")"));
+    rows.push_back(make_kv("实时磁盘 / 网络:", fmt_rate_mb(p->disk_total_bytes_per_sec) + "  |  " + fmt_net_mbps(p->network_bytes_per_sec * 8.0)));
+    rows.push_back(make_kv("GPU / 显存:", fmt_percent(p->gpu_percent) + "   (专用: " + fmt_bytes(p->gpu_dedicated_bytes) +
+                                         ", 共享: " + fmt_bytes(p->gpu_shared_bytes) + ")"));
+
+    if (!p->windows.empty()) {
+        rows.push_back(make_section_hdr("可见窗口 (" + std::to_string(p->windows.size()) + ")"));
+        const size_t lim = std::min<size_t>(p->windows.size(), 8);
+        for (size_t i = 0; i < lim; ++i) {
+            char hbuf[32]{};
+            std::snprintf(hbuf, sizeof(hbuf), "0x%llX", static_cast<unsigned long long>(p->windows[i].hwnd));
+            std::string wdesc = p->windows[i].title.empty() ? "(无标题)" : p->windows[i].title;
+            if (!p->windows[i].is_responding) wdesc += " [无响应]";
+            rows.push_back(make_kv(hbuf, wdesc));
+        }
+    }
+
+    ktui::WidgetPtr body = ktui::VStack {
+        ktui::ScrollView {
+            ktui::VStack(std::move(rows))
+                .align_items(ktui::AlignItems::Stretch)
+                .spacing(6.0f)
+        }.max_height(380.0f),
+        ktui::HStack {
+            ktui::Button("复制命令行")
+                .variant(ktui::ButtonVariant::Subtle)
+                .disabled(cmd_line.empty())
+                .on_click([cmd_line]() {
+                    copy_text_to_clipboard(cmd_line);
+                }),
+            ktui::Button("复制映像路径")
+                .variant(ktui::ButtonVariant::Subtle)
+                .disabled(img_path.empty())
+                .on_click([img_path]() {
+                    copy_text_to_clipboard(img_path);
+                })
+        }.spacing(8.0f)
+    }
+    .align_items(ktui::AlignItems::Stretch)
+    .spacing(10.0f);
+
+    ktui::ContentDialog("进程深度检查器 — " + p->name + " (PID " + std::to_string(p->pid) + ")")
+        .content_widget(std::move(body))
+        .close_button("关闭")
+        .width(620.0f)
+        .show();
+}
+
+void show_quick_search_overlay(UiAppState& state) {
+    if (!state.window) return;
+
+    ktui::WidgetPtr body = ktui::TextBox()
+        .bind_two_way(state.search_query);
+
+    ktui::ContentDialog("快速筛选 (Ctrl+F)")
+        .content_widget(std::move(body))
+        .primary_button("完成")
+        .secondary_button("清除筛选")
+        .close_button("取消")
+        .width(420.0f)
+        .on_result([&state](ktui::ContentDialogResult res) {
+            if (res == ktui::ContentDialogResult::Secondary) {
+                state.search_query.set("");
+            }
+        })
+        .show();
+}
+
+void show_file_lock_inspector_flow(UiAppState& state) {
+    if (!state.window) return;
+    ktui::FileDialogOptions opt;
+    opt.title = "选择要检查占用进程的文件";
+    opt.filters = {{"所有文件 (*.*)", "*.*"}};
+    ktui::FileDialog::open_file(opt, [&state](const ktui::FileDialogResult& res) {
+        if (!res.accepted) return;
+        std::string path = res.first_path();
+        if (path.empty()) return;
+
+        auto lock_res = ktm::SystemController::find_file_locking_pids(path);
+        if (!lock_res.ok()) {
+            notify_status("文件锁检查器", lock_res.status);
+            return;
+        }
+        if (lock_res.value.empty()) {
+            ktui::Toast("当前没有进程锁定该文件")
+                .title("文件锁检查器")
+                .severity(ktui::ToastSeverity::Informational)
+                .show();
+            return;
+        }
+
+        std::vector<ktui::WidgetPtr> items;
+        for (uint32_t pid : lock_res.value) {
+            const auto* p = state.snapshot ? ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid) : nullptr;
+            std::string label = (p ? p->name : "进程") + "  (PID " + std::to_string(pid) + ")";
+            items.push_back(
+                ktui::HStack {
+                    ktui::Expanded { ktui::Text(label).font_size(13.0f).tabular_nums(true) },
+                    ktui::Button("详情")
+                        .variant(ktui::ButtonVariant::Subtle)
+                        .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
+                    ktui::Button("结束任务")
+                        .variant(ktui::ButtonVariant::Standard)
+                        .on_click([pid]() { notify_status("结束占用进程", ktm::ProcessController::terminate_process(pid)); })
+                }
+                .align_items(ktui::AlignItems::Center)
+                .spacing(6.0f)
+            );
+        }
+
+        ktui::WidgetPtr body = ktui::ScrollView {
+            ktui::VStack(std::move(items))
+                .align_items(ktui::AlignItems::Stretch)
+                .spacing(6.0f)
+        }.max_height(220.0f);
+
+        ktui::ContentDialog("文件锁检查器 — 发现 " + std::to_string(lock_res.value.size()) + " 个占用进程")
+            .content(path)
+            .content_widget(std::move(body))
+            .close_button("关闭")
+            .width(520.0f)
+            .show();
+    });
+}
+
+} // namespace ktm::ui

@@ -1,0 +1,228 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ktm {
+
+enum class ErrorCode : uint32_t {
+    Ok = 0,
+    AccessDenied,
+    NotFound,
+    InvalidArgument,
+    NotSupported,
+    SystemError,
+    Timeout,
+    AlreadyExists,
+    InvalidState
+};
+
+struct Status {
+    ErrorCode code = ErrorCode::Ok;
+    uint32_t win32_error = 0;
+    std::string message;
+
+    [[nodiscard]] bool ok() const noexcept { return code == ErrorCode::Ok; }
+    explicit operator bool() const noexcept { return ok(); }
+
+    static Status success() { return Status{}; }
+    static Status error(ErrorCode c, uint32_t win32_err = 0, std::string msg = {}) {
+        return Status{c, win32_err, std::move(msg)};
+    }
+};
+
+template <typename T>
+struct Result {
+    Status status;
+    T value{};
+
+    [[nodiscard]] bool ok() const noexcept { return status.ok(); }
+    explicit operator bool() const noexcept { return ok(); }
+
+    static Result<T> success(T v) {
+        return Result<T>{Status::success(), std::move(v)};
+    }
+    static Result<T> error(ErrorCode c, uint32_t win32_err = 0, std::string msg = {}) {
+        return Result<T>{Status::error(c, win32_err, std::move(msg)), T{}};
+    }
+};
+
+// Fixed-capacity zero-heap ring buffer for 60-second performance history
+template <typename T, std::size_t Capacity = 60>
+class RingBuffer {
+public:
+    static constexpr std::size_t kCapacity = Capacity;
+
+    void clear() noexcept {
+        head_ = 0;
+        size_ = 0;
+    }
+
+    void push(const T& v) noexcept {
+        data_[head_] = v;
+        head_ = (head_ + 1) % Capacity;
+        if (size_ < Capacity) {
+            ++size_;
+        }
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept { return size_; }
+    [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
+    [[nodiscard]] static constexpr std::size_t capacity() noexcept { return Capacity; }
+
+    // Index 0 = oldest, size()-1 = newest
+    [[nodiscard]] const T& operator[](std::size_t idx) const noexcept {
+        const std::size_t start = (size_ == Capacity) ? head_ : 0;
+        return data_[(start + idx) % Capacity];
+    }
+
+    [[nodiscard]] const T& latest() const noexcept {
+        const std::size_t pos = (head_ == 0) ? (Capacity - 1) : (head_ - 1);
+        return data_[pos];
+    }
+
+    [[nodiscard]] std::vector<T> to_vector() const {
+        std::vector<T> out;
+        out.reserve(size_);
+        for (std::size_t i = 0; i < size_; ++i) {
+            out.push_back((*this)[i]);
+        }
+        return out;
+    }
+
+private:
+    std::array<T, Capacity> data_{};
+    std::size_t head_ = 0;
+    std::size_t size_ = 0;
+};
+
+enum class UpdateSpeed : uint8_t {
+    High = 0,    // 500 ms
+    Normal = 1,  // 1000 ms
+    Low = 2,     // 2000 ms
+    Paused = 3
+};
+
+[[nodiscard]] inline uint32_t update_speed_ms(UpdateSpeed speed) noexcept {
+    switch (speed) {
+        case UpdateSpeed::High: return 500;
+        case UpdateSpeed::Normal: return 1000;
+        case UpdateSpeed::Low: return 2000;
+        case UpdateSpeed::Paused: return 0;
+    }
+    return 1000;
+}
+
+enum class ProcessCategory : uint8_t {
+    App = 0,
+    Background = 1,
+    Windows = 2
+};
+
+enum class ProcessStatus : uint8_t {
+    Running = 0,
+    Suspended = 1,
+    NotResponding = 2
+};
+
+enum class ProcessPriority : uint8_t {
+    Idle = 0,
+    BelowNormal = 1,
+    Normal = 2,
+    AboveNormal = 3,
+    High = 4,
+    Realtime = 5,
+    Unknown = 255
+};
+
+enum class ProcessArchitecture : uint8_t {
+    Unknown = 0,
+    X86,
+    X64,
+    Arm64
+};
+
+enum class DiskMediaType : uint8_t {
+    Unknown = 0,
+    HDD,
+    SSD,
+    NVMe
+};
+
+enum class ServiceState : uint8_t {
+    Unknown = 0,
+    Stopped,
+    StartPending,
+    StopPending,
+    Running,
+    ContinuePending,
+    PausePending,
+    Paused
+};
+
+enum class StartupSource : uint8_t {
+    RegistryCurrentUser = 0,
+    RegistryLocalMachine,
+    RegistryLocalMachineWow64,
+    StartupFolderCurrentUser,
+    StartupFolderCommon,
+    PackagedApp
+};
+
+enum class StartupImpact : uint8_t {
+    NotMeasured = 0,
+    None,
+    Low,
+    Medium,
+    High
+};
+
+enum class UserSessionState : uint8_t {
+    Active = 0,
+    Connected,
+    Disconnected,
+    Idle,
+    Unknown
+};
+
+enum class PowerUsageLevel : uint8_t {
+    VeryLow = 0,
+    Low,
+    Moderate,
+    High,
+    VeryHigh
+};
+
+enum class IntegrityLevel : uint8_t {
+    Unknown = 0,
+    Untrusted,
+    Low,
+    Medium,
+    High,
+    System
+};
+
+enum class SampleMask : uint32_t {
+    Processes   = 1u << 0,
+    Performance = 1u << 1,
+    AppHistory  = 1u << 2,
+    Startup     = 1u << 3,
+    Users       = 1u << 4,
+    Services    = 1u << 5,
+    Connections = 1u << 6,
+    All         = 0xFFFFFFFFu
+};
+
+[[nodiscard]] inline SampleMask operator|(SampleMask a, SampleMask b) noexcept {
+    return static_cast<SampleMask>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
+}
+
+[[nodiscard]] inline bool has_flag(SampleMask mask, SampleMask flag) noexcept {
+    return (static_cast<uint32_t>(mask) & static_cast<uint32_t>(flag)) != 0;
+}
+
+} // namespace ktm

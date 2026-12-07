@@ -1,0 +1,374 @@
+#pragma once
+
+#include "ktm/types.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ktm {
+
+// ==================== Processes & Details ====================
+
+struct WindowInfo {
+    uint64_t hwnd = 0;
+    std::string title;
+    bool is_responding = true;
+};
+
+struct ProcessInfo {
+    uint32_t pid = 0;
+    uint32_t parent_pid = 0;
+    uint32_t session_id = 0;
+    uint64_t create_time_100ns = 0;
+
+    std::string name;              // e.g. "chrome.exe"
+    std::string display_name;      // FileDescription or friendly name
+    std::string publisher;         // CompanyName
+    std::string image_path;        // Full executable path
+    std::string command_line;
+    std::string user_name;         // DOMAIN\User or SYSTEM
+    std::string package_full_name; // Non-empty for UWP / packaged apps
+
+    ProcessCategory category = ProcessCategory::Background;
+    ProcessStatus status = ProcessStatus::Running;
+    ProcessPriority priority = ProcessPriority::Unknown;
+    ProcessArchitecture arch = ProcessArchitecture::Unknown;
+    IntegrityLevel integrity = IntegrityLevel::Unknown;
+    PowerUsageLevel power_usage = PowerUsageLevel::VeryLow;
+
+    bool has_visible_window = false;
+    bool is_elevated = false;
+    bool is_uac_virtualized = false;
+    bool is_efficiency_mode = false;
+    bool is_immersive = false;
+    bool is_critical_system = false;
+    bool dep_enabled = false;
+
+    std::vector<WindowInfo> windows;
+
+    // Resource usage (live delta & instant)
+    double cpu_percent = 0.0;           // 0.0 - 100.0
+    uint64_t cpu_time_100ns = 0;        // Cumulative kernel + user time
+    uint64_t cycle_time = 0;
+    uint64_t working_set_bytes = 0;
+    uint64_t private_working_set_bytes = 0; // Matches Task Manager "Memory" column
+    uint64_t peak_working_set_bytes = 0;
+    uint64_t commit_bytes = 0;
+    uint64_t virtual_size_bytes = 0;
+    uint64_t paged_pool_bytes = 0;
+    uint64_t non_paged_pool_bytes = 0;
+    uint32_t page_fault_count = 0;
+
+    double disk_read_bytes_per_sec = 0.0;
+    double disk_write_bytes_per_sec = 0.0;
+    double disk_total_bytes_per_sec = 0.0;
+    uint64_t io_read_bytes = 0;
+    uint64_t io_write_bytes = 0;
+    uint64_t io_other_bytes = 0;
+    uint64_t io_read_ops = 0;
+    uint64_t io_write_ops = 0;
+    uint64_t io_other_ops = 0;
+
+    double network_send_bytes_per_sec = 0.0;
+    double network_recv_bytes_per_sec = 0.0;
+    double network_bytes_per_sec = 0.0;
+    double gpu_percent = 0.0;
+    uint64_t gpu_dedicated_bytes = 0;
+    uint64_t gpu_shared_bytes = 0;
+    std::string gpu_engine;
+
+    uint32_t thread_count = 0;
+    uint32_t handle_count = 0;
+    uint32_t gdi_object_count = 0;
+    uint32_t user_object_count = 0;
+    int32_t base_priority = 0;
+};
+
+struct ProcessGroup {
+    std::string group_key;
+    std::string name;
+    std::string primary_image_path;
+    ProcessCategory category = ProcessCategory::Background;
+    uint32_t primary_pid = 0;
+
+    double cpu_percent = 0.0;
+    uint64_t memory_bytes = 0;
+    double disk_bytes_per_sec = 0.0;
+    double network_bytes_per_sec = 0.0;
+    double gpu_percent = 0.0;
+    PowerUsageLevel power_usage = PowerUsageLevel::VeryLow;
+    bool any_suspended = false;
+    bool any_not_responding = false;
+    bool any_efficiency_mode = false;
+
+    std::vector<uint32_t> child_pids;
+};
+
+// ==================== Performance ====================
+
+struct CpuPerformance {
+    std::string name;
+    uint32_t sockets = 1;
+    uint32_t physical_cores = 1;
+    uint32_t logical_processors = 1;
+    uint32_t p_cores = 0;
+    uint32_t e_cores = 0;
+    bool virtualization_enabled = false;
+    uint64_t l1_cache_bytes = 0;
+    uint64_t l2_cache_bytes = 0;
+    uint64_t l3_cache_bytes = 0;
+    double base_speed_ghz = 0.0;
+    double current_speed_ghz = 0.0;
+
+    double total_utilization = 0.0;   // 0 - 100
+    double kernel_utilization = 0.0;  // 0 - 100
+    std::vector<double> per_core_utilization;
+
+    uint32_t process_count = 0;
+    uint32_t thread_count = 0;
+    uint32_t handle_count = 0;
+    uint64_t uptime_seconds = 0;
+
+    RingBuffer<float, 60> total_history;
+    RingBuffer<float, 60> kernel_history;
+    std::vector<RingBuffer<float, 60>> per_core_history;
+    std::vector<RingBuffer<float, 60>> per_core_kernel_history;
+};
+
+struct MemoryPerformance {
+    uint64_t total_physical_bytes = 0;
+    uint64_t in_use_bytes = 0;
+    uint64_t available_bytes = 0;
+    uint64_t committed_bytes = 0;
+    uint64_t commit_limit_bytes = 0;
+    uint64_t cached_bytes = 0;
+    uint64_t paged_pool_bytes = 0;
+    uint64_t non_paged_pool_bytes = 0;
+    uint64_t hardware_reserved_bytes = 0;
+    uint64_t modified_bytes = 0;
+    uint64_t standby_bytes = 0;
+    uint64_t free_bytes = 0;
+
+    uint32_t speed_mts = 0;
+    uint32_t slots_used = 0;
+    uint32_t slots_total = 0;
+    std::string form_factor;
+
+    double utilization_percent = 0.0;
+    RingBuffer<float, 60> history;
+};
+
+struct DiskPerformance {
+    uint32_t index = 0;
+    std::string name;         // e.g. "Disk 0 (C: D:)"
+    std::string model;
+    std::string drive_letters;
+    DiskMediaType media_type = DiskMediaType::Unknown;
+    uint64_t capacity_bytes = 0;
+    uint64_t formatted_bytes = 0;
+    bool is_system_disk = false;
+    bool has_page_file = false;
+
+    double active_time_percent = 0.0;
+    double avg_response_time_ms = 0.0;
+    double read_bytes_per_sec = 0.0;
+    double write_bytes_per_sec = 0.0;
+    double temperature_c = -1.0; // < 0 if unavailable
+    bool smart_healthy = true;
+
+    RingBuffer<float, 60> active_history;
+    RingBuffer<float, 60> throughput_history; // KB/s or MB/s
+    RingBuffer<float, 60> read_kbps_history;  // KB/s
+    RingBuffer<float, 60> write_kbps_history; // KB/s
+};
+
+struct NetworkAdapterPerformance {
+    uint64_t luid = 0;
+    std::string name;         // Friendly name, e.g. "Wi-Fi" / "Ethernet"
+    std::string description;  // Hardware description
+    std::string connection_type;
+    std::string ipv4_address;
+    std::string ipv6_address;
+    std::string ssid;         // Wi-Fi only
+    uint32_t signal_strength = 0; // 0-100 Wi-Fi
+    uint64_t link_speed_bps = 0;
+    bool connected = false;
+
+    double send_bps = 0.0;
+    double recv_bps = 0.0;
+
+    RingBuffer<float, 60> send_kbps_history;
+    RingBuffer<float, 60> recv_kbps_history;
+};
+
+struct GpuEngineUsage {
+    std::string name; // "3D", "Copy", "Video Decode", "Video Encode", etc.
+    double utilization_percent = 0.0;
+    RingBuffer<float, 60> history;
+};
+
+struct GpuPerformance {
+    uint32_t index = 0;
+    uint64_t luid = 0;
+    std::string name;
+    std::string driver_version;
+    std::string driver_date;
+    std::string directx_version;
+    std::string physical_location;
+    std::string power_source;
+
+    uint64_t dedicated_used_bytes = 0;
+    uint64_t dedicated_total_bytes = 0;
+    uint64_t shared_used_bytes = 0;
+    uint64_t shared_total_bytes = 0;
+
+    double overall_utilization = 0.0;
+    double temperature_c = -1.0;
+    double max_temp_c = -1.0;
+    double power_watts = -1.0;
+    double power_limit_watts = -1.0;
+    uint32_t core_clock_mhz = 0;
+    uint32_t max_core_clock_mhz = 0;
+    uint32_t mem_clock_mhz = 0;
+    double core_voltage_v = -1.0;
+
+    std::vector<GpuEngineUsage> engines;
+    RingBuffer<float, 60> overall_history;
+    RingBuffer<float, 60> dedicated_mem_history;
+    RingBuffer<float, 60> shared_mem_history;
+};
+
+struct BatteryPerformance {
+    bool present = false;
+    bool ac_online = false;
+    bool is_charging = false;
+    uint32_t charge_percent = 0;
+    double power_watts = 0.0;
+    double voltage_v = 0.0;
+    uint32_t design_capacity_mwh = 0;
+    uint32_t full_charged_capacity_mwh = 0;
+    uint32_t remaining_capacity_mwh = 0;
+    uint32_t cycle_count = 0;
+    uint32_t estimated_remaining_sec = 0;
+    double health_percent = 100.0;
+    RingBuffer<float, 60> charge_history;
+};
+
+struct PerformanceSnapshot {
+    CpuPerformance cpu;
+    MemoryPerformance memory;
+    std::vector<DiskPerformance> disks;
+    std::vector<NetworkAdapterPerformance> networks;
+    std::vector<GpuPerformance> gpus;
+    BatteryPerformance battery;
+};
+
+// ==================== Network Connections (TCP/UDP) ====================
+
+struct NetworkConnectionInfo {
+    std::string protocol;          // "TCP", "TCPv6", "UDP", "UDPv6"
+    std::string local_addr;
+    uint16_t local_port = 0;
+    std::string remote_addr;
+    uint16_t remote_port = 0;
+    std::string state;             // "LISTEN", "ESTABLISHED", "TIME_WAIT", etc.
+    uint32_t pid = 0;
+    std::string process_name;
+    std::string process_image_path;
+    uint32_t local_addr_v4 = 0;    // network byte order for SetTcpEntry
+    uint32_t remote_addr_v4 = 0;   // network byte order for SetTcpEntry
+};
+
+// ==================== App History ====================
+
+struct AppHistoryEntry {
+    std::string app_name;
+    std::string package_family_name;
+    std::string publisher;
+    std::string icon_path;
+    uint64_t cpu_time_ms = 0;
+    uint64_t network_bytes = 0;
+    uint64_t metered_network_bytes = 0;
+    uint64_t tile_updates_bytes = 0;
+};
+
+// ==================== Startup Apps ====================
+
+struct StartupAppInfo {
+    std::string id; // Unique key for enable/disable
+    std::string name;
+    std::string publisher;
+    std::string command;
+    std::string target_path;
+    std::string registry_value_name;
+    StartupSource source = StartupSource::RegistryCurrentUser;
+    StartupImpact impact = StartupImpact::NotMeasured;
+    bool enabled = true;
+};
+
+// ==================== Users ====================
+
+struct UserSessionInfo {
+    uint32_t session_id = 0;
+    std::string user_name;
+    std::string domain;
+    std::string client_name;
+    UserSessionState state = UserSessionState::Unknown;
+
+    double cpu_percent = 0.0;
+    uint64_t memory_bytes = 0;
+    double disk_bytes_per_sec = 0.0;
+    double network_bytes_per_sec = 0.0;
+    std::vector<uint32_t> process_pids;
+};
+
+// ==================== Services ====================
+
+struct ServiceInfo {
+    std::string name;
+    std::string display_name;
+    std::string description;
+    std::string group; // svchost group if applicable
+    uint32_t pid = 0;
+    ServiceState state = ServiceState::Unknown;
+    uint32_t service_type = 0;
+};
+
+// ==================== Wait Chain Analysis ====================
+
+struct WaitChainNode {
+    uint32_t thread_id = 0;
+    uint32_t process_id = 0;
+    std::string object_type;
+    std::string object_name;
+    std::string status;
+};
+
+struct ThreadWaitChain {
+    uint32_t root_thread_id = 0;
+    bool is_deadlock = false;
+    std::vector<WaitChainNode> nodes;
+};
+
+// ==================== Unified Immutable Snapshot ====================
+
+struct SystemSnapshot {
+    uint64_t sequence_id = 0;
+    uint64_t timestamp_ms = 0;
+    double sample_interval_sec = 0.0;
+    bool is_elevated = false;
+    uint32_t last_bios_time_ms = 0;
+    std::string app_history_since_date;
+
+    std::vector<ProcessInfo> processes;
+    std::vector<ProcessGroup> process_groups;
+    PerformanceSnapshot performance;
+    std::vector<AppHistoryEntry> app_history;
+    std::vector<StartupAppInfo> startup_apps;
+    std::vector<UserSessionInfo> users;
+    std::vector<ServiceInfo> services;
+    std::vector<NetworkConnectionInfo> connections;
+};
+
+} // namespace ktm

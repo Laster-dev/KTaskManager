@@ -1,0 +1,152 @@
+#pragma once
+
+#include "ktm/engine.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "kernetile.hpp"
+
+namespace ktm::ui {
+
+struct CachedRowIcon {
+    uint64_t cache_key = 0;
+    ktm::RgbaImagePtr image;
+};
+
+using RowIconMap = std::unordered_map<std::string, CachedRowIcon>;
+
+struct UiAppState {
+    ktm::TaskManagerEngine engine;
+    ktui::Application* app = nullptr;
+    ktui::Window* window = nullptr;
+
+    ktm::SnapshotPtr snapshot;
+    std::chrono::steady_clock::time_point last_sample_time = std::chrono::steady_clock::now();
+    ktui::State<uint64_t> rev{0};
+    ktui::State<std::string> nav_selected{"processes"};
+    std::string last_real_nav_id{"processes"};
+    ktui::State<std::string> search_query{""};
+
+    // Settings
+    ktui::State<bool> is_dark{true};
+    ktui::State<bool> always_on_top{false};
+    ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=None
+    ktui::State<int> update_speed_idx{1};  // 0=High, 1=Normal, 2=Low, 3=Paused
+    ktui::State<int> byte_unit_idx{0};     // 0=Traditional (1024 KB/MB), 1=Binary IEC (KiB/MiB), 2=Decimal SI (1000 kB/MB)
+    ktui::State<int> default_page_idx{0};
+
+    // Processes page state
+    ktui::State<uint32_t> selected_proc_pid{0};
+    ktui::State<int> proc_view_mode{0}; // 0=应用分组, 1=进程树
+    std::unordered_set<std::string> collapsed_categories;
+    std::unordered_set<std::string> expanded_groups;
+    std::unordered_set<uint32_t> collapsed_tree_pids;
+    std::vector<uint32_t> proc_row_pids;
+    std::shared_ptr<RowIconMap> proc_row_icons = std::make_shared<RowIconMap>();
+
+    // Details & Services jump-to-row state + dynamic Select Columns state
+    ktui::State<uint32_t> selected_detail_pid{0};
+    uint32_t pending_select_detail_pid = 0;
+    uint32_t pending_select_service_pid = 0;
+    std::vector<uint32_t> detail_row_pids;
+    std::shared_ptr<RowIconMap> detail_row_icons = std::make_shared<RowIconMap>();
+    std::vector<bool> detail_visible_cols;
+    uint64_t detail_cols_rev = 1;
+    uint64_t detail_applied_cols_rev = 0;
+
+    // Startup, Users, AppHistory & Connections icon caches & state
+    std::shared_ptr<RowIconMap> app_history_row_icons = std::make_shared<RowIconMap>();
+    std::shared_ptr<RowIconMap> startup_row_icons = std::make_shared<RowIconMap>();
+    std::vector<ktm::StartupAppInfo> startup_sorted_items;
+    std::shared_ptr<RowIconMap> user_row_icons = std::make_shared<RowIconMap>();
+    std::unordered_set<uint32_t> collapsed_users;
+    std::vector<uint32_t> user_row_pids;
+    std::shared_ptr<RowIconMap> conn_row_icons = std::make_shared<RowIconMap>();
+    std::vector<ktm::NetworkConnectionInfo> conn_sorted_items;
+    ktui::State<int> selected_conn_idx{-1};
+
+    // Performance page state
+    // Selected item key: "cpu", "mem", "disk:0", "net:0", "gpu:0", "battery"
+    ktui::State<std::string> perf_selected{"cpu"};
+    ktui::State<bool> cpu_show_logical_cores{false};
+    ktui::State<bool> cpu_show_kernel_times{true};
+    ktui::State<int> gpu_view_mode{0}; // 0=网格, 1=焦点, 2=列表
+    ktui::State<std::string> gpu_focus_engine{"3D"};
+    std::vector<std::string> gpu_slot_engines;
+    ktui::State<uint64_t> gpu_slots_rev{0};
+    ktui::State<float> chart_scroll_phase{0.0f};
+
+    // Startup / Services / Users selection tracking
+    ktui::State<int> selected_startup_idx{-1};
+    ktui::State<int> selected_service_idx{-1};
+    ktui::State<int> selected_user_idx{-1};
+    std::vector<std::string> service_row_names;
+    std::vector<uint32_t> service_row_pids;
+    std::vector<uint32_t> user_row_sessions;
+};
+
+// Formatting helpers (zero-exception, snprintf-based)
+void set_byte_unit_mode(int mode) noexcept;
+std::string fmt_bytes(uint64_t bytes);
+std::string fmt_rate_mb(double bytes_per_sec);
+std::string fmt_net_mbps(double bps);
+std::string fmt_percent(double pct, int decimals = 1);
+std::string fmt_uptime(uint64_t seconds);
+std::string fmt_cpu_time(uint64_t time_100ns);
+const char* proc_status_label(ktm::ProcessStatus s) noexcept;
+const char* power_usage_label(ktm::PowerUsageLevel p) noexcept;
+const char* arch_label(ktm::ProcessArchitecture a) noexcept;
+const char* integrity_label(ktm::IntegrityLevel i) noexcept;
+const char* service_state_label(ktm::ServiceState s) noexcept;
+const char* media_type_label(ktm::DiskMediaType t) noexcept;
+const char* user_state_label(ktm::UserSessionState s) noexcept;
+float heat_from_percent(double pct) noexcept;
+CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path);
+ktui::DataGridCellMeta efficiency_status_cell_meta(bool is_efficiency_mode);
+
+// Pluggable KTUI v2.3 DataGrid style that draws pre-resolved Windows EXE/App RGBA icons (zero lock/Win32 during paint)
+class RealIconDataGridStyle : public ktui::FluentDataGridStyle {
+public:
+    explicit RealIconDataGridStyle(std::shared_ptr<RowIconMap> icons)
+        : icons_(std::move(icons)) {}
+
+    void paint(ktui::PaintContext& ctx,
+               ktui::Vec2 size,
+               const ktui::DataGridStyleConfig& config,
+               const ktui::DataGridPaintState& state,
+               const ktui::Theme& theme,
+               ktui::StyleHost& host) override;
+
+private:
+    std::shared_ptr<RowIconMap> icons_;
+};
+
+// Shared interactive dialogs
+void show_run_new_task_dialog(UiAppState& state);
+void show_wait_chain_dialog(uint32_t pid, const std::string& proc_name);
+void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string& proc_name);
+void show_create_dump_flow(uint32_t pid, const std::string& proc_name);
+void show_process_inspector_dialog(UiAppState& state, uint32_t pid);
+void show_quick_search_overlay(UiAppState& state);
+void show_file_lock_inspector_flow(UiAppState& state);
+void notify_status(const std::string& title, const ktm::Status& st);
+bool copy_text_to_clipboard(const std::string& utf8_text);
+
+// Page builders
+ktui::WidgetPtr build_processes_page(UiAppState& state);
+ktui::WidgetPtr build_performance_page(UiAppState& state);
+ktui::WidgetPtr build_details_page(UiAppState& state);
+ktui::WidgetPtr build_app_history_page(UiAppState& state);
+ktui::WidgetPtr build_startup_page(UiAppState& state);
+ktui::WidgetPtr build_users_page(UiAppState& state);
+ktui::WidgetPtr build_services_page(UiAppState& state);
+ktui::WidgetPtr build_connections_page(UiAppState& state);
+ktui::WidgetPtr build_settings_page(UiAppState& state);
+
+} // namespace ktm::ui
