@@ -251,13 +251,21 @@ void RealIconDataGridStyle::paint(
         const auto& ci = it->second;
         if (!ci.image || !ci.image->valid()) continue;
 
+        const float rscale = (ctx.render_scale() > 0.01f) ? ctx.render_scale() : 1.0f;
+        const float ui_s = std::max(0.5f, ktui::Window::global_ui_scale());
+        const float dpi_s = rscale / ui_s;
+        const float target_px = std::round(16.0f * dpi_s);
+        const float inv_r = 1.0f / rscale;
+        const float draw_w = target_px * inv_r;
+        const float draw_h = target_px * inv_r;
         const float indent_px = static_cast<float>(rv->depth) * 18.0f;
-        const float icon_x = body_vp.min_x - std::round(state.scroll_x) + 6.0f + indent_px + 20.0f;
-        const float icon_y = std::round(ry + (row_h - 16.0f) * 0.5f);
+        const float slot_x = body_vp.min_x - std::round(state.scroll_x) + 6.0f + indent_px + 20.0f;
+        const float icon_x = std::round((slot_x + (16.0f - draw_w) * 0.5f) * rscale) * inv_r;
+        const float icon_y = std::round((ry + (cur_rh - draw_h) * 0.5f) * rscale) * inv_r;
 
         ctx.draw_image(
             ci.cache_key,
-            ktui::Rect::from_xywh(icon_x, icon_y, 16.0f, 16.0f),
+            ktui::Rect::from_xywh(icon_x, icon_y, draw_w, draw_h),
             ci.image->width,
             ci.image->height,
             ci.image->pixels.data());
@@ -275,6 +283,15 @@ void notify_status(const std::string& title, const ktm::Status& st) {
         .title(title)
         .severity(ktui::ToastSeverity::Error)
         .show();
+}
+
+void relaunch_self_as_admin(UiAppState& state) {
+    auto st = ktm::SystemController::relaunch_as_admin();
+    if (st.ok() && state.app) {
+        state.app->quit(0);
+    } else {
+        notify_status("管理员提权", st);
+    }
 }
 
 void show_run_new_task_dialog(UiAppState& state) {
@@ -476,72 +493,111 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
         return ktui::HStack {
             ktui::Box {
                 ktui::Text(k).font_size(12.0f).color(sec_color)
-            }.width(118.0f),
+            }.width(120.0f),
             ktui::Expanded {
                 ktui::Text(v.empty() ? "-" : v).font_size(12.0f).tabular_nums(true)
             }
         }.spacing(8.0f).align_items(ktui::AlignItems::FlexStart);
     };
 
-    auto make_section_hdr = [&](const std::string& title) -> ktui::WidgetPtr {
-        return ktui::Text(title)
-            .font_size(13.0f)
-            .font_weight(ktui::FontWeight::SemiBold);
+    auto make_expander = [](std::string title,
+                            std::string subtitle,
+                            bool expanded,
+                            std::vector<ktui::WidgetPtr> items) -> ktui::WidgetPtr {
+        return ktui::Expander(std::move(title),
+            ktui::VStack(std::move(items))
+                .align_items(ktui::AlignItems::Stretch)
+                .spacing(6.0f))
+            .subtitle(std::move(subtitle))
+            .expanded(expanded)
+            .compact(true)
+            .content_padding(8.0f, 12.0f);
     };
 
-    std::vector<ktui::WidgetPtr> rows;
-    rows.push_back(make_section_hdr("基本与安全属性"));
-    rows.push_back(make_kv("进程名称 / PID:", p->name + "  (PID " + std::to_string(p->pid) + ", 父 PID " + std::to_string(p->parent_pid) + ")"));
-    rows.push_back(make_kv("描述 / 发布者:", (p->display_name.empty() ? "-" : p->display_name) + "  |  " + (p->publisher.empty() ? "-" : p->publisher)));
-    rows.push_back(make_kv("用户名 / 会话:", (p->user_name.empty() ? "-" : p->user_name) + "  (会话 " + std::to_string(p->session_id) + ")"));
-    rows.push_back(make_kv("架构 / 完整性:", std::string(arch_label(p->arch)) + "  |  " + integrity_label(p->integrity) +
-                                              "  |  已提升: " + (p->is_elevated ? "是" : "否") +
-                                              "  |  DEP: " + (p->dep_enabled ? "已启用" : "已禁用")));
-    rows.push_back(make_kv("状态 / 效率模式:", std::string(proc_status_label(p->status)) +
-                                              "  |  效率模式: " + (p->is_efficiency_mode ? "已开启" : "未开启") +
-                                              "  |  UAC 虚拟化: " + (p->is_uac_virtualized ? "已启用" : "未启用")));
+    std::vector<ktui::WidgetPtr> basic_rows;
+    basic_rows.push_back(make_kv("进程名称 / PID:", p->name + "  (PID " + std::to_string(p->pid) + ", 父 PID " + std::to_string(p->parent_pid) + ")"));
+    basic_rows.push_back(make_kv("描述 / 发布者:", (p->display_name.empty() ? "-" : p->display_name) + "  |  " + (p->publisher.empty() ? "-" : p->publisher)));
+    basic_rows.push_back(make_kv("用户名 / 会话:", (p->user_name.empty() ? "-" : p->user_name) + "  (会话 " + std::to_string(p->session_id) + ")"));
+    basic_rows.push_back(make_kv("架构 / 完整性:", std::string(arch_label(p->arch)) + "  |  " + integrity_label(p->integrity) +
+                                                    "  |  已提升: " + (p->is_elevated ? "是" : "否") +
+                                                    "  |  DEP: " + (p->dep_enabled ? "已启用" : "已禁用")));
+    basic_rows.push_back(make_kv("状态 / 效率模式:", std::string(proc_status_label(p->status)) +
+                                                    "  |  效率模式: " + (p->is_efficiency_mode ? "已开启" : "未开启") +
+                                                    "  |  UAC 虚拟化: " + (p->is_uac_virtualized ? "已启用" : "未启用")));
     if (!p->package_full_name.empty()) {
-        rows.push_back(make_kv("程序包全名:", p->package_full_name));
+        basic_rows.push_back(make_kv("程序包全名:", p->package_full_name));
     }
 
-    rows.push_back(make_section_hdr("映像与命令行"));
-    rows.push_back(make_kv("映像路径:", img_path));
-    rows.push_back(make_kv("命令行:", cmd_line));
+    std::vector<ktui::WidgetPtr> image_rows;
+    image_rows.push_back(make_kv("映像路径:", img_path));
+    image_rows.push_back(make_kv("命令行:", cmd_line));
 
-    rows.push_back(make_section_hdr("内存明细"));
-    rows.push_back(make_kv("专用工作集:", fmt_bytes(p->private_working_set_bytes) + "   (工作集: " + fmt_bytes(p->working_set_bytes) + ", 峰值: " + fmt_bytes(p->peak_working_set_bytes) + ")"));
-    rows.push_back(make_kv("提交 / 虚拟大小:", fmt_bytes(p->commit_bytes) + "  /  " + fmt_bytes(p->virtual_size_bytes)));
-    rows.push_back(make_kv("分页 / 非分页池:", fmt_bytes(p->paged_pool_bytes) + "  /  " + fmt_bytes(p->non_paged_pool_bytes) + "   (页面错误: " + std::to_string(p->page_fault_count) + ")"));
+    std::vector<ktui::WidgetPtr> mem_rows;
+    mem_rows.push_back(make_kv("专用工作集:", fmt_bytes(p->private_working_set_bytes) + "   (工作集: " + fmt_bytes(p->working_set_bytes) + ", 峰值: " + fmt_bytes(p->peak_working_set_bytes) + ")"));
+    mem_rows.push_back(make_kv("提交 / 虚拟大小:", fmt_bytes(p->commit_bytes) + "  /  " + fmt_bytes(p->virtual_size_bytes)));
+    mem_rows.push_back(make_kv("分页 / 非分页池:", fmt_bytes(p->paged_pool_bytes) + "  /  " + fmt_bytes(p->non_paged_pool_bytes) + "   (页面错误: " + std::to_string(p->page_fault_count) + ")"));
 
-    rows.push_back(make_section_hdr("CPU / 句柄 / I/O / GPU"));
-    rows.push_back(make_kv("CPU / CPU 时间:", fmt_percent(p->cpu_percent) + "   (累计: " + fmt_cpu_time(p->cpu_time_100ns) + ", 基本优先级: " + std::to_string(p->base_priority) + ")"));
-    rows.push_back(make_kv("线程 / 句柄:", std::to_string(p->thread_count) + " 线程  |  " + std::to_string(p->handle_count) +
-                                          " 句柄  |  GDI: " + std::to_string(p->gdi_object_count) +
-                                          "  |  USER: " + std::to_string(p->user_object_count)));
-    rows.push_back(make_kv("I/O 读写统计:", "读 " + std::to_string(p->io_read_ops) + " 次 (" + fmt_bytes(p->io_read_bytes) +
-                                          ")  |  写 " + std::to_string(p->io_write_ops) + " 次 (" + fmt_bytes(p->io_write_bytes) + ")"));
-    rows.push_back(make_kv("实时磁盘 / 网络:", fmt_rate_mb(p->disk_total_bytes_per_sec) + "  |  " + fmt_net_mbps(p->network_bytes_per_sec * 8.0)));
-    rows.push_back(make_kv("GPU / 显存:", fmt_percent(p->gpu_percent) + "   (专用: " + fmt_bytes(p->gpu_dedicated_bytes) +
-                                         ", 共享: " + fmt_bytes(p->gpu_shared_bytes) + ")"));
+    std::vector<ktui::WidgetPtr> perf_rows;
+    perf_rows.push_back(make_kv("CPU / CPU 时间:", fmt_percent(p->cpu_percent) + "   (累计: " + fmt_cpu_time(p->cpu_time_100ns) + ", 基本优先级: " + std::to_string(p->base_priority) + ")"));
+    perf_rows.push_back(make_kv("线程 / 句柄:", std::to_string(p->thread_count) + " 线程  |  " + std::to_string(p->handle_count) +
+                                                " 句柄  |  GDI: " + std::to_string(p->gdi_object_count) +
+                                                "  |  USER: " + std::to_string(p->user_object_count)));
+    perf_rows.push_back(make_kv("I/O 读写统计:", "读 " + std::to_string(p->io_read_ops) + " 次 (" + fmt_bytes(p->io_read_bytes) +
+                                                ")  |  写 " + std::to_string(p->io_write_ops) + " 次 (" + fmt_bytes(p->io_write_bytes) + ")"));
+    perf_rows.push_back(make_kv("实时磁盘 / 网络:", fmt_rate_mb(p->disk_total_bytes_per_sec) + "  |  " + fmt_net_mbps(p->network_bytes_per_sec * 8.0)));
+    perf_rows.push_back(make_kv("GPU / 显存:", fmt_percent(p->gpu_percent) + "   (专用: " + fmt_bytes(p->gpu_dedicated_bytes) +
+                                                ", 共享: " + fmt_bytes(p->gpu_shared_bytes) + ")"));
+
+    std::vector<ktui::WidgetPtr> sections;
+    sections.push_back(make_expander(
+        "基本与安全属性",
+        std::string(arch_label(p->arch)) + "  |  " + integrity_label(p->integrity) +
+            (p->is_elevated ? "  |  已提权" : ""),
+        true,
+        std::move(basic_rows)));
+
+    sections.push_back(make_expander(
+        "映像与命令行",
+        img_path.empty() ? "无可用映像路径" : img_path,
+        true,
+        std::move(image_rows)));
+
+    sections.push_back(make_expander(
+        "内存明细",
+        "专用工作集 " + fmt_bytes(p->private_working_set_bytes) + "  |  提交 " + fmt_bytes(p->commit_bytes),
+        false,
+        std::move(mem_rows)));
+
+    sections.push_back(make_expander(
+        "CPU / 句柄 / I/O / GPU",
+        "CPU " + fmt_percent(p->cpu_percent) + "  |  " + std::to_string(p->thread_count) +
+            " 线程  |  " + std::to_string(p->handle_count) + " 句柄",
+        false,
+        std::move(perf_rows)));
 
     if (!p->windows.empty()) {
-        rows.push_back(make_section_hdr("可见窗口 (" + std::to_string(p->windows.size()) + ")"));
+        std::vector<ktui::WidgetPtr> win_rows;
         const size_t lim = std::min<size_t>(p->windows.size(), 8);
         for (size_t i = 0; i < lim; ++i) {
             char hbuf[32]{};
             std::snprintf(hbuf, sizeof(hbuf), "0x%llX", static_cast<unsigned long long>(p->windows[i].hwnd));
             std::string wdesc = p->windows[i].title.empty() ? "(无标题)" : p->windows[i].title;
             if (!p->windows[i].is_responding) wdesc += " [无响应]";
-            rows.push_back(make_kv(hbuf, wdesc));
+            win_rows.push_back(make_kv(hbuf, wdesc));
         }
+        sections.push_back(make_expander(
+            "可见窗口",
+            "共 " + std::to_string(p->windows.size()) + " 个窗口",
+            false,
+            std::move(win_rows)));
     }
 
     ktui::WidgetPtr body = ktui::VStack {
         ktui::ScrollView {
-            ktui::VStack(std::move(rows))
+            ktui::VStack(std::move(sections))
                 .align_items(ktui::AlignItems::Stretch)
-                .spacing(6.0f)
-        }.max_height(380.0f),
+                .spacing(8.0f)
+        }.max_height(420.0f),
         ktui::HStack {
             ktui::Button("复制命令行")
                 .variant(ktui::ButtonVariant::Subtle)

@@ -787,7 +787,10 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         ktui::ToggleSwitch()
                             .checked(state.always_on_top.get())
                             .on_change([&state](bool on) {
-                                if (state.window) state.window->set_always_on_top(on);
+                                if (state.window) {
+                                    state.window->set_always_on_top(on);
+                                    state.window->request_redraw();
+                                }
                             })
                             .bind_two_way(state.always_on_top)
                     ),
@@ -800,12 +803,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                             .variant(elevated ? ktui::ButtonVariant::Subtle : ktui::ButtonVariant::Accent)
                             .disabled(elevated)
                             .on_click([&state]() {
-                                auto st = ktm::SystemController::relaunch_as_admin();
-                                if (st.ok() && state.app) {
-                                    state.app->quit(0);
-                                } else {
-                                    notify_status("管理员提权", st);
-                                }
+                                relaunch_self_as_admin(state);
                             })
                     ),
 

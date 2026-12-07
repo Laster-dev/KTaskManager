@@ -395,6 +395,19 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                 state.selected_detail_pid.set(state.detail_row_pids[idx]);
             }
         })
+        .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
+            std::vector<ktui::MenuFlyoutItem> items;
+            items.reserve(ev.default_items.size() + 2);
+            items.push_back(ktui::MenuFlyoutItem("选择列...")
+                .on_click([&state]() { show_select_columns_dialog(state); }));
+            if (!ev.default_items.empty()) {
+                items.push_back(ktui::MenuFlyoutItem::separator());
+                for (const auto& it : ev.default_items) {
+                    items.push_back(it);
+                }
+            }
+            return items;
+        })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
             uint32_t pid = state.selected_detail_pid.get();
             if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.detail_row_pids.size()) {
@@ -402,10 +415,7 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                 state.selected_detail_pid.set(pid);
             }
             if (pid == 0 || !state.snapshot) {
-                return {
-                    ktui::MenuFlyoutItem("选择列")
-                        .on_click([&state]() { show_select_columns_dialog(state); })
-                };
+                return {};
             }
 
             const auto* proc = ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid);
@@ -426,8 +436,6 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
             return {
                 ktui::MenuFlyoutItem("进程检查器 (深度详情)")
                     .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
-                ktui::MenuFlyoutItem("选择列")
-                    .on_click([&state]() { show_select_columns_dialog(state); }),
                 ktui::MenuFlyoutItem("文件锁检查器...")
                     .on_click([&state]() { show_file_lock_inspector_flow(state); }),
                 ktui::MenuFlyoutItem::separator(),

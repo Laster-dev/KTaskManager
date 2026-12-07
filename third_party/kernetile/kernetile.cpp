@@ -23125,11 +23125,15 @@ void FluentChartStyle::paint(PaintContext& ctx,
     }
 
     const bool small_tile = (!data.show_grid && data.title_font_size > 0.0f && data.title_font_size <= 11.5f);
-    float top_y = small_tile ? 7.0f : 14.0f;
+    const float title_y = small_tile ? 7.0f : 14.0f;
+    float top_y = title_y;
+    const float title_x = small_tile ? 10.0f : 16.0f;
+    float title_end_x = title_x;
     if (!data.title.empty()) {
         const float title_sz = (data.title_font_size > 0.0f) ? data.title_font_size : 13.5f;
         const FontWeight title_w = small_tile ? FontWeight::Medium : FontWeight::SemiBold;
-        ctx.draw_text(data.title, PointF{small_tile ? 10.0f : 16.0f, top_y}, title_sz, theme.colors.text_primary, title_w);
+        ctx.draw_text(data.title, PointF{title_x, title_y}, title_sz, theme.colors.text_primary, title_w);
+        title_end_x = title_x + TextMeasure::measure_width(data.title, title_sz);
         top_y += small_tile ? (title_sz + 6.0f) : 24.0f;
     }
 
@@ -23138,13 +23142,25 @@ void FluentChartStyle::paint(PaintContext& ctx,
                                           std::max(40.0f, r.height() - top_y - 14.0f));
         paint_pie_or_donut(ctx, r, area, data, state, theme, host);
     } else {
-        if (data.show_legend && !data.series.empty()) {
-            const Rect leg = Rect::from_xywh(16.0f, top_y, std::max(40.0f, r.width() - 32.0f), 18.0f);
-            paint_legend(ctx, leg, data, theme);
-            top_y += 24.0f;
-        }
         const float left_pad = data.show_grid ? 48.0f : (small_tile ? 8.0f : 14.0f);
         const float right_pad = small_tile ? 8.0f : 18.0f;
+        if (data.show_legend && !data.series.empty()) {
+            float legend_w = 0.0f;
+            for (size_t i = 0; i < data.series.size(); ++i) {
+                const std::string label = data.series[i].name().empty() ? ("Series " + std::to_string(i + 1)) : data.series[i].name();
+                if (i > 0) legend_w += 16.0f;
+                legend_w += 12.0f + TextMeasure::measure_width(label, 11.5f);
+            }
+            const float right_edge = r.width() - right_pad;
+            const bool fits_on_title_row = data.title.empty() || ((right_edge - legend_w) >= (title_end_x + 16.0f));
+            const float leg_x = std::max(title_x, right_edge - legend_w);
+            const float leg_y = fits_on_title_row ? (title_y + (small_tile ? -1.0f : 1.0f)) : top_y;
+            const Rect leg = Rect::from_xywh(leg_x, leg_y, std::max(40.0f, right_edge - leg_x + 2.0f), 18.0f);
+            paint_legend(ctx, leg, data, theme);
+            if (!fits_on_title_row || data.title.empty()) {
+                top_y += 22.0f;
+            }
+        }
         const float bottom_pad = data.x_labels.empty() ? (small_tile ? 8.0f : 16.0f) : 28.0f;
         const Rect plot = Rect::from_xywh(
             left_pad, top_y,
@@ -23956,6 +23972,968 @@ void FluentChartStyle::paint_pie_or_donut(PaintContext& ctx, const Rect& bounds_
 
 } // namespace ktui
 // ===== END KTUI/src/widgets/chart/chart_style.cpp =====
+
+// ===== BEGIN KTUI/src/widgets/hyperlink_button/hyperlink_button_style.cpp =====
+
+#include <algorithm>
+#include <cmath>
+
+namespace ktui {
+
+namespace {
+
+enum class HyperlinkGraphicKind {
+    None,
+    SvgFile,
+    SvgXml,
+    SvgPath,
+    TextIcon
+};
+
+struct HyperlinkGraphicMetrics {
+    HyperlinkGraphicKind kind{HyperlinkGraphicKind::None};
+    float width{0.0f};
+    float height{0.0f};
+};
+
+HyperlinkGraphicMetrics compute_graphic_metrics(const HyperlinkButtonData& data,
+                                                float custom_image_size,
+                                                float font_size) {
+    HyperlinkGraphicMetrics m;
+    if (!data.svg_file.empty()) {
+        m.kind = HyperlinkGraphicKind::SvgFile;
+        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
+        m.width = sz;
+        m.height = sz;
+    } else if (!data.svg_xml.empty()) {
+        m.kind = HyperlinkGraphicKind::SvgXml;
+        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
+        m.width = sz;
+        m.height = sz;
+    } else if (!data.svg_path.empty()) {
+        m.kind = HyperlinkGraphicKind::SvgPath;
+        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
+        m.width = sz;
+        m.height = sz;
+    } else if (!data.icon.empty()) {
+        m.kind = HyperlinkGraphicKind::TextIcon;
+        const float sz = (custom_image_size > 0.0f) ? custom_image_size : (font_size + 1.0f);
+        m.width = sz;
+        m.height = sz;
+    }
+    return m;
+}
+
+} // namespace
+
+// ==============================================================================
+// HyperlinkButtonStyleResolver — WinUI 3 / Fluent 2 官方令牌解析
+// 对齐 HyperlinkButton_themeresources.xaml & Common_themeresources.xaml
+// ==============================================================================
+ResolvedHyperlinkButtonStyle HyperlinkButtonStyleResolver::resolve(
+    const HyperlinkButtonStyleConfig& cfg,
+    const HyperlinkButtonInteractiveState& state,
+    const Theme& theme) {
+    ResolvedHyperlinkButtonStyle style;
+
+    switch (cfg.size) {
+        case ButtonSize::Compact:
+            style.height = 26.0f;
+            style.font_size = 12.5f;
+            style.padding = EdgeInsets(3.0f, 8.0f);
+            break;
+        case ButtonSize::Normal:
+        default:
+            style.height = 32.0f;
+            style.font_size = 13.5f;
+            style.padding = EdgeInsets(5.0f, 11.0f);
+            break;
+        case ButtonSize::Large:
+            style.height = 36.0f;
+            style.font_size = 14.5f;
+            style.padding = EdgeInsets(6.0f, 14.0f);
+            break;
+    }
+
+    style.corner_radius = 4.0f;
+    style.border_width = cfg.border_width_explicit ? std::max(0.0f, cfg.border_width) : 0.0f;
+    style.icon_gap = 6.0f;
+
+    // WinUI 3 HyperlinkButtonBackground* (SubtleFillColorTransparent / Secondary / Tertiary)
+    // & HyperlinkButtonForeground* (AccentTextFillColorPrimary / Secondary / Tertiary / Disabled)
+    Color idle_bg = Color::transparent();
+    Color hover_bg, pressed_bg;
+    Color disabled_bg = Color::transparent();
+
+    Color idle_text, hover_text, pressed_text, visited_text, disabled_text;
+
+    if (theme.is_dark) {
+        hover_bg     = Color{1.0f, 1.0f, 1.0f, 0.0605f}; // SubtleFillColorSecondary
+        pressed_bg   = Color{1.0f, 1.0f, 1.0f, 0.0419f}; // SubtleFillColorTertiary
+
+        idle_text    = Color{153.0f / 255.0f, 235.0f / 255.0f, 255.0f / 255.0f, 1.0f}; // AccentTextFillColorPrimary (#99EBFF)
+        hover_text   = Color{153.0f / 255.0f, 235.0f / 255.0f, 255.0f / 255.0f, 1.0f}; // AccentTextFillColorSecondary (#99EBFF)
+        pressed_text = Color{96.0f / 255.0f, 205.0f / 255.0f, 255.0f / 255.0f, 1.0f};  // AccentTextFillColorTertiary (#60CDFF)
+        visited_text = Color{197.0f / 255.0f, 159.0f / 255.0f, 1.0f, 1.0f};             // #C59FFF
+        disabled_text = Color{1.0f, 1.0f, 1.0f, 0.3628f};                              // TextFillColorDisabled
+    } else {
+        hover_bg     = Color{0.0f, 0.0f, 0.0f, 0.0373f}; // SubtleFillColorSecondary
+        pressed_bg   = Color{0.0f, 0.0f, 0.0f, 0.0241f}; // SubtleFillColorTertiary
+
+        idle_text    = Color{0.0f, 62.0f / 255.0f, 146.0f / 255.0f, 1.0f};  // AccentTextFillColorPrimary (#003E92)
+        hover_text   = Color{0.0f, 26.0f / 255.0f, 104.0f / 255.0f, 1.0f};  // AccentTextFillColorSecondary (#001A68)
+        pressed_text = Color{0.0f, 95.0f / 255.0f, 184.0f / 255.0f, 1.0f};  // AccentTextFillColorTertiary (#005FB8)
+        visited_text = Color{107.0f / 255.0f, 47.0f / 255.0f, 160.0f / 255.0f, 1.0f}; // #6B2FA0
+        disabled_text = Color{0.0f, 0.0f, 0.0f, 0.3614f};                   // TextFillColorDisabled
+    }
+
+    style.focus_ring = theme.colors.focus_ring;
+
+    if (cfg.custom_bg) idle_bg = *cfg.custom_bg;
+    if (cfg.custom_hover) hover_bg = *cfg.custom_hover;
+    if (cfg.custom_active) pressed_bg = *cfg.custom_active;
+    if (cfg.custom_text) idle_text = *cfg.custom_text;
+    if (cfg.custom_hover_text) hover_text = *cfg.custom_hover_text;
+    else if (cfg.custom_text) hover_text = *cfg.custom_text;
+    if (cfg.custom_pressed_text) pressed_text = *cfg.custom_pressed_text;
+    else if (cfg.custom_text) pressed_text = *cfg.custom_text;
+    if (cfg.custom_visited_text) visited_text = *cfg.custom_visited_text;
+
+    if (cfg.custom_height) style.height = *cfg.custom_height;
+    if (cfg.custom_radius) style.corner_radius = *cfg.custom_radius;
+    if (cfg.custom_padding) style.padding = *cfg.custom_padding;
+    if (cfg.custom_font_size) style.font_size = *cfg.custom_font_size;
+    if (cfg.icon_gap >= 0.0f) style.icon_gap = cfg.icon_gap;
+
+    style.border = cfg.custom_border.value_or(Color::transparent());
+
+    if (state.is_disabled) {
+        style.background = disabled_bg;
+        style.text = disabled_text;
+        style.draw_underline = (cfg.underline == HyperlinkUnderline::Always);
+    } else if (state.is_pressed) {
+        style.background = pressed_bg;
+        style.text = pressed_text;
+        style.draw_underline = (cfg.underline != HyperlinkUnderline::Never);
+    } else if (state.is_hovered) {
+        style.background = hover_bg;
+        style.text = state.is_visited ? visited_text : hover_text;
+        style.draw_underline = (cfg.underline != HyperlinkUnderline::Never);
+    } else {
+        style.background = idle_bg;
+        style.text = state.is_visited ? visited_text : idle_text;
+        style.draw_underline = (cfg.underline == HyperlinkUnderline::Always);
+    }
+
+    return style;
+}
+
+void FluentHyperlinkButtonStyle::sync_tactile_config(const HyperlinkButtonStyleConfig& cfg) {
+    m_tactile_press.set_tuning(cfg.tactile_press_scale, cfg.tactile_tilt_shift);
+    m_tactile_press.set_enabled(cfg.tactile_press);
+}
+
+void FluentHyperlinkButtonStyle::on_event(const HyperlinkButtonStyleEvent& ev,
+                                          const HyperlinkButtonData& data,
+                                          const HyperlinkButtonInteractiveState& state,
+                                          const HyperlinkButtonStyleConfig& cfg,
+                                          const Theme& theme,
+                                          StyleHost& host) {
+    (void)data;
+    sync_tactile_config(cfg);
+
+    switch (ev.kind) {
+        case HyperlinkButtonStyleEvent::Kind::PointerEnter:
+            if (!state.is_disabled) {
+                m_tactile_press.on_enter();
+                host.request_paint();
+            }
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::PointerHover:
+            if (!ev.is_touch && !state.is_disabled) {
+                bool need_paint = false;
+                if (m_tactile_press.enabled()) {
+                    m_tactile_press.on_move(ev.local_pos, ev.bounds_size);
+                    need_paint = true;
+                }
+                if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) &&
+                    (!m_reveal_active ||
+                     std::abs(m_reveal_pos.x - ev.local_pos.x) > 0.01f ||
+                     std::abs(m_reveal_pos.y - ev.local_pos.y) > 0.01f)) {
+                    m_reveal_active = true;
+                    m_reveal_pos = ev.local_pos;
+                    need_paint = true;
+                }
+                if (need_paint) {
+                    host.request_paint();
+                }
+            }
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::PointerExit:
+        case HyperlinkButtonStyleEvent::Kind::PointerCancel: {
+            const bool had_fx = m_reveal_active || m_tactile_press.is_active();
+            m_reveal_active = false;
+            m_tactile_press.on_exit();
+            if (had_fx) {
+                host.request_paint();
+            }
+            break;
+        }
+
+        case HyperlinkButtonStyleEvent::Kind::PressDown:
+            if (!state.is_disabled) {
+                m_tactile_press.on_down(ev.local_pos, ev.bounds_size);
+                host.request_paint();
+            }
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::PressUp:
+            m_tactile_press.on_up();
+            host.request_paint();
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::Activate:
+        case HyperlinkButtonStyleEvent::Kind::FocusChanged:
+            host.request_paint();
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::StateReset:
+            if (state.is_disabled) {
+                m_reveal_active = false;
+                m_tactile_press.on_exit();
+            } else if (!theme.resolve_pointer_reveal(cfg.enable_pointer_reveal)) {
+                m_reveal_active = false;
+            }
+            host.request_paint();
+            break;
+    }
+}
+
+Vec2 FluentHyperlinkButtonStyle::measure(const HyperlinkButtonData& data,
+                                         const HyperlinkButtonInteractiveState& state,
+                                         const HyperlinkButtonStyleConfig& cfg,
+                                         const BoxConstraints& constraints,
+                                         const Theme& theme,
+                                         RenderBox* child_box) {
+    m_wrapped_lines.clear();
+    m_cached_line_height = 0.0f;
+
+    const auto style = resolve_tokens(cfg, state, theme);
+    BoxConstraints effective = constraints;
+    if (cfg.max_width >= 0.0f) {
+        effective.max_width = std::max(effective.min_width, std::min(effective.max_width, cfg.max_width));
+    }
+
+    const float bw2 = style.border_width * 2.0f;
+    const EdgeInsets pad = style.padding;
+
+    if (child_box) {
+        const EdgeInsets total_inset(pad.top + style.border_width, pad.right + style.border_width,
+                                     pad.bottom + style.border_width, pad.left + style.border_width);
+        BoxConstraints child_constraints = effective.deflate(total_inset).loosen();
+        if (cfg.custom_height) {
+            const float inner_h = std::max(0.0f, *cfg.custom_height - pad.vertical() - bw2);
+            child_constraints.max_height = std::min(child_constraints.max_height, inner_h);
+        }
+        child_box->layout(child_constraints, true);
+        const Vec2 child_sz = child_box->size();
+
+        const float desired_w = child_sz.x + pad.horizontal() + bw2;
+        const float desired_h = cfg.custom_height
+            ? style.height
+            : std::max(style.height, child_sz.y + pad.vertical() + bw2);
+        const Vec2 final_size = effective.constrain(Vec2{desired_w, desired_h});
+
+        const float inner_w = std::max(0.0f, final_size.x - pad.horizontal() - bw2);
+        const float inner_h = std::max(0.0f, final_size.y - pad.vertical() - bw2);
+        const float ox = pad.left + style.border_width + std::max(0.0f, (inner_w - child_sz.x) * 0.5f);
+        const float oy = pad.top + style.border_width + std::max(0.0f, (inner_h - child_sz.y) * 0.5f);
+        child_box->set_offset(Vec2{std::round(ox), std::round(oy)});
+        return final_size;
+    }
+
+    const bool has_text = !data.text.empty();
+    const auto graphic = compute_graphic_metrics(data, cfg.image_size, style.font_size);
+    const bool has_graphic = (graphic.kind != HyperlinkGraphicKind::None);
+    const float eff_gap = (has_graphic && has_text) ? style.icon_gap : 0.0f;
+    const bool vertical = (cfg.icon_placement == ButtonIconPlacement::Top ||
+                           cfg.icon_placement == ButtonIconPlacement::Bottom);
+
+    float text_w = 0.0f;
+    float text_h = 0.0f;
+    if (has_text) {
+        const Vec2 single = TextMeasure::measure(data.text, style.font_size);
+        const bool has_newline = (data.text.find('\n') != std::string::npos ||
+                                  data.text.find('\r') != std::string::npos);
+        const float max_avail_text_w = (effective.max_width < BoxConstraints::kInfinity)
+            ? std::max(1.0f, effective.max_width - pad.horizontal() - bw2 -
+                             ((!vertical && has_graphic) ? (graphic.width + eff_gap) : 0.0f))
+            : BoxConstraints::kInfinity;
+        const bool needs_wrap = has_newline ||
+            (cfg.text_wrap && max_avail_text_w < BoxConstraints::kInfinity && single.x > max_avail_text_w);
+
+        if (needs_wrap) {
+            const float wrap_w = (max_avail_text_w < BoxConstraints::kInfinity) ? max_avail_text_w : 1e9f;
+            m_wrapped_lines = TextMeasure::wrap_lines(data.text, style.font_size, wrap_w);
+            m_cached_line_height = TextMeasure::measure({}, style.font_size).y;
+            for (const auto& line : m_wrapped_lines) {
+                if (!line.empty()) {
+                    text_w = std::max(text_w, TextMeasure::measure_width(line, style.font_size));
+                }
+            }
+            text_h = m_cached_line_height * static_cast<float>(std::max<size_t>(1, m_wrapped_lines.size()));
+        } else {
+            text_w = single.x;
+            text_h = single.y;
+            m_cached_line_height = single.y;
+        }
+    }
+
+    const float content_w = vertical
+        ? std::max(graphic.width, text_w)
+        : (graphic.width + eff_gap + text_w);
+    const float content_h = vertical
+        ? (graphic.height + eff_gap + text_h)
+        : std::max(graphic.height, text_h);
+
+    const float desired_w = content_w + pad.horizontal() + bw2;
+    const float desired_h = cfg.custom_height
+        ? style.height
+        : std::max(style.height, content_h + pad.vertical() + bw2);
+
+    return effective.constrain(Vec2{desired_w, desired_h});
+}
+
+void FluentHyperlinkButtonStyle::paint(PaintContext& context,
+                                       const Rect& bounds,
+                                       const HyperlinkButtonData& data,
+                                       const HyperlinkButtonInteractiveState& state,
+                                       const HyperlinkButtonStyleConfig& cfg,
+                                       const Theme& theme,
+                                       const SurfaceMaterial* material_override,
+                                       RenderBox* child_box,
+                                       StyleHost& host) {
+    sync_tactile_config(cfg);
+
+    if (m_tactile_press.update()) {
+        host.request_paint();
+    }
+
+    const bool tactile_active = m_tactile_press.is_active();
+    const Rect paint_rect = tactile_active ? m_tactile_press.transform_rect(bounds) : bounds;
+    const float tactile_scale = tactile_active ? m_tactile_press.current_scale() : 1.0f;
+
+    const auto style = resolve_tokens(cfg, state, theme);
+    const float rad = style.corner_radius * tactile_scale;
+
+    // 1. 绘制 HyperlinkButton 背景（仅 Subtle 悬停/按压背板，或自定义背景）
+    if (material_override || style.background.a > 0.001f || (style.border_width > 0.0f && style.border.a > 0.001f)) {
+        SurfaceMaterial default_mat;
+        default_mat.kind = SurfaceKind::Solid;
+        default_mat.fill = style.background;
+        default_mat.border = style.border;
+        default_mat.border_width = style.border_width;
+        default_mat.corner_radii = {rad, rad, rad, rad};
+        default_mat.is_dark = theme.is_dark;
+
+        const SurfaceMaterial mat = material_override ? *material_override : default_mat;
+        MaterialPainter::paint_surface(context, paint_rect, mat);
+    }
+
+    // 2. Fluent Pointer Reveal（悬停微光仅在 Subtle 背板内呈现）
+    if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) &&
+        m_reveal_active && !state.is_disabled && (state.is_hovered || state.is_pressed)) {
+        const Color surface = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.07f} : Color{0.0f, 0.0f, 0.0f, 0.04f};
+        const Color edge = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.22f} : Color{0.0f, 0.0f, 0.0f, 0.16f};
+        context.draw_pointer_reveal_rounded(paint_rect, m_reveal_pos, 56.0f, surface, edge,
+                                            rad, rad, rad, rad, 1.0f);
+    }
+
+    // 3. 绘制内容：child 或 icon + text (+ 下划线)
+    const auto graphic = compute_graphic_metrics(data, cfg.image_size, style.font_size);
+    const bool has_graphic = (graphic.kind != HyperlinkGraphicKind::None);
+    const bool has_text = !data.text.empty();
+
+    if (child_box || has_graphic || has_text) {
+        context.push_clip(paint_rect, rad);
+        const float rs = std::max(1.0f, context.render_scale());
+        const float dx = tactile_active ? ((paint_rect.min_x + paint_rect.max_x) * 0.5f - (bounds.min_x + bounds.max_x) * 0.5f) : 0.0f;
+        const float dy = tactile_active ? ((paint_rect.min_y + paint_rect.max_y) * 0.5f - (bounds.min_y + bounds.max_y) * 0.5f) : 0.0f;
+        const Vec2 content_shift{std::round(dx * rs) / rs, std::round(dy * rs) / rs};
+        std::optional<PaintContext::OffsetScope> content_offset;
+        if (tactile_active && (std::abs(content_shift.x) > 0.001f || std::abs(content_shift.y) > 0.001f)) {
+            content_offset.emplace(context, content_shift);
+        }
+
+        if (child_box) {
+            PaintContext::OffsetScope child_scope(context, child_box->offset());
+            child_box->paint(context);
+        } else {
+            const float box_w = bounds.width();
+            const float box_h = bounds.height();
+            const EdgeInsets pad = style.padding;
+            const float eff_gap = (has_graphic && has_text) ? style.icon_gap : 0.0f;
+            const bool vertical = (cfg.icon_placement == ButtonIconPlacement::Top ||
+                                   cfg.icon_placement == ButtonIconPlacement::Bottom);
+            const float color_opacity = state.is_disabled ? 0.36f : 1.0f;
+
+            const bool multi_line = !m_wrapped_lines.empty();
+            float text_w = 0.0f;
+            float text_h = 0.0f;
+            float line_h = m_cached_line_height;
+            if (has_text) {
+                if (multi_line) {
+                    if (line_h <= 0.0f) {
+                        line_h = TextMeasure::measure({}, style.font_size).y;
+                    }
+                    for (const auto& line : m_wrapped_lines) {
+                        if (!line.empty()) {
+                            text_w = std::max(text_w, TextMeasure::measure_width(line, style.font_size));
+                        }
+                    }
+                    text_h = line_h * static_cast<float>(m_wrapped_lines.size());
+                } else {
+                    const Vec2 measured = TextMeasure::measure(data.text, style.font_size);
+                    text_w = measured.x;
+                    text_h = measured.y;
+                    line_h = measured.y;
+                }
+            }
+
+            const float total_w = vertical
+                ? std::max(graphic.width, text_w)
+                : (graphic.width + eff_gap + text_w);
+            const float total_h = vertical
+                ? (graphic.height + eff_gap + text_h)
+                : std::max(graphic.height, text_h);
+
+            const float avail_left = pad.left + style.border_width;
+            const float avail_top = pad.top + style.border_width;
+            const float avail_w = std::max(0.0f, box_w - pad.horizontal() - style.border_width * 2.0f);
+            const float avail_h = std::max(0.0f, box_h - pad.vertical() - style.border_width * 2.0f);
+
+            const float block_x = (avail_w >= total_w)
+                ? (avail_left + (avail_w - total_w) * 0.5f)
+                : std::max(2.0f, (box_w - total_w) * 0.5f);
+            const float block_y = (avail_h >= total_h)
+                ? (avail_top + (avail_h - total_h) * 0.5f)
+                : std::max(2.0f, (box_h - total_h) * 0.5f);
+
+            float gx = block_x;
+            float gy = block_y;
+            float tx = block_x;
+            float ty = block_y;
+
+            if (vertical) {
+                gx = block_x + (total_w - graphic.width) * 0.5f;
+                tx = block_x + (total_w - text_w) * 0.5f;
+                if (cfg.icon_placement == ButtonIconPlacement::Top) {
+                    gy = block_y;
+                    ty = block_y + (has_graphic ? (graphic.height + eff_gap) : 0.0f);
+                } else {
+                    ty = block_y;
+                    gy = block_y + (has_text ? (text_h + eff_gap) : 0.0f);
+                }
+            } else {
+                gy = block_y + (total_h - graphic.height) * 0.5f;
+                ty = block_y + (total_h - text_h) * 0.5f;
+                if (cfg.icon_placement == ButtonIconPlacement::Leading) {
+                    gx = block_x;
+                    tx = block_x + (has_graphic ? (graphic.width + eff_gap) : 0.0f);
+                } else {
+                    tx = block_x;
+                    gx = block_x + (has_text ? (text_w + eff_gap) : 0.0f);
+                }
+            }
+
+            if (has_graphic) {
+                const Rect ir = Rect::from_xywh(std::round(gx), std::round(gy), graphic.width, graphic.height);
+                switch (graphic.kind) {
+                    case HyperlinkGraphicKind::SvgFile:
+                        if (cfg.svg_preserve_color) {
+                            SvgEngine::draw_svg_file_color(context, data.svg_file, ir, color_opacity);
+                        } else {
+                            SvgEngine::draw_svg_file(context, data.svg_file, ir, style.text);
+                        }
+                        break;
+                    case HyperlinkGraphicKind::SvgXml:
+                        if (cfg.svg_preserve_color) {
+                            SvgEngine::draw_svg_xml_color(context, data.svg_xml, ir, color_opacity);
+                        } else {
+                            SvgEngine::draw_svg_xml(context, data.svg_xml, ir, style.text);
+                        }
+                        break;
+                    case HyperlinkGraphicKind::SvgPath:
+                        SvgEngine::draw_svg_path(context, data.svg_path, 24.0f, 24.0f, ir, style.text);
+                        break;
+                    case HyperlinkGraphicKind::TextIcon: {
+                        const float icon_fs = (cfg.image_size > 0.0f) ? cfg.image_size : style.font_size;
+                        const Vec2 icon_m = TextMeasure::measure(data.icon, icon_fs);
+                        const float ix = std::round(gx + (graphic.width - icon_m.x) * 0.5f);
+                        const float iy = std::round(gy + (graphic.height - icon_m.y) * 0.5f);
+                        context.draw_text(data.icon, PointF{ix, iy}, icon_fs, style.text);
+                        break;
+                    }
+                    case HyperlinkGraphicKind::None:
+                        break;
+                }
+            }
+
+            if (has_text) {
+                if (multi_line) {
+                    const bool center_lines = !has_graphic || vertical;
+                    for (size_t i = 0; i < m_wrapped_lines.size(); ++i) {
+                        const std::string& line = m_wrapped_lines[i];
+                        if (line.empty()) continue;
+                        const float lw = TextMeasure::measure_width(line, style.font_size);
+                        const float lx = std::round(center_lines ? (tx + (text_w - lw) * 0.5f) : tx);
+                        const float ly = std::round(ty + static_cast<float>(i) * line_h);
+                        context.draw_text(line, PointF{lx, ly}, style.font_size, style.text);
+                        if (style.draw_underline && lw > 1.0f) {
+                            const float uy = std::round((ly + line_h - 1.5f) * rs) / rs;
+                            context.draw_line(PointF{lx, uy}, PointF{lx + lw, uy}, style.text, 1.0f);
+                        }
+                    }
+                } else {
+                    const float rx = std::round(tx);
+                    const float ry = std::round(ty);
+                    context.draw_text(data.text, PointF{rx, ry}, style.font_size, style.text);
+                    if (style.draw_underline && text_w > 1.0f) {
+                        const float uy = std::round((ry + line_h - 1.5f) * rs) / rs;
+                        context.draw_line(PointF{rx, uy}, PointF{rx + text_w, uy}, style.text, 1.0f);
+                    }
+                }
+            }
+        }
+
+        context.pop_clip();
+    }
+}
+
+float FluentHyperlinkButtonStyle::surface_corner_radius(const HyperlinkButtonStyleConfig& cfg,
+                                                        const HyperlinkButtonInteractiveState& state,
+                                                        const Theme& theme) const noexcept {
+    return resolve_tokens(cfg, state, theme).corner_radius;
+}
+
+ResolvedHyperlinkButtonStyle FluentHyperlinkButtonStyle::resolve_tokens(
+    const HyperlinkButtonStyleConfig& cfg,
+    const HyperlinkButtonInteractiveState& state,
+    const Theme& theme) const {
+    return HyperlinkButtonStyleResolver::resolve(cfg, state, theme);
+}
+
+} // namespace ktui
+// ===== END KTUI/src/widgets/hyperlink_button/hyperlink_button_style.cpp =====
+
+// ===== BEGIN KTUI/src/widgets/hyperlink_button/hyperlink_button_logic.cpp =====
+
+#include <cctype>
+#include <cstdlib>
+#include <string_view>
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <shellapi.h>
+#  undef min
+#  undef max
+#  undef DrawText
+#  undef CreateWindow
+#  undef LoadImage
+#elif defined(__EMSCRIPTEN__)
+#  include <emscripten.h>
+#elif !defined(__ANDROID__)
+#  include <unistd.h>
+#endif
+
+namespace ktui {
+
+namespace {
+
+bool starts_with_ascii_ci(std::string_view s, std::string_view prefix) noexcept {
+    if (s.size() < prefix.size()) return false;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(s[i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool RenderHyperlinkButton::is_safe_system_uri(const std::string& uri) noexcept {
+    if (uri.empty()) return false;
+    return starts_with_ascii_ci(uri, "https://") ||
+           starts_with_ascii_ci(uri, "http://") ||
+           starts_with_ascii_ci(uri, "mailto:") ||
+           starts_with_ascii_ci(uri, "ms-settings:") ||
+           starts_with_ascii_ci(uri, "ms-windows-store:");
+}
+
+bool RenderHyperlinkButton::launch_system_uri(const std::string& uri) {
+    if (!is_safe_system_uri(uri)) {
+        return false;
+    }
+#if defined(_WIN32)
+    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, uri.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring wuri(static_cast<size_t>(wlen), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, uri.c_str(), -1, wuri.data(), wlen);
+    INT_PTR res = reinterpret_cast<INT_PTR>(::ShellExecuteW(
+        nullptr, L"open", wuri.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    return res > 32;
+#elif defined(__EMSCRIPTEN__)
+    EM_ASM({
+        try {
+            var u = UTF8ToString($0);
+            window.open(u, '_blank', 'noopener,noreferrer');
+        } catch (e) {}
+    }, uri.c_str());
+    return true;
+#elif defined(__APPLE__)
+    pid_t pid = ::fork();
+    if (pid == 0) {
+        ::execlp("open", "open", uri.c_str(), static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+    return pid > 0;
+#elif !defined(__ANDROID__)
+    pid_t pid = ::fork();
+    if (pid == 0) {
+        ::execlp("xdg-open", "xdg-open", uri.c_str(), static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+    return pid > 0;
+#else
+    return false;
+#endif
+}
+
+void RenderHyperlinkButton::set_child_box(std::shared_ptr<RenderBox> child) {
+    if (m_child_box == child) return;
+    if (m_child_box) {
+        remove_child(m_child_box.get());
+    }
+    m_child_box = std::move(child);
+    if (m_child_box) {
+        append_child(m_child_box.get());
+    }
+    mark_needs_layout();
+}
+
+InputMessageResult RenderHyperlinkButton::handle_input_message(const InputMessage& msg) {
+    switch (msg.kind) {
+        case InputMessageKind::Pointer:    return route_pointer_input(msg);
+        case InputMessageKind::Keyboard:   return route_keyboard_input(msg);
+        case InputMessageKind::TextInput:  return route_text_input(msg);
+        case InputMessageKind::Focus:      return route_focus_input(msg);
+        case InputMessageKind::Semantics:  return route_semantics_input(msg);
+        case InputMessageKind::SystemBack: return route_system_back_input(msg);
+        case InputMessageKind::DragDrop:   return route_drag_drop_input(msg);
+    }
+    return InputMessageResult::Ignored;
+}
+
+void RenderHyperlinkButton::set_disabled(bool disabled) {
+    m_data.disabled = disabled;
+    if (m_state.is_disabled != disabled) {
+        m_state.is_disabled = disabled;
+        cursor_shape = m_state.is_disabled ? CursorShape::Forbidden : CursorShape::PointingHand;
+        if (m_state.is_disabled) {
+            m_state.is_hovered = false;
+            m_state.is_pressed = false;
+            is_hovered = false;
+            is_active = false;
+            dispatch_style_event(HyperlinkButtonStyleEvent{HyperlinkButtonStyleEvent::Kind::StateReset});
+        }
+        mark_needs_paint();
+    }
+}
+
+void RenderHyperlinkButton::apply_custom_overrides(std::optional<Color> bg,
+                                                   std::optional<Color> hover,
+                                                   std::optional<Color> active,
+                                                   std::optional<Color> txt,
+                                                   std::optional<Color> hover_txt,
+                                                   std::optional<Color> pressed_txt,
+                                                   std::optional<Color> visited_txt,
+                                                   std::optional<Color> border,
+                                                   std::optional<float> h,
+                                                   std::optional<float> radius,
+                                                   std::optional<EdgeInsets> pad,
+                                                   std::optional<float> font_sz,
+                                                   float border_w,
+                                                   bool border_w_explicit) {
+    m_style_config.custom_bg = bg;
+    m_style_config.custom_hover = hover;
+    m_style_config.custom_active = active;
+    m_style_config.custom_text = txt;
+    m_style_config.custom_hover_text = hover_txt;
+    m_style_config.custom_pressed_text = pressed_txt;
+    m_style_config.custom_visited_text = visited_txt;
+    m_style_config.custom_border = border;
+    m_style_config.custom_height = h;
+    m_style_config.custom_radius = radius;
+    m_style_config.custom_padding = pad;
+    m_style_config.custom_font_size = font_sz;
+    m_style_config.border_width = border_w;
+    m_style_config.border_width_explicit = border_w_explicit;
+}
+
+ResolvedHyperlinkButtonStyle RenderHyperlinkButton::resolve_current_style() const {
+    const Theme& theme = ThemeContext::current();
+    return m_style ? m_style->resolve_tokens(m_style_config, m_state, theme)
+                   : HyperlinkButtonStyleResolver::resolve(m_style_config, m_state, theme);
+}
+
+void RenderHyperlinkButton::perform_layout() {
+    if (!m_style) {
+        m_style = StyleRegistry::create<IHyperlinkButtonStyle, FluentHyperlinkButtonStyle>();
+    }
+    m_size = m_style->measure(m_data, m_state, m_style_config,
+                              m_constraints, ThemeContext::current(), m_child_box.get());
+}
+
+void RenderHyperlinkButton::paint(PaintContext& context) {
+    if (!m_style) {
+        m_style = StyleRegistry::create<IHyperlinkButtonStyle, FluentHyperlinkButtonStyle>();
+    }
+    m_style->paint(context, bounds(), m_data, m_state, m_style_config,
+                   ThemeContext::current(), material_override(), m_child_box.get(), *this);
+}
+
+void RenderHyperlinkButton::trigger_activate() {
+    if (m_state.is_disabled) return;
+
+    if (m_data.track_visited && !m_state.is_visited) {
+        m_data.visited = true;
+        m_state.is_visited = true;
+        mark_needs_paint();
+    }
+
+    if (m_on_click) {
+        m_on_click();
+    }
+
+    if (!m_data.navigate_uri.empty()) {
+        if (m_on_navigate) {
+            m_on_navigate(m_data.navigate_uri);
+        } else if (!m_suppress_os_navigation) {
+            launch_system_uri(m_data.navigate_uri);
+        }
+    }
+}
+
+void RenderHyperlinkButton::dispatch_style_event(const HyperlinkButtonStyleEvent& ev) {
+    if (m_style) {
+        m_style->on_event(ev, m_data, m_state, m_style_config, ThemeContext::current(), *this);
+    }
+}
+
+void RenderHyperlinkButton::setup_behavior() {
+    m_tap_recognizer.allow_pointer_predicate = [this](const PointerEvent& ev) {
+        return !m_state.is_disabled && ev.button == PointerButton::Primary;
+    };
+
+    m_tap_recognizer.on_tap_down = [this](const PointerEvent& ev) {
+        m_arena_tap_active = true;
+        m_state.is_pressed = true;
+        is_active = true;
+
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PressDown;
+        sev.local_pos = ev.local_position;
+        sev.bounds_size = m_size;
+        sev.is_touch = ev.is_touch();
+        dispatch_style_event(sev);
+        mark_needs_paint();
+    };
+
+    m_tap_recognizer.on_tap = [this](const PointerEvent& ev) {
+        m_arena_tap_active = false;
+        const bool inside = ev.is_touch()
+            ? touch::expand_hit_rect_for_touch(bounds(), touch::kMinTargetSize).contains(ev.local_position)
+            : bounds().contains(ev.local_position);
+        m_state.is_pressed = false;
+        is_active = false;
+        if (ev.is_touch()) {
+            m_state.is_hovered = false;
+            is_hovered = false;
+        }
+
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PressUp;
+        sev.local_pos = ev.local_position;
+        sev.bounds_size = m_size;
+        sev.is_touch = ev.is_touch();
+        dispatch_style_event(sev);
+        mark_needs_paint();
+
+        if (inside && !m_state.is_disabled) {
+            trigger_activate();
+        }
+    };
+
+    m_tap_recognizer.on_tap_cancel = [this]() {
+        m_arena_tap_active = false;
+        const bool was_pressed = m_state.is_pressed || is_active;
+        m_state.is_pressed = false;
+        is_active = false;
+
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerCancel;
+        sev.bounds_size = m_size;
+        dispatch_style_event(sev);
+
+        if (was_pressed) {
+            mark_needs_paint();
+        }
+    };
+    add_recognizer(&m_tap_recognizer);
+
+    on_pointer_enter = [this](PointerEvent& ev) {
+        if (!m_state.is_disabled) {
+            m_state.is_hovered = true;
+            is_hovered = true;
+
+            HyperlinkButtonStyleEvent sev;
+            sev.kind = HyperlinkButtonStyleEvent::Kind::PointerEnter;
+            sev.local_pos = ev.local_position;
+            sev.bounds_size = m_size;
+            sev.is_touch = ev.is_touch();
+            dispatch_style_event(sev);
+            mark_needs_paint();
+        }
+    };
+
+    on_pointer_hover = [this](PointerEvent& ev) {
+        if (!m_state.is_disabled) {
+            HyperlinkButtonStyleEvent sev;
+            sev.kind = HyperlinkButtonStyleEvent::Kind::PointerHover;
+            sev.local_pos = ev.local_position;
+            sev.bounds_size = m_size;
+            sev.is_touch = (ev.device_kind == PointerDeviceKind::Touch);
+            dispatch_style_event(sev);
+        }
+    };
+
+    on_pointer_exit = [this](PointerEvent&) {
+        bool need_paint = false;
+        if (!m_state.is_disabled) {
+            if (m_state.is_hovered || m_state.is_pressed || is_hovered || is_active) {
+                need_paint = true;
+            }
+            m_state.is_hovered = false;
+            m_state.is_pressed = false;
+            is_hovered = false;
+            is_active = false;
+        }
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerExit;
+        sev.bounds_size = m_size;
+        dispatch_style_event(sev);
+        if (need_paint) {
+            mark_needs_paint();
+        }
+    };
+
+    on_pointer_cancel = [this](PointerEvent&) {
+        m_arena_tap_active = false;
+        const bool need_paint = m_state.is_pressed || m_state.is_hovered;
+        m_state.is_pressed = false;
+        m_state.is_hovered = false;
+        is_hovered = false;
+        is_active = false;
+
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerCancel;
+        sev.bounds_size = m_size;
+        dispatch_style_event(sev);
+        if (need_paint) {
+            mark_needs_paint();
+        }
+    };
+
+    on_pointer_down = [this](PointerEvent& ev) {
+        if (m_arena_tap_active) return;
+        if (!m_state.is_disabled && ev.button == PointerButton::Primary) {
+            m_state.is_pressed = true;
+            is_active = true;
+
+            HyperlinkButtonStyleEvent sev;
+            sev.kind = HyperlinkButtonStyleEvent::Kind::PressDown;
+            sev.local_pos = ev.local_position;
+            sev.bounds_size = m_size;
+            sev.is_touch = ev.is_touch();
+            dispatch_style_event(sev);
+            mark_needs_paint();
+        }
+    };
+
+    on_pointer_up = [this](PointerEvent& ev) {
+        if (m_arena_tap_active) return;
+        if (!m_state.is_disabled && ev.button == PointerButton::Primary) {
+            const bool inside = ev.is_touch()
+                ? touch::expand_hit_rect_for_touch(bounds(), touch::kMinTargetSize).contains(ev.local_position)
+                : m_state.is_hovered;
+            const bool should_click = (m_state.is_pressed && inside);
+            m_state.is_pressed = false;
+            is_active = false;
+
+            HyperlinkButtonStyleEvent sev;
+            sev.kind = HyperlinkButtonStyleEvent::Kind::PressUp;
+            sev.local_pos = ev.local_position;
+            sev.bounds_size = m_size;
+            sev.is_touch = ev.is_touch();
+            dispatch_style_event(sev);
+            mark_needs_paint();
+
+            if (should_click) {
+                trigger_activate();
+            }
+        }
+    };
+
+    on_focus = [this](FocusEvent& ev) {
+        m_state.is_focused = ev.gained_focus;
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::FocusChanged;
+        sev.gained_focus = ev.gained_focus;
+        sev.bounds_size = m_size;
+        dispatch_style_event(sev);
+        mark_needs_paint();
+    };
+
+    on_key_event = [this](const KeyEvent& ev) -> KeyEventResult {
+        if (!m_state.is_disabled && ev.is_down()) {
+            if (ev.logical_key == LogicalKey::space ||
+                ev.logical_key == LogicalKey::enter ||
+                ev.logical_key == LogicalKey::numpad_enter) {
+                HyperlinkButtonStyleEvent sev;
+                sev.kind = HyperlinkButtonStyleEvent::Kind::Activate;
+                sev.bounds_size = m_size;
+                dispatch_style_event(sev);
+                mark_needs_paint();
+                trigger_activate();
+                return KeyEventResult::Handled;
+            }
+        }
+        return KeyEventResult::Ignored;
+    };
+}
+
+} // namespace ktui
+// ===== END KTUI/src/widgets/hyperlink_button/hyperlink_button_logic.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -28077,6 +29055,10 @@ void RenderDataGrid::reorder_column(size_t orig_col, int target_vis_slot) {
 }
 
 void RenderDataGrid::show_header_column_menu(PointF global_pos) {
+    show_header_column_menu(Vec2{-1.0f, -1.0f}, global_pos);
+}
+
+void RenderDataGrid::show_header_column_menu(Vec2 local_pos, PointF global_pos) {
     if (m_columns.empty()) return;
     Window* win = Window::active_window();
     if (!win) return;
@@ -28087,11 +29069,11 @@ void RenderDataGrid::show_header_column_menu(PointF global_pos) {
     for (bool v : m_col_visible) if (v) ++vis_cnt;
 
     auto alive = alive_token();
-    std::vector<MenuFlyoutItem> items;
-    items.reserve(m_columns.size() + 2);
+    std::vector<MenuFlyoutItem> default_items;
+    default_items.reserve(m_columns.size() + 2);
     for (size_t i = 0; i < m_columns.size(); ++i) {
         bool is_vis = m_col_visible[i];
-        items.push_back(MenuFlyoutItem(m_columns[i].title())
+        default_items.push_back(MenuFlyoutItem(m_columns[i].title())
             .is_checkable(true)
             .checked(is_vis)
             .disabled(is_vis && vis_cnt <= 1)
@@ -28105,8 +29087,8 @@ void RenderDataGrid::show_header_column_menu(PointF global_pos) {
                 mark_needs_paint();
             }));
     }
-    items.push_back(MenuFlyoutItem::separator());
-    items.push_back(MenuFlyoutItem("重置列顺序与显隐")
+    default_items.push_back(MenuFlyoutItem::separator());
+    default_items.push_back(MenuFlyoutItem("重置列顺序与显隐")
         .on_click([this, alive]() {
             if (alive.expired()) return;
             m_col_order.resize(m_columns.size());
@@ -28116,6 +29098,34 @@ void RenderDataGrid::show_header_column_menu(PointF global_pos) {
             compute_column_widths();
             mark_needs_paint();
         }));
+
+    std::vector<MenuFlyoutItem> items;
+    if (m_header_context_menu_builder) {
+        const int vis_col = (local_pos.y >= 0.0f) ? hit_header_col(local_pos) : -1;
+        int orig_col = -1;
+        if (vis_col >= 0) {
+            const auto vis_cols = visible_col_indices();
+            if (static_cast<size_t>(vis_col) < vis_cols.size()) {
+                orig_col = static_cast<int>(vis_cols[static_cast<size_t>(vis_col)]);
+            }
+        }
+        DataGridHeaderContextMenuEvent ev{
+            .grid = this,
+            .vis_col = vis_col,
+            .orig_col = orig_col,
+            .local_pos = local_pos,
+            .global_pos = global_pos,
+            .default_items = std::move(default_items)
+        };
+        items = m_header_context_menu_builder(ev);
+    } else if (!m_header_context_menu_items.empty()) {
+        items = m_header_context_menu_items;
+    } else {
+        items = std::move(default_items);
+    }
+
+    if (items.empty()) return;
+
     m_popup.close();
     Vec2 win_pos{global_pos.x, global_pos.y + win->titlebar_height()};
     uint64_t overlay_id = MenuFlyout::show_at(std::move(items), win_pos, [this, alive]() {
@@ -28404,7 +29414,7 @@ void RenderDataGrid::setup_behavior() {
         const float hh = header_height();
         if (e.button == PointerButton::Secondary) {
             if (e.local_position.y >= 1.0f && e.local_position.y <= hh) {
-                show_header_column_menu(e.position);
+                show_header_column_menu(e.local_position, e.position);
                 e.stop_propagation();
             } else if (e.local_position.y > hh && (m_context_menu_builder || !m_context_menu_items.empty())) {
                 const int hr = hit_body_row(e.local_position);
@@ -35087,7 +36097,8 @@ void RenderNavigationView::rebuild_flat_items() {
     sync_expand_anims();
     m_main_rows.clear();
     m_footer_rows.clear();
-    m_settings_item = NavigationViewItem(m_data.settings_id, m_data.settings_label, NavigationIcon::Settings);
+    m_settings_item = NavigationViewItem(m_data.settings_id, m_data.settings_label, NavigationIcon::Settings)
+        .icon_painter(m_data.settings_icon_painter);
 
     for (const auto& item : m_data.menu_items) {
         float rh = (item.kind() == NavigationItemKind::Separator) ? 13.0f
@@ -35971,8 +36982,12 @@ void FluentNavigationViewStyle::paint_left_row(PaintContext& ctx,
              : (is_selected ? style.icon_selected_color : style.icon_color);
 
     if (row.is_settings) {
-        float gear_scale = is_prs ? 0.90f : 1.0f;
-        NavigationViewStyleResolver::paint_settings_gear(ctx, icon_rect, ic, m_settings_gear_angle, gear_scale);
+        if (item.icon_painter()) {
+            item.icon_painter()(ctx, icon_rect, ic);
+        } else {
+            float gear_scale = is_prs ? 0.90f : 1.0f;
+            NavigationViewStyleResolver::paint_settings_gear(ctx, icon_rect, ic, m_settings_gear_angle, gear_scale);
+        }
     } else if (item.icon_painter()) {
         item.icon_painter()(ctx, icon_rect, ic);
     } else if (item.icon() != NavigationIcon::None) {
@@ -58158,9 +59173,10 @@ void SvgEngine::draw_svg_xml(PaintContext& ctx,
         return;
     }
 
+    const uint64_t xml_hash = fnv1a_hash(svg_xml);
     const float scale = std::max(1.0f, ctx.render_scale());
-    const uint32_t px_w = std::clamp(static_cast<uint32_t>(std::ceil(dst_rect.width() * scale)), 1U, 256U);
-    const uint32_t px_h = std::clamp(static_cast<uint32_t>(std::ceil(dst_rect.height() * scale)), 1U, 256U);
+    const uint32_t px_w = std::clamp(static_cast<uint32_t>(std::max(1L, std::lround(dst_rect.width() * scale))), 1U, 256U);
+    const uint32_t px_h = std::clamp(static_cast<uint32_t>(std::max(1L, std::lround(dst_rect.height() * scale))), 1U, 256U);
 
     // 角度量化至 3° 步长 (120 档，覆盖 360° 丝滑旋转且限制图集槽位占用)
     constexpr float kTwoPi = 6.28318530718f;
@@ -58168,7 +59184,6 @@ void SvgEngine::draw_svg_xml(PaintContext& ctx,
     if (norm_ang < 0.0f) norm_ang += kTwoPi;
     int angle_bucket = static_cast<int>(std::lround(norm_ang / kTwoPi * 120.0f)) % 120;
 
-    uint64_t xml_hash = fnv1a_hash(svg_xml);
     uint64_t base_key = combine_hash(combine_hash(xml_hash, px_w), px_h);
     uint64_t atlas_key = combine_hash(base_key, static_cast<uint64_t>(angle_bucket) + 0x517cc1b727220a95ULL);
 
@@ -58198,8 +59213,8 @@ void SvgEngine::draw_svg_xml_color(PaintContext& ctx,
     }
 
     const float scale = std::max(1.0f, ctx.render_scale());
-    const uint32_t px_w = std::clamp(static_cast<uint32_t>(std::ceil(dst_rect.width() * scale)), 1U, 256U);
-    const uint32_t px_h = std::clamp(static_cast<uint32_t>(std::ceil(dst_rect.height() * scale)), 1U, 256U);
+    const uint32_t px_w = std::clamp(static_cast<uint32_t>(std::max(1L, std::lround(dst_rect.width() * scale))), 1U, 256U);
+    const uint32_t px_h = std::clamp(static_cast<uint32_t>(std::max(1L, std::lround(dst_rect.height() * scale))), 1U, 256U);
 
     const uint64_t xml_hash = fnv1a_hash(svg_xml, 0x9e3779b97f4a7c15ULL);
     const uint64_t base_key = combine_hash(combine_hash(xml_hash, px_w), px_h);

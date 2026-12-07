@@ -114,7 +114,9 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         ui/page_details.cpp
         ui/page_tabs.cpp
         ui/page_connections.cpp
+        ui/win32_tray.cpp
         ui/main.cpp
+        ui/resources/ktaskmgr.rc
     )
     target_include_directories(KTaskManager PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/ui
@@ -122,6 +124,7 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
     target_link_libraries(KTaskManager PRIVATE
         ktm_core
         kernetile_sdk
+        gdi32
     )
     set_source_files_properties(
         third_party/kernetile/kernetile.cpp

@@ -168,11 +168,27 @@ static void test_privilege_launcher_hook() {
                 : Status::error(ErrorCode::InvalidArgument, 0, "unexpected");
         });
     auto hook_st = SystemController::run_new_task("cmd.exe", {}, RunPrivilegeLevel::TrustedInstaller);
-    SystemController::set_elevated_privilege_launcher(nullptr);
-
     KTM_EXPECT_TRUE(hook_called);
     KTM_EXPECT_EQ(captured_level, RunPrivilegeLevel::TrustedInstaller);
     KTM_EXPECT_TRUE(hook_st.ok());
+
+    hook_called = false;
+    captured_level = RunPrivilegeLevel::Low;
+    SystemController::set_elevated_privilege_launcher(
+        [](const std::wstring& file, const std::wstring&, RunPrivilegeLevel level) -> Status {
+            hook_called = true;
+            captured_level = level;
+            const bool quoted_exe = file.size() > 2 && file.front() == L'"' && file.back() == L'"';
+            return quoted_exe
+                ? Status::success()
+                : Status::error(ErrorCode::InvalidArgument, 0, "expected quoted exe path");
+        });
+    auto relaunch_st = SystemController::relaunch_as_admin();
+    SystemController::set_elevated_privilege_launcher(nullptr);
+
+    KTM_EXPECT_TRUE(hook_called);
+    KTM_EXPECT_EQ(captured_level, RunPrivilegeLevel::Administrator);
+    KTM_EXPECT_TRUE(relaunch_st.ok());
 }
 
 int main() {

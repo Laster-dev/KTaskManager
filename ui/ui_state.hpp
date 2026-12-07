@@ -82,6 +82,9 @@ struct UiAppState {
     ktui::State<uint64_t> gpu_slots_rev{0};
     ktui::State<float> chart_scroll_phase{0.0f};
 
+    // Startup low-privilege InfoBar visibility
+    ktui::State<bool> low_priv_infobar_open{false};
+
     // Startup / Services / Users selection tracking
     ktui::State<int> selected_startup_idx{-1};
     ktui::State<int> selected_service_idx{-1};
@@ -136,6 +139,7 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid);
 void show_quick_search_overlay(UiAppState& state);
 void show_file_lock_inspector_flow(UiAppState& state);
 void notify_status(const std::string& title, const ktm::Status& st);
+void relaunch_self_as_admin(UiAppState& state);
 bool copy_text_to_clipboard(const std::string& utf8_text);
 
 // Page builders

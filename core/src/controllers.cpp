@@ -1108,7 +1108,8 @@ Status SystemController::relaunch_as_admin() {
     if (len == 0) {
         return status_from_last_error("GetModuleFileNameW");
     }
-    return run_new_task(win::wide_to_utf8(exe_path, static_cast<int>(len)), {}, true);
+    const std::string quoted_exe = "\"" + win::wide_to_utf8(exe_path, static_cast<int>(len)) + "\"";
+    return run_new_task(quoted_exe, {}, RunPrivilegeLevel::Administrator);
 }
 
 Status StartupController::delete_startup_entry(const StartupAppInfo& item) {

@@ -1,0 +1,2 @@
+#define IDI_KTM_APP 101
+IDI_KTM_APP ICON "ktaskmgr.ico"

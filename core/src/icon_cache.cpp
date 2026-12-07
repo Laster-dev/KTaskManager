@@ -12,7 +12,7 @@ namespace ktm {
 
 namespace {
 
-RgbaImagePtr hicon_to_rgba(HICON hicon) {
+RgbaImagePtr hicon_to_rgba(HICON hicon, int target_dim = 0) {
     if (!hicon) {
         return nullptr;
     }
@@ -30,13 +30,15 @@ RgbaImagePtr hicon_to_rgba(HICON hicon) {
         return nullptr;
     }
 
-    const int width = bm.bmWidth;
-    const int height = icon_info.hbmColor ? bm.bmHeight : (bm.bmHeight / 2);
-    if (width <= 0 || height <= 0 || width > 256 || height > 256) {
+    const int src_w = bm.bmWidth;
+    const int src_h = icon_info.hbmColor ? bm.bmHeight : (bm.bmHeight / 2);
+    if (src_w <= 0 || src_h <= 0 || src_w > 256 || src_h > 256) {
         if (icon_info.hbmColor) ::DeleteObject(icon_info.hbmColor);
         if (icon_info.hbmMask) ::DeleteObject(icon_info.hbmMask);
         return nullptr;
     }
+    const int width = (target_dim > 0) ? target_dim : src_w;
+    const int height = (target_dim > 0) ? target_dim : src_h;
 
     HDC screen_dc = ::GetDC(nullptr);
     HDC mem_dc = ::CreateCompatibleDC(screen_dc);
@@ -106,12 +108,17 @@ RgbaImagePtr extract_file_icon_rgba(const std::wstring& wpath, bool large_icon) 
     }
     // Primary: ExtractIconExW reads PE icon resources directly without initializing
     // the full Explorer/Shell32/windows.storage COM stack (10x faster, ~15MB less RAM).
+    // Always normalize extracted icon size to Windows small/large icon metrics
+    // (16x16 / 32x32 at 100% DPI) so EXEs that only embed 32x32/48x48 icons never bloat rows.
+    const int target_dim = large_icon
+        ? std::max(32, ::GetSystemMetrics(SM_CXICON))
+        : std::max(16, ::GetSystemMetrics(SM_CXSMICON));
     HICON hicon = nullptr;
     UINT extracted = large_icon
                          ? ::ExtractIconExW(wpath.c_str(), 0, &hicon, nullptr, 1)
                          : ::ExtractIconExW(wpath.c_str(), 0, nullptr, &hicon, 1);
     if (extracted > 0 && hicon) {
-        auto img = hicon_to_rgba(hicon);
+        auto img = hicon_to_rgba(hicon, target_dim);
         ::DestroyIcon(hicon);
         if (img) {
             return img;
@@ -133,13 +140,15 @@ struct IconCache::Impl {
         if (!slot) {
             // Avoid SHGetStockIconInfo (loads windows.storage.dll + Shell32 icon cache);
             // use lightweight user32 LoadImageW(IDI_APPLICATION) directly.
-            const int dim = large_icon ? 32 : 16;
+            const int dim = large_icon
+                ? std::max(32, ::GetSystemMetrics(SM_CXICON))
+                : std::max(16, ::GetSystemMetrics(SM_CXSMICON));
             HICON h = static_cast<HICON>(::LoadImageW(
                 nullptr, MAKEINTRESOURCEW(32512), IMAGE_ICON, dim, dim, LR_SHARED));
             if (!h) {
                 h = ::LoadIconW(nullptr, IDI_APPLICATION);
             }
-            slot = hicon_to_rgba(h);
+            slot = hicon_to_rgba(h, dim);
         }
         return slot;
     }
@@ -174,21 +183,22 @@ RgbaImagePtr IconCache::get_icon_for_path(const std::string& file_path, bool lar
 
 RgbaImagePtr IconCache::get_icon_for_window(uint64_t hwnd_value, const std::string& fallback_path) {
     HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_value));
+    const int sm_dim = std::max(16, ::GetSystemMetrics(SM_CXSMICON));
     if (hwnd && ::IsWindow(hwnd)) {
         DWORD_PTR icon_res = 0;
         if (::SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 50, &icon_res) && icon_res) {
-            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res))) {
+            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res), sm_dim)) {
                 return img;
             }
         }
         if (::SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 50, &icon_res) && icon_res) {
-            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res))) {
+            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res), sm_dim)) {
                 return img;
             }
         }
         ULONG_PTR cls_icon = ::GetClassLongPtrW(hwnd, GCLP_HICONSM);
         if (cls_icon) {
-            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(cls_icon))) {
+            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(cls_icon), sm_dim)) {
                 return img;
             }
         }
