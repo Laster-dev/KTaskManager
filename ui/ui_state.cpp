@@ -336,21 +336,18 @@ void show_run_new_task_dialog(UiAppState& state) {
     };
 
     auto run_history = ktm::SystemController::get_run_mru_history();
-    auto just_chose = std::make_shared<bool>(false);
+    std::vector<ktui::ComboBoxItem> history_items;
+    history_items.reserve(run_history.size());
+    for (const auto& h : run_history) {
+        history_items.emplace_back(h);
+    }
 
-    ktui::WidgetPtr input_widget = ktui::AutoSuggestBox()
+    ktui::WidgetPtr input_widget = ktui::ComboBox(std::move(history_items))
+        .is_editable(true)
         .placeholder("例如: cmd、powershell、regedit 或程序完整路径")
         .width(0.0f)
-        .items(std::move(run_history))
         .bind_two_way(cmd_text)
-        .on_suggestion_chosen([just_chose](const std::string&) {
-            *just_chose = true;
-        })
-        .on_query_submitted([&state, overlay_id, launch_task, trim_ws, just_chose](const std::string& submitted) {
-            if (*just_chose) {
-                *just_chose = false;
-                return;
-            }
+        .on_submit([&state, overlay_id, launch_task, trim_ws](const std::string& submitted) {
             std::string cmd = trim_ws(submitted);
             if (cmd.empty()) return;
             if (state.app) {
@@ -406,9 +403,9 @@ void show_run_new_task_dialog(UiAppState& state) {
     auto focus_input = [&state, weak_rn = std::weak_ptr<ktui::RenderBox>(input_widget->render_node())]() {
         if (!state.window) return;
         if (auto node = weak_rn.lock()) {
-            auto asb = std::static_pointer_cast<ktui::RenderAutoSuggestBox>(node);
-            if (asb && asb->input_box()) {
-                state.window->focus_manager().request_focus(asb->input_box().get(), false);
+            auto cb = std::static_pointer_cast<ktui::RenderComboBox>(node);
+            if (cb && cb->input_box()) {
+                state.window->focus_manager().request_focus(cb->input_box().get(), false);
             } else {
                 state.window->focus_manager().request_focus(node.get(), false);
             }

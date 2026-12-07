@@ -34,7 +34,7 @@
 #  endif
 #endif
 
-// ===== BEGIN _kernetile_core/include/kernetile/core/log.hpp =====
+// ===== BEGIN KerneTile-Core/include/kernetile/core/log.hpp =====
 
 // ============================================================================
 // KerneTile 轻量统一诊断日志宏 (Zero-overhead in Release)
@@ -58,9 +58,9 @@
 #define KT_LOG_WARN(fmt, ...) ((void)0)
 #define KT_LOG_ERR(fmt, ...)  ((void)0)
 #endif
-// ===== END _kernetile_core/include/kernetile/core/log.hpp =====
+// ===== END KerneTile-Core/include/kernetile/core/log.hpp =====
 
-// ===== BEGIN _kernetile_core/src/tile/tile_binner.cpp =====
+// ===== BEGIN KerneTile-Core/src/tile/tile_binner.cpp =====
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -303,7 +303,7 @@ const BinningResult& TileBinner::bin_primitives(
 }
 
 } // namespace kernetile::tile
-// ===== END _kernetile_core/src/tile/tile_binner.cpp =====
+// ===== END KerneTile-Core/src/tile/tile_binner.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -375,7 +375,7 @@ const BinningResult& TileBinner::bin_primitives(
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/tile/dirty_tracker.cpp =====
+// ===== BEGIN KerneTile-Core/src/tile/dirty_tracker.cpp =====
 #include <cstring>
 
 namespace kernetile::tile {
@@ -495,7 +495,7 @@ const DirtyTrackingResult& DirtyTracker::update(
 }
 
 } // namespace kernetile::tile
-// ===== END _kernetile_core/src/tile/dirty_tracker.cpp =====
+// ===== END KerneTile-Core/src/tile/dirty_tracker.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -567,8 +567,8 @@ const DirtyTrackingResult& DirtyTracker::update(
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/hal/null/null_device.cpp =====
-// ===== BEGIN _kernetile_core/src/hal/null/null_device.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/null/null_device.cpp =====
+// ===== BEGIN KerneTile-Core/src/hal/null/null_device.hpp =====
 
 #include <vector>
 #include <cstring>
@@ -689,7 +689,7 @@ public:
 [[nodiscard]] std::unique_ptr<GraphicsDevice> create_null_device();
 
 } // namespace kernetile::hal::null
-// ===== END _kernetile_core/src/hal/null/null_device.hpp =====
+// ===== END KerneTile-Core/src/hal/null/null_device.hpp =====
 
 
 namespace kernetile::hal {
@@ -713,7 +713,7 @@ std::unique_ptr<GraphicsDevice> create_default_device(bool prefer_warp) {
 }
 
 } // namespace kernetile::hal
-// ===== END _kernetile_core/src/hal/null/null_device.cpp =====
+// ===== END KerneTile-Core/src/hal/null/null_device.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -785,7 +785,7 @@ std::unique_ptr<GraphicsDevice> create_default_device(bool prefer_warp) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/text/shared_text_engine.cpp =====
+// ===== BEGIN KerneTile-Core/src/text/shared_text_engine.cpp =====
 
 #include <algorithm>
 #include <atomic>
@@ -939,7 +939,7 @@ std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float
 }
 
 } // namespace kernetile::text
-// ===== END _kernetile_core/src/text/shared_text_engine.cpp =====
+// ===== END KerneTile-Core/src/text/shared_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -1011,10 +1011,10 @@ std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/fx/dual_kawase_blur.cpp =====
-// ===== BEGIN _kernetile_core/include/kernetile/fx/dual_kawase_blur.hpp =====
+// ===== BEGIN KerneTile-Core/src/fx/dual_kawase_blur.cpp =====
+// ===== BEGIN KerneTile-Core/include/kernetile/fx/dual_kawase_blur.hpp =====
 
-// ===== BEGIN _kernetile_core/include/kernetile/fx/blur_types.hpp =====
+// ===== BEGIN KerneTile-Core/include/kernetile/fx/blur_types.hpp =====
 
 #include <cstdint>
 #include <cstddef>
@@ -1078,7 +1078,7 @@ struct BlurParams {
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
-// ===== END _kernetile_core/include/kernetile/fx/blur_types.hpp =====
+// ===== END KerneTile-Core/include/kernetile/fx/blur_types.hpp =====
 
 #include <vector>
 #include <cstdint>
@@ -1143,7 +1143,7 @@ public:
 };
 
 } // namespace kernetile::fx
-// ===== END _kernetile_core/include/kernetile/fx/dual_kawase_blur.hpp =====
+// ===== END KerneTile-Core/include/kernetile/fx/dual_kawase_blur.hpp =====
 
 #include <algorithm>
 #include <cmath>
@@ -1563,7 +1563,7 @@ void DualKawaseBlur::blur_cpu(
 }
 
 } // namespace kernetile::fx
-// ===== END _kernetile_core/src/fx/dual_kawase_blur.cpp =====
+// ===== END KerneTile-Core/src/fx/dual_kawase_blur.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -1635,7 +1635,7 @@ void DualKawaseBlur::blur_cpu(
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/fx/clip_stack.cpp =====
+// ===== BEGIN KerneTile-Core/src/fx/clip_stack.cpp =====
 #include <algorithm>
 #include <cmath>
 
@@ -1749,7 +1749,7 @@ bool ClipStack::is_pixel_culled(math::Vec2 pixel_pos, uint32_t clip_index) const
 }
 
 } // namespace kernetile::fx
-// ===== END _kernetile_core/src/fx/clip_stack.cpp =====
+// ===== END KerneTile-Core/src/fx/clip_stack.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -1821,10 +1821,10 @@ bool ClipStack::is_pixel_culled(math::Vec2 pixel_pos, uint32_t clip_index) const
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/input/pointer_pipeline.cpp =====
-// ===== BEGIN _kernetile_core/include/kernetile/input/pointer_pipeline.hpp =====
+// ===== BEGIN KerneTile-Core/src/input/pointer_pipeline.cpp =====
+// ===== BEGIN KerneTile-Core/include/kernetile/input/pointer_pipeline.hpp =====
 
-// ===== BEGIN _kernetile_core/include/kernetile/input/pointer_events.hpp =====
+// ===== BEGIN KerneTile-Core/include/kernetile/input/pointer_events.hpp =====
 
 #include <cstdint>
 #include <cmath>
@@ -1960,7 +1960,7 @@ struct PointerEvent {
 };
 
 } // namespace kernetile::input
-// ===== END _kernetile_core/include/kernetile/input/pointer_events.hpp =====
+// ===== END KerneTile-Core/include/kernetile/input/pointer_events.hpp =====
 
 #include <vector>
 #include <unordered_map>
@@ -2006,7 +2006,7 @@ private:
 };
 
 } // namespace kernetile::input
-// ===== END _kernetile_core/include/kernetile/input/pointer_pipeline.hpp =====
+// ===== END KerneTile-Core/include/kernetile/input/pointer_pipeline.hpp =====
 
 #include <algorithm>
 
@@ -2093,7 +2093,7 @@ void PointerPipeline::clear() {
 }
 
 } // namespace kernetile::input
-// ===== END _kernetile_core/src/input/pointer_pipeline.cpp =====
+// ===== END KerneTile-Core/src/input/pointer_pipeline.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -2165,8 +2165,8 @@ void PointerPipeline::clear() {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/input/ime_state_machine.cpp =====
-// ===== BEGIN _kernetile_core/include/kernetile/input/ime_state_machine.hpp =====
+// ===== BEGIN KerneTile-Core/src/input/ime_state_machine.cpp =====
+// ===== BEGIN KerneTile-Core/include/kernetile/input/ime_state_machine.hpp =====
 
 #include <string>
 #include <string_view>
@@ -2263,7 +2263,7 @@ private:
 };
 
 } // namespace kernetile::input
-// ===== END _kernetile_core/include/kernetile/input/ime_state_machine.hpp =====
+// ===== END KerneTile-Core/include/kernetile/input/ime_state_machine.hpp =====
 
 #include <algorithm>
 
@@ -2429,7 +2429,7 @@ void ImeStateMachine::reset() {
 }
 
 } // namespace kernetile::input
-// ===== END _kernetile_core/src/input/ime_state_machine.cpp =====
+// ===== END KerneTile-Core/src/input/ime_state_machine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -2501,8 +2501,8 @@ void ImeStateMachine::reset() {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/platform/presentation_sync.cpp =====
-// ===== BEGIN _kernetile_core/include/kernetile/platform/presentation_sync.hpp =====
+// ===== BEGIN KerneTile-Core/src/platform/presentation_sync.cpp =====
+// ===== BEGIN KerneTile-Core/include/kernetile/platform/presentation_sync.hpp =====
 
 #include <cstdint>
 #include <chrono>
@@ -2593,7 +2593,7 @@ private:
 };
 
 } // namespace kernetile::platform
-// ===== END _kernetile_core/include/kernetile/platform/presentation_sync.hpp =====
+// ===== END KerneTile-Core/include/kernetile/platform/presentation_sync.hpp =====
 
 
 namespace kernetile::platform {
@@ -2655,7 +2655,7 @@ void PresentationSync::reset_metrics() {
 }
 
 } // namespace kernetile::platform
-// ===== END _kernetile_core/src/platform/presentation_sync.cpp =====
+// ===== END KerneTile-Core/src/platform/presentation_sync.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -2727,8 +2727,8 @@ void PresentationSync::reset_metrics() {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/cpu/cpu_rasterizer.cpp =====
-// ===== BEGIN _kernetile_core/include/kernetile/text/stem_darkening.hpp =====
+// ===== BEGIN KerneTile-Core/src/cpu/cpu_rasterizer.cpp =====
+// ===== BEGIN KerneTile-Core/include/kernetile/text/stem_darkening.hpp =====
 
 #include <cstdint>
 #include <span>
@@ -2829,7 +2829,7 @@ public:
 };
 
 } // namespace kernetile::text
-// ===== END _kernetile_core/include/kernetile/text/stem_darkening.hpp =====
+// ===== END KerneTile-Core/include/kernetile/text/stem_darkening.hpp =====
 
 #include <algorithm>
 #include <atomic>
@@ -4482,7 +4482,7 @@ void CpuTileRasterizer::render(
 }
 
 } // namespace kernetile::cpu
-// ===== END _kernetile_core/src/cpu/cpu_rasterizer.cpp =====
+// ===== END KerneTile-Core/src/cpu/cpu_rasterizer.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -4554,13 +4554,13 @@ void CpuTileRasterizer::render(
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/renderer.cpp =====
+// ===== BEGIN KerneTile-Core/src/renderer.cpp =====
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
-// ===== BEGIN _kernetile_core/src/compute/ui_compute.hpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute.hpp =====
 
 #include <array>
 #include <cstdint>
@@ -4645,7 +4645,7 @@ std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target& target
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target& target);
 
 } // namespace kernetile::compute
-// ===== END _kernetile_core/src/compute/ui_compute.hpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute.hpp =====
 
 
 namespace kernetile {
@@ -5942,7 +5942,7 @@ void KerneTileRenderer::prewarm_gpu_async(void* native_handle, bool prefer_warp)
 }
 
 } // namespace kernetile
-// ===== END _kernetile_core/src/renderer.cpp =====
+// ===== END KerneTile-Core/src/renderer.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -19301,7 +19301,7 @@ void RenderAutoSuggestBox::open_or_update_popup() {
         win->set_overlay_size(m_popup_handle.id(), new_sz);
         win->set_overlay_position(
             m_popup_handle.id(),
-            FluentPopupSurface::compute_anchored_pos(*win, global_offset(), box_rect(), new_sz, 4.0f, m_popup_mode));
+            FluentPopupSurface::compute_anchored_pos(*win, global_offset(), box_rect(), new_sz, 4.0f, m_popup_mode, this));
         return;
     }
 
@@ -19317,7 +19317,7 @@ void RenderAutoSuggestBox::open_or_update_popup() {
     Vec2 sz = popup->compute_ideal_size();
     OverlayEntry entry;
     entry.content = popup;
-    entry.global_pos = FluentPopupSurface::compute_anchored_pos(*win, global_offset(), box_rect(), sz, 4.0f, m_popup_mode);
+    entry.global_pos = FluentPopupSurface::compute_anchored_pos(*win, global_offset(), box_rect(), sz, 4.0f, m_popup_mode, this);
     entry.size = sz;
     entry.dismiss_on_outside_click = true;
     entry.is_modal = false;
@@ -24008,968 +24008,6 @@ void FluentChartStyle::paint_pie_or_donut(PaintContext& ctx, const Rect& bounds_
 } // namespace ktui
 // ===== END KTUI/src/widgets/chart/chart_style.cpp =====
 
-// ===== BEGIN KTUI/src/widgets/hyperlink_button/hyperlink_button_style.cpp =====
-
-#include <algorithm>
-#include <cmath>
-
-namespace ktui {
-
-namespace {
-
-enum class HyperlinkGraphicKind {
-    None,
-    SvgFile,
-    SvgXml,
-    SvgPath,
-    TextIcon
-};
-
-struct HyperlinkGraphicMetrics {
-    HyperlinkGraphicKind kind{HyperlinkGraphicKind::None};
-    float width{0.0f};
-    float height{0.0f};
-};
-
-HyperlinkGraphicMetrics compute_graphic_metrics(const HyperlinkButtonData& data,
-                                                float custom_image_size,
-                                                float font_size) {
-    HyperlinkGraphicMetrics m;
-    if (!data.svg_file.empty()) {
-        m.kind = HyperlinkGraphicKind::SvgFile;
-        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
-        m.width = sz;
-        m.height = sz;
-    } else if (!data.svg_xml.empty()) {
-        m.kind = HyperlinkGraphicKind::SvgXml;
-        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
-        m.width = sz;
-        m.height = sz;
-    } else if (!data.svg_path.empty()) {
-        m.kind = HyperlinkGraphicKind::SvgPath;
-        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
-        m.width = sz;
-        m.height = sz;
-    } else if (!data.icon.empty()) {
-        m.kind = HyperlinkGraphicKind::TextIcon;
-        const float sz = (custom_image_size > 0.0f) ? custom_image_size : (font_size + 1.0f);
-        m.width = sz;
-        m.height = sz;
-    }
-    return m;
-}
-
-} // namespace
-
-// ==============================================================================
-// HyperlinkButtonStyleResolver — WinUI 3 / Fluent 2 官方令牌解析
-// 对齐 HyperlinkButton_themeresources.xaml & Common_themeresources.xaml
-// ==============================================================================
-ResolvedHyperlinkButtonStyle HyperlinkButtonStyleResolver::resolve(
-    const HyperlinkButtonStyleConfig& cfg,
-    const HyperlinkButtonInteractiveState& state,
-    const Theme& theme) {
-    ResolvedHyperlinkButtonStyle style;
-
-    switch (cfg.size) {
-        case ButtonSize::Compact:
-            style.height = 26.0f;
-            style.font_size = 12.5f;
-            style.padding = EdgeInsets(3.0f, 8.0f);
-            break;
-        case ButtonSize::Normal:
-        default:
-            style.height = 32.0f;
-            style.font_size = 13.5f;
-            style.padding = EdgeInsets(5.0f, 11.0f);
-            break;
-        case ButtonSize::Large:
-            style.height = 36.0f;
-            style.font_size = 14.5f;
-            style.padding = EdgeInsets(6.0f, 14.0f);
-            break;
-    }
-
-    style.corner_radius = 4.0f;
-    style.border_width = cfg.border_width_explicit ? std::max(0.0f, cfg.border_width) : 0.0f;
-    style.icon_gap = 6.0f;
-
-    // WinUI 3 HyperlinkButtonBackground* (SubtleFillColorTransparent / Secondary / Tertiary)
-    // & HyperlinkButtonForeground* (AccentTextFillColorPrimary / Secondary / Tertiary / Disabled)
-    Color idle_bg = Color::transparent();
-    Color hover_bg, pressed_bg;
-    Color disabled_bg = Color::transparent();
-
-    Color idle_text, hover_text, pressed_text, visited_text, disabled_text;
-
-    if (theme.is_dark) {
-        hover_bg     = Color{1.0f, 1.0f, 1.0f, 0.0605f}; // SubtleFillColorSecondary
-        pressed_bg   = Color{1.0f, 1.0f, 1.0f, 0.0419f}; // SubtleFillColorTertiary
-
-        idle_text    = Color{153.0f / 255.0f, 235.0f / 255.0f, 255.0f / 255.0f, 1.0f}; // AccentTextFillColorPrimary (#99EBFF)
-        hover_text   = Color{153.0f / 255.0f, 235.0f / 255.0f, 255.0f / 255.0f, 1.0f}; // AccentTextFillColorSecondary (#99EBFF)
-        pressed_text = Color{96.0f / 255.0f, 205.0f / 255.0f, 255.0f / 255.0f, 1.0f};  // AccentTextFillColorTertiary (#60CDFF)
-        visited_text = Color{197.0f / 255.0f, 159.0f / 255.0f, 1.0f, 1.0f};             // #C59FFF
-        disabled_text = Color{1.0f, 1.0f, 1.0f, 0.3628f};                              // TextFillColorDisabled
-    } else {
-        hover_bg     = Color{0.0f, 0.0f, 0.0f, 0.0373f}; // SubtleFillColorSecondary
-        pressed_bg   = Color{0.0f, 0.0f, 0.0f, 0.0241f}; // SubtleFillColorTertiary
-
-        idle_text    = Color{0.0f, 62.0f / 255.0f, 146.0f / 255.0f, 1.0f};  // AccentTextFillColorPrimary (#003E92)
-        hover_text   = Color{0.0f, 26.0f / 255.0f, 104.0f / 255.0f, 1.0f};  // AccentTextFillColorSecondary (#001A68)
-        pressed_text = Color{0.0f, 95.0f / 255.0f, 184.0f / 255.0f, 1.0f};  // AccentTextFillColorTertiary (#005FB8)
-        visited_text = Color{107.0f / 255.0f, 47.0f / 255.0f, 160.0f / 255.0f, 1.0f}; // #6B2FA0
-        disabled_text = Color{0.0f, 0.0f, 0.0f, 0.3614f};                   // TextFillColorDisabled
-    }
-
-    style.focus_ring = theme.colors.focus_ring;
-
-    if (cfg.custom_bg) idle_bg = *cfg.custom_bg;
-    if (cfg.custom_hover) hover_bg = *cfg.custom_hover;
-    if (cfg.custom_active) pressed_bg = *cfg.custom_active;
-    if (cfg.custom_text) idle_text = *cfg.custom_text;
-    if (cfg.custom_hover_text) hover_text = *cfg.custom_hover_text;
-    else if (cfg.custom_text) hover_text = *cfg.custom_text;
-    if (cfg.custom_pressed_text) pressed_text = *cfg.custom_pressed_text;
-    else if (cfg.custom_text) pressed_text = *cfg.custom_text;
-    if (cfg.custom_visited_text) visited_text = *cfg.custom_visited_text;
-
-    if (cfg.custom_height) style.height = *cfg.custom_height;
-    if (cfg.custom_radius) style.corner_radius = *cfg.custom_radius;
-    if (cfg.custom_padding) style.padding = *cfg.custom_padding;
-    if (cfg.custom_font_size) style.font_size = *cfg.custom_font_size;
-    if (cfg.icon_gap >= 0.0f) style.icon_gap = cfg.icon_gap;
-
-    style.border = cfg.custom_border.value_or(Color::transparent());
-
-    if (state.is_disabled) {
-        style.background = disabled_bg;
-        style.text = disabled_text;
-        style.draw_underline = (cfg.underline == HyperlinkUnderline::Always);
-    } else if (state.is_pressed) {
-        style.background = pressed_bg;
-        style.text = pressed_text;
-        style.draw_underline = (cfg.underline != HyperlinkUnderline::Never);
-    } else if (state.is_hovered) {
-        style.background = hover_bg;
-        style.text = state.is_visited ? visited_text : hover_text;
-        style.draw_underline = (cfg.underline != HyperlinkUnderline::Never);
-    } else {
-        style.background = idle_bg;
-        style.text = state.is_visited ? visited_text : idle_text;
-        style.draw_underline = (cfg.underline == HyperlinkUnderline::Always);
-    }
-
-    return style;
-}
-
-void FluentHyperlinkButtonStyle::sync_tactile_config(const HyperlinkButtonStyleConfig& cfg) {
-    m_tactile_press.set_tuning(cfg.tactile_press_scale, cfg.tactile_tilt_shift);
-    m_tactile_press.set_enabled(cfg.tactile_press);
-}
-
-void FluentHyperlinkButtonStyle::on_event(const HyperlinkButtonStyleEvent& ev,
-                                          const HyperlinkButtonData& data,
-                                          const HyperlinkButtonInteractiveState& state,
-                                          const HyperlinkButtonStyleConfig& cfg,
-                                          const Theme& theme,
-                                          StyleHost& host) {
-    (void)data;
-    sync_tactile_config(cfg);
-
-    switch (ev.kind) {
-        case HyperlinkButtonStyleEvent::Kind::PointerEnter:
-            if (!state.is_disabled) {
-                m_tactile_press.on_enter();
-                host.request_paint();
-            }
-            break;
-
-        case HyperlinkButtonStyleEvent::Kind::PointerHover:
-            if (!ev.is_touch && !state.is_disabled) {
-                bool need_paint = false;
-                if (m_tactile_press.enabled()) {
-                    m_tactile_press.on_move(ev.local_pos, ev.bounds_size);
-                    need_paint = true;
-                }
-                if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) &&
-                    (!m_reveal_active ||
-                     std::abs(m_reveal_pos.x - ev.local_pos.x) > 0.01f ||
-                     std::abs(m_reveal_pos.y - ev.local_pos.y) > 0.01f)) {
-                    m_reveal_active = true;
-                    m_reveal_pos = ev.local_pos;
-                    need_paint = true;
-                }
-                if (need_paint) {
-                    host.request_paint();
-                }
-            }
-            break;
-
-        case HyperlinkButtonStyleEvent::Kind::PointerExit:
-        case HyperlinkButtonStyleEvent::Kind::PointerCancel: {
-            const bool had_fx = m_reveal_active || m_tactile_press.is_active();
-            m_reveal_active = false;
-            m_tactile_press.on_exit();
-            if (had_fx) {
-                host.request_paint();
-            }
-            break;
-        }
-
-        case HyperlinkButtonStyleEvent::Kind::PressDown:
-            if (!state.is_disabled) {
-                m_tactile_press.on_down(ev.local_pos, ev.bounds_size);
-                host.request_paint();
-            }
-            break;
-
-        case HyperlinkButtonStyleEvent::Kind::PressUp:
-            m_tactile_press.on_up();
-            host.request_paint();
-            break;
-
-        case HyperlinkButtonStyleEvent::Kind::Activate:
-        case HyperlinkButtonStyleEvent::Kind::FocusChanged:
-            host.request_paint();
-            break;
-
-        case HyperlinkButtonStyleEvent::Kind::StateReset:
-            if (state.is_disabled) {
-                m_reveal_active = false;
-                m_tactile_press.on_exit();
-            } else if (!theme.resolve_pointer_reveal(cfg.enable_pointer_reveal)) {
-                m_reveal_active = false;
-            }
-            host.request_paint();
-            break;
-    }
-}
-
-Vec2 FluentHyperlinkButtonStyle::measure(const HyperlinkButtonData& data,
-                                         const HyperlinkButtonInteractiveState& state,
-                                         const HyperlinkButtonStyleConfig& cfg,
-                                         const BoxConstraints& constraints,
-                                         const Theme& theme,
-                                         RenderBox* child_box) {
-    m_wrapped_lines.clear();
-    m_cached_line_height = 0.0f;
-
-    const auto style = resolve_tokens(cfg, state, theme);
-    BoxConstraints effective = constraints;
-    if (cfg.max_width >= 0.0f) {
-        effective.max_width = std::max(effective.min_width, std::min(effective.max_width, cfg.max_width));
-    }
-
-    const float bw2 = style.border_width * 2.0f;
-    const EdgeInsets pad = style.padding;
-
-    if (child_box) {
-        const EdgeInsets total_inset(pad.top + style.border_width, pad.right + style.border_width,
-                                     pad.bottom + style.border_width, pad.left + style.border_width);
-        BoxConstraints child_constraints = effective.deflate(total_inset).loosen();
-        if (cfg.custom_height) {
-            const float inner_h = std::max(0.0f, *cfg.custom_height - pad.vertical() - bw2);
-            child_constraints.max_height = std::min(child_constraints.max_height, inner_h);
-        }
-        child_box->layout(child_constraints, true);
-        const Vec2 child_sz = child_box->size();
-
-        const float desired_w = child_sz.x + pad.horizontal() + bw2;
-        const float desired_h = cfg.custom_height
-            ? style.height
-            : std::max(style.height, child_sz.y + pad.vertical() + bw2);
-        const Vec2 final_size = effective.constrain(Vec2{desired_w, desired_h});
-
-        const float inner_w = std::max(0.0f, final_size.x - pad.horizontal() - bw2);
-        const float inner_h = std::max(0.0f, final_size.y - pad.vertical() - bw2);
-        const float ox = pad.left + style.border_width + std::max(0.0f, (inner_w - child_sz.x) * 0.5f);
-        const float oy = pad.top + style.border_width + std::max(0.0f, (inner_h - child_sz.y) * 0.5f);
-        child_box->set_offset(Vec2{std::round(ox), std::round(oy)});
-        return final_size;
-    }
-
-    const bool has_text = !data.text.empty();
-    const auto graphic = compute_graphic_metrics(data, cfg.image_size, style.font_size);
-    const bool has_graphic = (graphic.kind != HyperlinkGraphicKind::None);
-    const float eff_gap = (has_graphic && has_text) ? style.icon_gap : 0.0f;
-    const bool vertical = (cfg.icon_placement == ButtonIconPlacement::Top ||
-                           cfg.icon_placement == ButtonIconPlacement::Bottom);
-
-    float text_w = 0.0f;
-    float text_h = 0.0f;
-    if (has_text) {
-        const Vec2 single = TextMeasure::measure(data.text, style.font_size);
-        const bool has_newline = (data.text.find('\n') != std::string::npos ||
-                                  data.text.find('\r') != std::string::npos);
-        const float max_avail_text_w = (effective.max_width < BoxConstraints::kInfinity)
-            ? std::max(1.0f, effective.max_width - pad.horizontal() - bw2 -
-                             ((!vertical && has_graphic) ? (graphic.width + eff_gap) : 0.0f))
-            : BoxConstraints::kInfinity;
-        const bool needs_wrap = has_newline ||
-            (cfg.text_wrap && max_avail_text_w < BoxConstraints::kInfinity && single.x > max_avail_text_w);
-
-        if (needs_wrap) {
-            const float wrap_w = (max_avail_text_w < BoxConstraints::kInfinity) ? max_avail_text_w : 1e9f;
-            m_wrapped_lines = TextMeasure::wrap_lines(data.text, style.font_size, wrap_w);
-            m_cached_line_height = TextMeasure::measure({}, style.font_size).y;
-            for (const auto& line : m_wrapped_lines) {
-                if (!line.empty()) {
-                    text_w = std::max(text_w, TextMeasure::measure_width(line, style.font_size));
-                }
-            }
-            text_h = m_cached_line_height * static_cast<float>(std::max<size_t>(1, m_wrapped_lines.size()));
-        } else {
-            text_w = single.x;
-            text_h = single.y;
-            m_cached_line_height = single.y;
-        }
-    }
-
-    const float content_w = vertical
-        ? std::max(graphic.width, text_w)
-        : (graphic.width + eff_gap + text_w);
-    const float content_h = vertical
-        ? (graphic.height + eff_gap + text_h)
-        : std::max(graphic.height, text_h);
-
-    const float desired_w = content_w + pad.horizontal() + bw2;
-    const float desired_h = cfg.custom_height
-        ? style.height
-        : std::max(style.height, content_h + pad.vertical() + bw2);
-
-    return effective.constrain(Vec2{desired_w, desired_h});
-}
-
-void FluentHyperlinkButtonStyle::paint(PaintContext& context,
-                                       const Rect& bounds,
-                                       const HyperlinkButtonData& data,
-                                       const HyperlinkButtonInteractiveState& state,
-                                       const HyperlinkButtonStyleConfig& cfg,
-                                       const Theme& theme,
-                                       const SurfaceMaterial* material_override,
-                                       RenderBox* child_box,
-                                       StyleHost& host) {
-    sync_tactile_config(cfg);
-
-    if (m_tactile_press.update()) {
-        host.request_paint();
-    }
-
-    const bool tactile_active = m_tactile_press.is_active();
-    const Rect paint_rect = tactile_active ? m_tactile_press.transform_rect(bounds) : bounds;
-    const float tactile_scale = tactile_active ? m_tactile_press.current_scale() : 1.0f;
-
-    const auto style = resolve_tokens(cfg, state, theme);
-    const float rad = style.corner_radius * tactile_scale;
-
-    // 1. 绘制 HyperlinkButton 背景（仅 Subtle 悬停/按压背板，或自定义背景）
-    if (material_override || style.background.a > 0.001f || (style.border_width > 0.0f && style.border.a > 0.001f)) {
-        SurfaceMaterial default_mat;
-        default_mat.kind = SurfaceKind::Solid;
-        default_mat.fill = style.background;
-        default_mat.border = style.border;
-        default_mat.border_width = style.border_width;
-        default_mat.corner_radii = {rad, rad, rad, rad};
-        default_mat.is_dark = theme.is_dark;
-
-        const SurfaceMaterial mat = material_override ? *material_override : default_mat;
-        MaterialPainter::paint_surface(context, paint_rect, mat);
-    }
-
-    // 2. Fluent Pointer Reveal（悬停微光仅在 Subtle 背板内呈现）
-    if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) &&
-        m_reveal_active && !state.is_disabled && (state.is_hovered || state.is_pressed)) {
-        const Color surface = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.07f} : Color{0.0f, 0.0f, 0.0f, 0.04f};
-        const Color edge = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.22f} : Color{0.0f, 0.0f, 0.0f, 0.16f};
-        context.draw_pointer_reveal_rounded(paint_rect, m_reveal_pos, 56.0f, surface, edge,
-                                            rad, rad, rad, rad, 1.0f);
-    }
-
-    // 3. 绘制内容：child 或 icon + text (+ 下划线)
-    const auto graphic = compute_graphic_metrics(data, cfg.image_size, style.font_size);
-    const bool has_graphic = (graphic.kind != HyperlinkGraphicKind::None);
-    const bool has_text = !data.text.empty();
-
-    if (child_box || has_graphic || has_text) {
-        context.push_clip(paint_rect, rad);
-        const float rs = std::max(1.0f, context.render_scale());
-        const float dx = tactile_active ? ((paint_rect.min_x + paint_rect.max_x) * 0.5f - (bounds.min_x + bounds.max_x) * 0.5f) : 0.0f;
-        const float dy = tactile_active ? ((paint_rect.min_y + paint_rect.max_y) * 0.5f - (bounds.min_y + bounds.max_y) * 0.5f) : 0.0f;
-        const Vec2 content_shift{std::round(dx * rs) / rs, std::round(dy * rs) / rs};
-        std::optional<PaintContext::OffsetScope> content_offset;
-        if (tactile_active && (std::abs(content_shift.x) > 0.001f || std::abs(content_shift.y) > 0.001f)) {
-            content_offset.emplace(context, content_shift);
-        }
-
-        if (child_box) {
-            PaintContext::OffsetScope child_scope(context, child_box->offset());
-            child_box->paint(context);
-        } else {
-            const float box_w = bounds.width();
-            const float box_h = bounds.height();
-            const EdgeInsets pad = style.padding;
-            const float eff_gap = (has_graphic && has_text) ? style.icon_gap : 0.0f;
-            const bool vertical = (cfg.icon_placement == ButtonIconPlacement::Top ||
-                                   cfg.icon_placement == ButtonIconPlacement::Bottom);
-            const float color_opacity = state.is_disabled ? 0.36f : 1.0f;
-
-            const bool multi_line = !m_wrapped_lines.empty();
-            float text_w = 0.0f;
-            float text_h = 0.0f;
-            float line_h = m_cached_line_height;
-            if (has_text) {
-                if (multi_line) {
-                    if (line_h <= 0.0f) {
-                        line_h = TextMeasure::measure({}, style.font_size).y;
-                    }
-                    for (const auto& line : m_wrapped_lines) {
-                        if (!line.empty()) {
-                            text_w = std::max(text_w, TextMeasure::measure_width(line, style.font_size));
-                        }
-                    }
-                    text_h = line_h * static_cast<float>(m_wrapped_lines.size());
-                } else {
-                    const Vec2 measured = TextMeasure::measure(data.text, style.font_size);
-                    text_w = measured.x;
-                    text_h = measured.y;
-                    line_h = measured.y;
-                }
-            }
-
-            const float total_w = vertical
-                ? std::max(graphic.width, text_w)
-                : (graphic.width + eff_gap + text_w);
-            const float total_h = vertical
-                ? (graphic.height + eff_gap + text_h)
-                : std::max(graphic.height, text_h);
-
-            const float avail_left = pad.left + style.border_width;
-            const float avail_top = pad.top + style.border_width;
-            const float avail_w = std::max(0.0f, box_w - pad.horizontal() - style.border_width * 2.0f);
-            const float avail_h = std::max(0.0f, box_h - pad.vertical() - style.border_width * 2.0f);
-
-            const float block_x = (avail_w >= total_w)
-                ? (avail_left + (avail_w - total_w) * 0.5f)
-                : std::max(2.0f, (box_w - total_w) * 0.5f);
-            const float block_y = (avail_h >= total_h)
-                ? (avail_top + (avail_h - total_h) * 0.5f)
-                : std::max(2.0f, (box_h - total_h) * 0.5f);
-
-            float gx = block_x;
-            float gy = block_y;
-            float tx = block_x;
-            float ty = block_y;
-
-            if (vertical) {
-                gx = block_x + (total_w - graphic.width) * 0.5f;
-                tx = block_x + (total_w - text_w) * 0.5f;
-                if (cfg.icon_placement == ButtonIconPlacement::Top) {
-                    gy = block_y;
-                    ty = block_y + (has_graphic ? (graphic.height + eff_gap) : 0.0f);
-                } else {
-                    ty = block_y;
-                    gy = block_y + (has_text ? (text_h + eff_gap) : 0.0f);
-                }
-            } else {
-                gy = block_y + (total_h - graphic.height) * 0.5f;
-                ty = block_y + (total_h - text_h) * 0.5f;
-                if (cfg.icon_placement == ButtonIconPlacement::Leading) {
-                    gx = block_x;
-                    tx = block_x + (has_graphic ? (graphic.width + eff_gap) : 0.0f);
-                } else {
-                    tx = block_x;
-                    gx = block_x + (has_text ? (text_w + eff_gap) : 0.0f);
-                }
-            }
-
-            if (has_graphic) {
-                const Rect ir = Rect::from_xywh(std::round(gx), std::round(gy), graphic.width, graphic.height);
-                switch (graphic.kind) {
-                    case HyperlinkGraphicKind::SvgFile:
-                        if (cfg.svg_preserve_color) {
-                            SvgEngine::draw_svg_file_color(context, data.svg_file, ir, color_opacity);
-                        } else {
-                            SvgEngine::draw_svg_file(context, data.svg_file, ir, style.text);
-                        }
-                        break;
-                    case HyperlinkGraphicKind::SvgXml:
-                        if (cfg.svg_preserve_color) {
-                            SvgEngine::draw_svg_xml_color(context, data.svg_xml, ir, color_opacity);
-                        } else {
-                            SvgEngine::draw_svg_xml(context, data.svg_xml, ir, style.text);
-                        }
-                        break;
-                    case HyperlinkGraphicKind::SvgPath:
-                        SvgEngine::draw_svg_path(context, data.svg_path, 24.0f, 24.0f, ir, style.text);
-                        break;
-                    case HyperlinkGraphicKind::TextIcon: {
-                        const float icon_fs = (cfg.image_size > 0.0f) ? cfg.image_size : style.font_size;
-                        const Vec2 icon_m = TextMeasure::measure(data.icon, icon_fs);
-                        const float ix = std::round(gx + (graphic.width - icon_m.x) * 0.5f);
-                        const float iy = std::round(gy + (graphic.height - icon_m.y) * 0.5f);
-                        context.draw_text(data.icon, PointF{ix, iy}, icon_fs, style.text);
-                        break;
-                    }
-                    case HyperlinkGraphicKind::None:
-                        break;
-                }
-            }
-
-            if (has_text) {
-                if (multi_line) {
-                    const bool center_lines = !has_graphic || vertical;
-                    for (size_t i = 0; i < m_wrapped_lines.size(); ++i) {
-                        const std::string& line = m_wrapped_lines[i];
-                        if (line.empty()) continue;
-                        const float lw = TextMeasure::measure_width(line, style.font_size);
-                        const float lx = std::round(center_lines ? (tx + (text_w - lw) * 0.5f) : tx);
-                        const float ly = std::round(ty + static_cast<float>(i) * line_h);
-                        context.draw_text(line, PointF{lx, ly}, style.font_size, style.text);
-                        if (style.draw_underline && lw > 1.0f) {
-                            const float uy = std::round((ly + line_h - 1.5f) * rs) / rs;
-                            context.draw_line(PointF{lx, uy}, PointF{lx + lw, uy}, style.text, 1.0f);
-                        }
-                    }
-                } else {
-                    const float rx = std::round(tx);
-                    const float ry = std::round(ty);
-                    context.draw_text(data.text, PointF{rx, ry}, style.font_size, style.text);
-                    if (style.draw_underline && text_w > 1.0f) {
-                        const float uy = std::round((ry + line_h - 1.5f) * rs) / rs;
-                        context.draw_line(PointF{rx, uy}, PointF{rx + text_w, uy}, style.text, 1.0f);
-                    }
-                }
-            }
-        }
-
-        context.pop_clip();
-    }
-}
-
-float FluentHyperlinkButtonStyle::surface_corner_radius(const HyperlinkButtonStyleConfig& cfg,
-                                                        const HyperlinkButtonInteractiveState& state,
-                                                        const Theme& theme) const noexcept {
-    return resolve_tokens(cfg, state, theme).corner_radius;
-}
-
-ResolvedHyperlinkButtonStyle FluentHyperlinkButtonStyle::resolve_tokens(
-    const HyperlinkButtonStyleConfig& cfg,
-    const HyperlinkButtonInteractiveState& state,
-    const Theme& theme) const {
-    return HyperlinkButtonStyleResolver::resolve(cfg, state, theme);
-}
-
-} // namespace ktui
-// ===== END KTUI/src/widgets/hyperlink_button/hyperlink_button_style.cpp =====
-
-// ===== BEGIN KTUI/src/widgets/hyperlink_button/hyperlink_button_logic.cpp =====
-
-#include <cctype>
-#include <cstdlib>
-#include <string_view>
-
-#if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#  include <shellapi.h>
-#  undef min
-#  undef max
-#  undef DrawText
-#  undef CreateWindow
-#  undef LoadImage
-#elif defined(__EMSCRIPTEN__)
-#  include <emscripten.h>
-#elif !defined(__ANDROID__)
-#  include <unistd.h>
-#endif
-
-namespace ktui {
-
-namespace {
-
-bool starts_with_ascii_ci(std::string_view s, std::string_view prefix) noexcept {
-    if (s.size() < prefix.size()) return false;
-    for (size_t i = 0; i < prefix.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(s[i])) !=
-            std::tolower(static_cast<unsigned char>(prefix[i]))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-} // namespace
-
-bool RenderHyperlinkButton::is_safe_system_uri(const std::string& uri) noexcept {
-    if (uri.empty()) return false;
-    return starts_with_ascii_ci(uri, "https://") ||
-           starts_with_ascii_ci(uri, "http://") ||
-           starts_with_ascii_ci(uri, "mailto:") ||
-           starts_with_ascii_ci(uri, "ms-settings:") ||
-           starts_with_ascii_ci(uri, "ms-windows-store:");
-}
-
-bool RenderHyperlinkButton::launch_system_uri(const std::string& uri) {
-    if (!is_safe_system_uri(uri)) {
-        return false;
-    }
-#if defined(_WIN32)
-    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, uri.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return false;
-    std::wstring wuri(static_cast<size_t>(wlen), L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, uri.c_str(), -1, wuri.data(), wlen);
-    INT_PTR res = reinterpret_cast<INT_PTR>(::ShellExecuteW(
-        nullptr, L"open", wuri.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
-    return res > 32;
-#elif defined(__EMSCRIPTEN__)
-    EM_ASM({
-        try {
-            var u = UTF8ToString($0);
-            window.open(u, '_blank', 'noopener,noreferrer');
-        } catch (e) {}
-    }, uri.c_str());
-    return true;
-#elif defined(__APPLE__)
-    pid_t pid = ::fork();
-    if (pid == 0) {
-        ::execlp("open", "open", uri.c_str(), static_cast<char*>(nullptr));
-        ::_exit(127);
-    }
-    return pid > 0;
-#elif !defined(__ANDROID__)
-    pid_t pid = ::fork();
-    if (pid == 0) {
-        ::execlp("xdg-open", "xdg-open", uri.c_str(), static_cast<char*>(nullptr));
-        ::_exit(127);
-    }
-    return pid > 0;
-#else
-    return false;
-#endif
-}
-
-void RenderHyperlinkButton::set_child_box(std::shared_ptr<RenderBox> child) {
-    if (m_child_box == child) return;
-    if (m_child_box) {
-        remove_child(m_child_box.get());
-    }
-    m_child_box = std::move(child);
-    if (m_child_box) {
-        append_child(m_child_box.get());
-    }
-    mark_needs_layout();
-}
-
-InputMessageResult RenderHyperlinkButton::handle_input_message(const InputMessage& msg) {
-    switch (msg.kind) {
-        case InputMessageKind::Pointer:    return route_pointer_input(msg);
-        case InputMessageKind::Keyboard:   return route_keyboard_input(msg);
-        case InputMessageKind::TextInput:  return route_text_input(msg);
-        case InputMessageKind::Focus:      return route_focus_input(msg);
-        case InputMessageKind::Semantics:  return route_semantics_input(msg);
-        case InputMessageKind::SystemBack: return route_system_back_input(msg);
-        case InputMessageKind::DragDrop:   return route_drag_drop_input(msg);
-    }
-    return InputMessageResult::Ignored;
-}
-
-void RenderHyperlinkButton::set_disabled(bool disabled) {
-    m_data.disabled = disabled;
-    if (m_state.is_disabled != disabled) {
-        m_state.is_disabled = disabled;
-        cursor_shape = m_state.is_disabled ? CursorShape::Forbidden : CursorShape::PointingHand;
-        if (m_state.is_disabled) {
-            m_state.is_hovered = false;
-            m_state.is_pressed = false;
-            is_hovered = false;
-            is_active = false;
-            dispatch_style_event(HyperlinkButtonStyleEvent{HyperlinkButtonStyleEvent::Kind::StateReset});
-        }
-        mark_needs_paint();
-    }
-}
-
-void RenderHyperlinkButton::apply_custom_overrides(std::optional<Color> bg,
-                                                   std::optional<Color> hover,
-                                                   std::optional<Color> active,
-                                                   std::optional<Color> txt,
-                                                   std::optional<Color> hover_txt,
-                                                   std::optional<Color> pressed_txt,
-                                                   std::optional<Color> visited_txt,
-                                                   std::optional<Color> border,
-                                                   std::optional<float> h,
-                                                   std::optional<float> radius,
-                                                   std::optional<EdgeInsets> pad,
-                                                   std::optional<float> font_sz,
-                                                   float border_w,
-                                                   bool border_w_explicit) {
-    m_style_config.custom_bg = bg;
-    m_style_config.custom_hover = hover;
-    m_style_config.custom_active = active;
-    m_style_config.custom_text = txt;
-    m_style_config.custom_hover_text = hover_txt;
-    m_style_config.custom_pressed_text = pressed_txt;
-    m_style_config.custom_visited_text = visited_txt;
-    m_style_config.custom_border = border;
-    m_style_config.custom_height = h;
-    m_style_config.custom_radius = radius;
-    m_style_config.custom_padding = pad;
-    m_style_config.custom_font_size = font_sz;
-    m_style_config.border_width = border_w;
-    m_style_config.border_width_explicit = border_w_explicit;
-}
-
-ResolvedHyperlinkButtonStyle RenderHyperlinkButton::resolve_current_style() const {
-    const Theme& theme = ThemeContext::current();
-    return m_style ? m_style->resolve_tokens(m_style_config, m_state, theme)
-                   : HyperlinkButtonStyleResolver::resolve(m_style_config, m_state, theme);
-}
-
-void RenderHyperlinkButton::perform_layout() {
-    if (!m_style) {
-        m_style = StyleRegistry::create<IHyperlinkButtonStyle, FluentHyperlinkButtonStyle>();
-    }
-    m_size = m_style->measure(m_data, m_state, m_style_config,
-                              m_constraints, ThemeContext::current(), m_child_box.get());
-}
-
-void RenderHyperlinkButton::paint(PaintContext& context) {
-    if (!m_style) {
-        m_style = StyleRegistry::create<IHyperlinkButtonStyle, FluentHyperlinkButtonStyle>();
-    }
-    m_style->paint(context, bounds(), m_data, m_state, m_style_config,
-                   ThemeContext::current(), material_override(), m_child_box.get(), *this);
-}
-
-void RenderHyperlinkButton::trigger_activate() {
-    if (m_state.is_disabled) return;
-
-    if (m_data.track_visited && !m_state.is_visited) {
-        m_data.visited = true;
-        m_state.is_visited = true;
-        mark_needs_paint();
-    }
-
-    if (m_on_click) {
-        m_on_click();
-    }
-
-    if (!m_data.navigate_uri.empty()) {
-        if (m_on_navigate) {
-            m_on_navigate(m_data.navigate_uri);
-        } else if (!m_suppress_os_navigation) {
-            launch_system_uri(m_data.navigate_uri);
-        }
-    }
-}
-
-void RenderHyperlinkButton::dispatch_style_event(const HyperlinkButtonStyleEvent& ev) {
-    if (m_style) {
-        m_style->on_event(ev, m_data, m_state, m_style_config, ThemeContext::current(), *this);
-    }
-}
-
-void RenderHyperlinkButton::setup_behavior() {
-    m_tap_recognizer.allow_pointer_predicate = [this](const PointerEvent& ev) {
-        return !m_state.is_disabled && ev.button == PointerButton::Primary;
-    };
-
-    m_tap_recognizer.on_tap_down = [this](const PointerEvent& ev) {
-        m_arena_tap_active = true;
-        m_state.is_pressed = true;
-        is_active = true;
-
-        HyperlinkButtonStyleEvent sev;
-        sev.kind = HyperlinkButtonStyleEvent::Kind::PressDown;
-        sev.local_pos = ev.local_position;
-        sev.bounds_size = m_size;
-        sev.is_touch = ev.is_touch();
-        dispatch_style_event(sev);
-        mark_needs_paint();
-    };
-
-    m_tap_recognizer.on_tap = [this](const PointerEvent& ev) {
-        m_arena_tap_active = false;
-        const bool inside = ev.is_touch()
-            ? touch::expand_hit_rect_for_touch(bounds(), touch::kMinTargetSize).contains(ev.local_position)
-            : bounds().contains(ev.local_position);
-        m_state.is_pressed = false;
-        is_active = false;
-        if (ev.is_touch()) {
-            m_state.is_hovered = false;
-            is_hovered = false;
-        }
-
-        HyperlinkButtonStyleEvent sev;
-        sev.kind = HyperlinkButtonStyleEvent::Kind::PressUp;
-        sev.local_pos = ev.local_position;
-        sev.bounds_size = m_size;
-        sev.is_touch = ev.is_touch();
-        dispatch_style_event(sev);
-        mark_needs_paint();
-
-        if (inside && !m_state.is_disabled) {
-            trigger_activate();
-        }
-    };
-
-    m_tap_recognizer.on_tap_cancel = [this]() {
-        m_arena_tap_active = false;
-        const bool was_pressed = m_state.is_pressed || is_active;
-        m_state.is_pressed = false;
-        is_active = false;
-
-        HyperlinkButtonStyleEvent sev;
-        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerCancel;
-        sev.bounds_size = m_size;
-        dispatch_style_event(sev);
-
-        if (was_pressed) {
-            mark_needs_paint();
-        }
-    };
-    add_recognizer(&m_tap_recognizer);
-
-    on_pointer_enter = [this](PointerEvent& ev) {
-        if (!m_state.is_disabled) {
-            m_state.is_hovered = true;
-            is_hovered = true;
-
-            HyperlinkButtonStyleEvent sev;
-            sev.kind = HyperlinkButtonStyleEvent::Kind::PointerEnter;
-            sev.local_pos = ev.local_position;
-            sev.bounds_size = m_size;
-            sev.is_touch = ev.is_touch();
-            dispatch_style_event(sev);
-            mark_needs_paint();
-        }
-    };
-
-    on_pointer_hover = [this](PointerEvent& ev) {
-        if (!m_state.is_disabled) {
-            HyperlinkButtonStyleEvent sev;
-            sev.kind = HyperlinkButtonStyleEvent::Kind::PointerHover;
-            sev.local_pos = ev.local_position;
-            sev.bounds_size = m_size;
-            sev.is_touch = (ev.device_kind == PointerDeviceKind::Touch);
-            dispatch_style_event(sev);
-        }
-    };
-
-    on_pointer_exit = [this](PointerEvent&) {
-        bool need_paint = false;
-        if (!m_state.is_disabled) {
-            if (m_state.is_hovered || m_state.is_pressed || is_hovered || is_active) {
-                need_paint = true;
-            }
-            m_state.is_hovered = false;
-            m_state.is_pressed = false;
-            is_hovered = false;
-            is_active = false;
-        }
-        HyperlinkButtonStyleEvent sev;
-        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerExit;
-        sev.bounds_size = m_size;
-        dispatch_style_event(sev);
-        if (need_paint) {
-            mark_needs_paint();
-        }
-    };
-
-    on_pointer_cancel = [this](PointerEvent&) {
-        m_arena_tap_active = false;
-        const bool need_paint = m_state.is_pressed || m_state.is_hovered;
-        m_state.is_pressed = false;
-        m_state.is_hovered = false;
-        is_hovered = false;
-        is_active = false;
-
-        HyperlinkButtonStyleEvent sev;
-        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerCancel;
-        sev.bounds_size = m_size;
-        dispatch_style_event(sev);
-        if (need_paint) {
-            mark_needs_paint();
-        }
-    };
-
-    on_pointer_down = [this](PointerEvent& ev) {
-        if (m_arena_tap_active) return;
-        if (!m_state.is_disabled && ev.button == PointerButton::Primary) {
-            m_state.is_pressed = true;
-            is_active = true;
-
-            HyperlinkButtonStyleEvent sev;
-            sev.kind = HyperlinkButtonStyleEvent::Kind::PressDown;
-            sev.local_pos = ev.local_position;
-            sev.bounds_size = m_size;
-            sev.is_touch = ev.is_touch();
-            dispatch_style_event(sev);
-            mark_needs_paint();
-        }
-    };
-
-    on_pointer_up = [this](PointerEvent& ev) {
-        if (m_arena_tap_active) return;
-        if (!m_state.is_disabled && ev.button == PointerButton::Primary) {
-            const bool inside = ev.is_touch()
-                ? touch::expand_hit_rect_for_touch(bounds(), touch::kMinTargetSize).contains(ev.local_position)
-                : m_state.is_hovered;
-            const bool should_click = (m_state.is_pressed && inside);
-            m_state.is_pressed = false;
-            is_active = false;
-
-            HyperlinkButtonStyleEvent sev;
-            sev.kind = HyperlinkButtonStyleEvent::Kind::PressUp;
-            sev.local_pos = ev.local_position;
-            sev.bounds_size = m_size;
-            sev.is_touch = ev.is_touch();
-            dispatch_style_event(sev);
-            mark_needs_paint();
-
-            if (should_click) {
-                trigger_activate();
-            }
-        }
-    };
-
-    on_focus = [this](FocusEvent& ev) {
-        m_state.is_focused = ev.gained_focus;
-        HyperlinkButtonStyleEvent sev;
-        sev.kind = HyperlinkButtonStyleEvent::Kind::FocusChanged;
-        sev.gained_focus = ev.gained_focus;
-        sev.bounds_size = m_size;
-        dispatch_style_event(sev);
-        mark_needs_paint();
-    };
-
-    on_key_event = [this](const KeyEvent& ev) -> KeyEventResult {
-        if (!m_state.is_disabled && ev.is_down()) {
-            if (ev.logical_key == LogicalKey::space ||
-                ev.logical_key == LogicalKey::enter ||
-                ev.logical_key == LogicalKey::numpad_enter) {
-                HyperlinkButtonStyleEvent sev;
-                sev.kind = HyperlinkButtonStyleEvent::Kind::Activate;
-                sev.bounds_size = m_size;
-                dispatch_style_event(sev);
-                mark_needs_paint();
-                trigger_activate();
-                return KeyEventResult::Handled;
-            }
-        }
-        return KeyEventResult::Ignored;
-    };
-}
-
-} // namespace ktui
-// ===== END KTUI/src/widgets/hyperlink_button/hyperlink_button_logic.cpp =====
-
 #if defined(_WIN32)
 #  undef min
 #  undef max
@@ -25906,18 +24944,320 @@ void RenderComboBox::set_selected_index(int idx, bool notify) {
     if (clamped >= 0 && m_data.items[static_cast<size_t>(clamped)].disabled()) {
         return;
     }
-    if (m_data.selected_index != clamped) {
-        m_data.selected_index = clamped;
-        if (notify && m_on_change) {
-            m_on_change(m_data.selected_index, selected_label());
+    const bool idx_changed = (m_data.selected_index != clamped);
+    m_data.selected_index = clamped;
+
+    bool text_changed = false;
+    if (m_data.is_editable && clamped >= 0) {
+        const std::string& lbl = m_data.items[static_cast<size_t>(clamped)].label();
+        if (m_data.text != lbl) {
+            m_data.text = lbl;
+            text_changed = true;
         }
+        if (m_input) {
+            m_input->set_text(m_data.text);
+            m_input->set_cursor_index(m_data.text.size());
+        }
+    }
+
+    if (idx_changed && notify && m_on_change) {
+        m_on_change(m_data.selected_index, selected_label());
+    }
+    if (text_changed && notify && m_on_text_changed) {
+        m_on_text_changed(m_data.text);
+    }
+    if (idx_changed || text_changed) {
         mark_needs_paint();
     }
 }
 
+void RenderComboBox::set_text(const std::string& text, bool notify) {
+    if (m_data.text == text) {
+        if (m_data.is_editable && m_input && m_input->text() != text) {
+            m_input->set_text(text);
+        }
+        return;
+    }
+    m_data.text = text;
+    if (m_data.is_editable && m_input) {
+        m_input->set_text(m_data.text);
+        m_input->set_cursor_index(m_data.text.size());
+    }
+    int matched = -1;
+    for (size_t i = 0; i < m_data.items.size(); ++i) {
+        if (m_data.items[i].label() == m_data.text) {
+            matched = static_cast<int>(i);
+            break;
+        }
+    }
+    m_data.selected_index = matched;
+    if (notify && m_on_text_changed) {
+        m_on_text_changed(m_data.text);
+    }
+    mark_needs_paint();
+}
+
+void RenderComboBox::set_editable(bool editable) {
+    if (m_data.is_editable == editable) return;
+    m_data.is_editable = editable;
+    m_state.is_editable = editable;
+    if (editable) {
+        if (m_data.text.empty() && m_data.selected_index >= 0 &&
+            m_data.selected_index < static_cast<int>(m_data.items.size())) {
+            m_data.text = m_data.items[static_cast<size_t>(m_data.selected_index)].label();
+        }
+        is_focusable = false;
+        cursor_shape = CursorShape::IBeam;
+        attach_editable_input();
+    } else {
+        detach_editable_input();
+        m_state.is_chevron_hovered = false;
+        m_state.is_chevron_pressed = false;
+        is_focusable = !m_state.is_disabled;
+        cursor_shape = m_state.is_disabled ? CursorShape::Forbidden : CursorShape::PointingHand;
+    }
+    mark_needs_layout();
+    mark_needs_paint();
+}
+
+void RenderComboBox::attach_editable_input() {
+    if (!m_input) {
+        m_input = make_render_node<RenderTextBox>();
+        append_child(m_input.get());
+        setup_editable_input_bridge();
+    }
+    sync_editable_input();
+}
+
+void RenderComboBox::detach_editable_input() {
+    if (m_input) {
+        m_input->remove_recognizer(&m_chevron_tap);
+        m_input->set_touch_tap_exclude_predicate(nullptr);
+        m_input->set_on_change(nullptr);
+        m_input->on_pointer_hover = nullptr;
+        m_input->on_pointer_exit = nullptr;
+        m_input->on_pointer_down = nullptr;
+        m_input->on_pointer_up = nullptr;
+        m_input->on_pointer_cancel = nullptr;
+        m_input->on_focus = nullptr;
+        m_input->on_key_event = nullptr;
+        if (m_input->parent() == this) {
+            remove_child(m_input.get());
+        }
+        m_input.reset();
+    }
+}
+
+void RenderComboBox::sync_editable_input() {
+    if (!m_input) return;
+    auto alive = alive_token();
+    const float h = (m_style_config.height > 0.0f) ? m_style_config.height : 32.0f;
+    const float fsz = (m_style_config.font_size > 0.0f) ? m_style_config.font_size : 13.0f;
+    m_input->set_properties(
+        m_data.text, m_data.placeholder,
+        h, 4.0f,
+        EdgeInsets{6.0f, 34.0f, 6.0f, 10.0f},
+        Color{-1, -1, -1, -1}, Color{-1, -1, -1, -1}, Color{-1, -1, -1, -1},
+        Color{-1, -1, -1, -1}, Color{-1, -1, -1, -1}, fsz,
+        [this, alive](const std::string& updated) {
+            if (auto g = alive.lock(); !g || !*g) return;
+            m_data.text = updated;
+            int matched = -1;
+            for (size_t i = 0; i < m_data.items.size(); ++i) {
+                if (m_data.items[i].label() == m_data.text) {
+                    matched = static_cast<int>(i);
+                    break;
+                }
+            }
+            m_data.selected_index = matched;
+            if (m_on_text_changed) {
+                m_on_text_changed(m_data.text);
+            }
+        },
+        [this, alive](const std::string& submitted) {
+            if (auto g = alive.lock(); !g || !*g) return;
+            m_data.text = submitted;
+            close_popup(true);
+            if (m_on_submit) {
+                m_on_submit(m_data.text);
+            }
+        });
+    m_input->set_disabled(m_state.is_disabled);
+}
+
+void RenderComboBox::setup_editable_input_bridge() {
+    if (!m_input) return;
+    auto alive = alive_token();
+    auto orig_hover = m_input->on_pointer_hover;
+    auto orig_exit = m_input->on_pointer_exit;
+    auto orig_down = m_input->on_pointer_down;
+    auto orig_up = m_input->on_pointer_up;
+    auto orig_cancel = m_input->on_pointer_cancel;
+    auto orig_focus = m_input->on_focus;
+    auto orig_key = m_input->on_key_event;
+
+    auto hit_chevron = [this, alive](const PointerEvent& e) -> bool {
+        if (auto g = alive.lock(); !g || !*g) return false;
+        if (m_state.is_disabled || e.button != PointerButton::Primary) return false;
+        const Rect hit = e.is_touch()
+            ? touch::expand_hit_rect(chevron_btn_rect(), touch::kCompactTargetSize)
+            : chevron_btn_rect();
+        return hit.contains(e.local_position);
+    };
+
+    m_input->on_pointer_hover = [this, alive, orig_hover](PointerEvent& e) {
+        if (auto g = alive.lock(); !g || !*g) return;
+        if (!m_state.is_disabled && !e.is_touch()) {
+            const bool hc = chevron_btn_rect().contains(e.local_position);
+            m_input->cursor_shape = hc ? CursorShape::PointingHand : CursorShape::IBeam;
+            if (m_state.is_chevron_hovered != hc) {
+                m_state.is_chevron_hovered = hc;
+                mark_needs_paint();
+            }
+        }
+        if (orig_hover) orig_hover(e);
+    };
+
+    m_input->on_pointer_exit = [this, alive, orig_exit](PointerEvent& e) {
+        if (auto g = alive.lock(); !g || !*g) return;
+        if (m_state.is_chevron_hovered || m_state.is_chevron_pressed) {
+            m_state.is_chevron_hovered = false;
+            m_state.is_chevron_pressed = false;
+            mark_needs_paint();
+        }
+        if (orig_exit) orig_exit(e);
+    };
+
+    m_input->set_touch_tap_exclude_predicate([hit_chevron](const PointerEvent& e) {
+        return hit_chevron(e);
+    });
+    m_chevron_tap.allow_pointer_predicate = [hit_chevron](const PointerEvent& e) {
+        return hit_chevron(e);
+    };
+    m_chevron_tap.on_tap_down = [this, alive](const PointerEvent& e) {
+        if (auto g = alive.lock(); !g || !*g) return;
+        m_arena_chevron_active = true;
+        const auto now = std::chrono::steady_clock::now();
+        if (m_last_dismiss_time.time_since_epoch().count() != 0 &&
+            std::chrono::duration<float>(now - m_last_dismiss_time).count() < 0.06f) {
+            m_suppress_next_open = true;
+            return;
+        }
+        m_suppress_next_open = false;
+        m_state.is_chevron_pressed = true;
+        if (!e.is_touch()) {
+            toggle_popup();
+        }
+        mark_needs_paint();
+    };
+    m_chevron_tap.on_tap = [this, alive](const PointerEvent& e) {
+        if (auto g = alive.lock(); !g || !*g) return;
+        m_arena_chevron_active = false;
+        m_state.is_chevron_pressed = false;
+        if (e.is_touch() && !m_suppress_next_open && !m_state.is_disabled) {
+            toggle_popup();
+        }
+        m_suppress_next_open = false;
+        mark_needs_paint();
+    };
+    m_chevron_tap.on_tap_cancel = [this, alive]() {
+        if (auto g = alive.lock(); !g || !*g) return;
+        m_arena_chevron_active = false;
+        m_suppress_next_open = false;
+        m_state.is_chevron_pressed = false;
+        mark_needs_paint();
+    };
+    m_input->add_recognizer(&m_chevron_tap);
+
+    m_input->on_pointer_down = [this, alive, orig_down, hit_chevron](PointerEvent& e) {
+        if (auto g = alive.lock(); !g || !*g) return;
+        if (m_state.is_disabled || m_arena_chevron_active) return;
+        if (e.button == PointerButton::Primary && !e.is_touch() && hit_chevron(e)) {
+            const auto now = std::chrono::steady_clock::now();
+            if (m_last_dismiss_time.time_since_epoch().count() != 0 &&
+                std::chrono::duration<float>(now - m_last_dismiss_time).count() < 0.06f) {
+                return;
+            }
+            m_state.is_chevron_pressed = true;
+            toggle_popup();
+            mark_needs_paint();
+            return;
+        }
+        if (orig_down) orig_down(e);
+    };
+
+    m_input->on_pointer_up = [this, alive, orig_up](PointerEvent& e) {
+        if (auto g = alive.lock(); !g || !*g) return;
+        if (m_state.is_chevron_pressed) {
+            m_state.is_chevron_pressed = false;
+            mark_needs_paint();
+        }
+        if (orig_up) orig_up(e);
+    };
+
+    m_input->on_pointer_cancel = [this, alive, orig_cancel](PointerEvent& e) {
+        if (auto g = alive.lock(); !g || !*g) return;
+        m_arena_chevron_active = false;
+        m_state.is_chevron_hovered = false;
+        m_state.is_chevron_pressed = false;
+        mark_needs_paint();
+        if (orig_cancel) orig_cancel(e);
+    };
+
+    m_input->on_focus = [this, alive, orig_focus](FocusEvent& e) {
+        if (auto g = alive.lock(); !g || !*g) return;
+        if (orig_focus) orig_focus(e);
+        if (auto g2 = alive.lock(); !g2 || !*g2) return;
+        m_state.is_focused = e.gained_focus;
+        if (!e.gained_focus && m_state.is_open) {
+            close_popup();
+        }
+        mark_needs_paint();
+    };
+
+    m_input->on_key_event = [this, alive, orig_key](const KeyEvent& e) -> KeyEventResult {
+        if (auto g = alive.lock(); !g || !*g) return KeyEventResult::Ignored;
+        if (m_state.is_disabled) return KeyEventResult::Ignored;
+        if (e.is_down_or_repeat()) {
+            if (e.logical_key == LogicalKey::f4 ||
+                (e.modifiers.alt && (e.logical_key == LogicalKey::arrow_down || e.logical_key == LogicalKey::arrow_up))) {
+                toggle_popup();
+                return KeyEventResult::Handled;
+            }
+            if (e.logical_key == LogicalKey::arrow_down) {
+                if (!m_state.is_open) {
+                    open_popup();
+                } else {
+                    step_selection(+1);
+                }
+                return KeyEventResult::Handled;
+            }
+            if (e.logical_key == LogicalKey::arrow_up) {
+                if (m_state.is_open) {
+                    step_selection(-1);
+                    return KeyEventResult::Handled;
+                }
+                if (!m_data.items.empty()) {
+                    step_selection(-1);
+                    return KeyEventResult::Handled;
+                }
+            }
+            if (e.logical_key == LogicalKey::escape && m_state.is_open) {
+                close_popup();
+                return KeyEventResult::Handled;
+            }
+            if (e.logical_key == LogicalKey::tab && m_state.is_open) {
+                close_popup();
+                return KeyEventResult::Ignored;
+            }
+        }
+        return orig_key ? orig_key(e) : KeyEventResult::Ignored;
+    };
+}
+
 void RenderComboBox::set_dimensions(float w, float h, float item_h, float font_sz, int max_vis, float max_dd_h) {
     bool layout_changed = false;
-    if (w > 0.0f && std::abs(m_style_config.width - w) > 0.001f) {
+    if (w >= 0.0f && std::abs(m_style_config.width - w) > 0.001f) {
         m_style_config.width = w;
         layout_changed = true;
     }
@@ -25929,6 +25269,9 @@ void RenderComboBox::set_dimensions(float w, float h, float item_h, float font_s
     if (font_sz > 0.0f) m_style_config.font_size = font_sz;
     if (max_vis > 0) m_style_config.max_visible_items = max_vis;
     if (max_dd_h > 0.0f) m_style_config.max_dropdown_height = max_dd_h;
+    if (m_data.is_editable && m_input) {
+        sync_editable_input();
+    }
     if (layout_changed) {
         mark_needs_layout();
     }
@@ -25938,8 +25281,12 @@ void RenderComboBox::set_disabled(bool disabled) {
     if (m_state.is_disabled != disabled) {
         m_state.is_disabled = disabled;
         m_data.disabled = disabled;
-        is_focusable = !disabled;
-        cursor_shape = disabled ? CursorShape::Forbidden : CursorShape::PointingHand;
+        is_focusable = !disabled && !m_data.is_editable;
+        cursor_shape = disabled ? CursorShape::Forbidden
+                                : (m_data.is_editable ? CursorShape::IBeam : CursorShape::PointingHand);
+        if (m_input) {
+            m_input->set_disabled(disabled);
+        }
         if (disabled) {
             close_popup(true);
             dispatch_style_event(ComboBoxStyleEvent{ComboBoxStyleEvent::Kind::StateReset});
@@ -26003,6 +25350,11 @@ void RenderComboBox::open_popup() {
                 set_selected_index(chosen_idx, true);
                 if (auto g2 = alive.lock(); !g2 || !*g2) return;
                 close_popup(false);
+                if (m_data.is_editable && m_input) {
+                    if (Window* active = Window::active_window()) {
+                        active->focus_manager().request_focus(m_input.get(), false);
+                    }
+                }
             });
 
         m_popup_weak = popup;
@@ -26095,11 +25447,19 @@ void RenderComboBox::perform_layout() {
         m_style = std::shared_ptr<IComboBoxStyle>(StyleRegistry::create<IComboBoxStyle, FluentComboBoxStyle>());
     }
     set_size(m_style->measure(m_data, m_state, m_style_config, m_constraints, ThemeContext::current()));
+    if (m_data.is_editable && m_input) {
+        m_input->layout(BoxConstraints::tight(size()), false);
+        m_input->set_offset(Vec2{0.0f, 0.0f});
+    }
 }
 
 void RenderComboBox::paint(PaintContext& ctx) {
     if (!m_style) {
         m_style = std::shared_ptr<IComboBoxStyle>(StyleRegistry::create<IComboBoxStyle, FluentComboBoxStyle>());
+    }
+    if (m_data.is_editable && m_input) {
+        PaintContext::OffsetScope scope(ctx, m_input->offset());
+        m_input->paint(ctx);
     }
     m_style->paint_trigger(ctx, bounds(), m_data, m_state, m_style_config, ThemeContext::current(), *this);
 }
@@ -26126,11 +25486,13 @@ void RenderComboBox::step_selection(int delta) {
 
 void RenderComboBox::setup_behavior() {
     on_pointer_enter = [this](PointerEvent&) {
+        if (m_data.is_editable) return;
         m_state.is_hovered = true;
         mark_needs_paint();
     };
 
     on_pointer_hover = [this](PointerEvent& e) {
+        if (m_data.is_editable) return;
         if (!m_state.is_disabled) {
             dispatch_style_event(ComboBoxStyleEvent{
                 ComboBoxStyleEvent::Kind::PointerHover,
@@ -26141,6 +25503,7 @@ void RenderComboBox::setup_behavior() {
     };
 
     on_pointer_exit = [this](PointerEvent&) {
+        if (m_data.is_editable) return;
         m_state.is_hovered = false;
         m_state.is_pressed = false;
         dispatch_style_event(ComboBoxStyleEvent{ComboBoxStyleEvent::Kind::PointerExit});
@@ -26148,7 +25511,7 @@ void RenderComboBox::setup_behavior() {
     };
 
     m_tap.allow_pointer_predicate = [this](const PointerEvent& e) {
-        return !m_state.is_disabled && e.button == PointerButton::Primary;
+        return !m_state.is_disabled && !m_data.is_editable && e.button == PointerButton::Primary;
     };
     m_tap.on_tap_down = [this](const PointerEvent& e) {
         m_arena_tap_active = true;
@@ -26202,6 +25565,7 @@ void RenderComboBox::setup_behavior() {
     };
 
     on_pointer_down = [this](PointerEvent&) {
+        if (m_data.is_editable) return;
         if (m_arena_tap_active) return;
         if (m_state.is_disabled) return;
         const auto now = std::chrono::steady_clock::now();
@@ -26216,6 +25580,7 @@ void RenderComboBox::setup_behavior() {
     };
 
     on_pointer_up = [this](PointerEvent&) {
+        if (m_data.is_editable) return;
         if (m_arena_tap_active) return;
         if (m_state.is_pressed) {
             m_state.is_pressed = false;
@@ -26502,7 +25867,10 @@ Vec2 FluentComboBoxStyle::measure(const ComboBoxData&,
                                   const ComboBoxStyleConfig& cfg,
                                   const BoxConstraints& constraints,
                                   const Theme&) {
-    const float w = constraints.constrain_width(cfg.width > 0.0f ? cfg.width : 180.0f);
+    const float desired_w = (cfg.width > 0.0f)
+        ? cfg.width
+        : (std::isfinite(constraints.max_width) ? constraints.max_width : 180.0f);
+    const float w = constraints.constrain_width(desired_w);
     const float h = constraints.constrain_height(cfg.height > 0.0f ? cfg.height : 32.0f);
     return Vec2{w, h};
 }
@@ -26519,41 +25887,54 @@ void FluentComboBoxStyle::paint_trigger(PaintContext& ctx,
     const float box_w = bounds.width();
     const float box_h = bounds.height();
     const ResolvedComboBoxStyle style = ComboBoxStyleResolver::resolve(cfg, state, theme);
-    const Rect box_rect = Rect::from_xywh(0.0f, 0.0f, box_w, box_h);
 
-    ctx.draw_rect(box_rect, style.background, style.corner_radius, 0.0f);
-    if (style.border.a > 0.001f) {
-        ctx.draw_rect(box_rect, style.border, style.corner_radius, style.border_width);
+    if (data.is_editable) {
+        // Editable ComboBox: inner RenderTextBox paints the input chrome & text;
+        // style paints only the right-side dropdown button highlight + chevron.
+        if (!state.is_disabled && (state.is_chevron_hovered || state.is_chevron_pressed || state.is_open)) {
+            const Rect btn_rect = Rect::from_xywh(std::max(0.0f, box_w - 30.0f), 3.0f, 27.0f, std::max(0.0f, box_h - 6.0f));
+            const Color btn_bg = (state.is_chevron_pressed || state.is_open)
+                ? (theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.045f} : Color{0.0f, 0.0f, 0.0f, 0.045f})
+                : (theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.075f} : Color{0.0f, 0.0f, 0.0f, 0.038f});
+            ctx.draw_rect(btn_rect, btn_bg, 3.0f, 0.0f);
+        }
+    } else {
+        const Rect box_rect = Rect::from_xywh(0.0f, 0.0f, box_w, box_h);
+
+        ctx.draw_rect(box_rect, style.background, style.corner_radius, 0.0f);
+        if (style.border.a > 0.001f) {
+            ctx.draw_rect(box_rect, style.border, style.corner_radius, style.border_width);
+        }
+        if (!state.is_disabled && style.bottom_border.a > 0.001f) {
+            const float line_x = style.corner_radius;
+            const float line_w = std::max(0.0f, box_w - style.corner_radius * 2.0f);
+            ctx.draw_rect(Rect::from_xywh(line_x, box_h - 1.0f, line_w, 1.0f), style.bottom_border, 0.0f, 0.0f);
+        }
+
+        if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) && m_reveal_active && !state.is_disabled) {
+            const Color surf = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.10f} : Color{0.0f, 0.0f, 0.0f, 0.055f};
+            const Color edge = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.32f} : Color{0.0f, 0.0f, 0.0f, 0.22f};
+            ctx.draw_pointer_reveal(box_rect, m_reveal_pos, 68.0f, surf, edge, style.corner_radius, style.border_width);
+        }
+
+        const bool has_selection =
+            (data.selected_index >= 0 && data.selected_index < static_cast<int>(data.items.size()));
+        const std::string& display_text = has_selection
+            ? data.items[static_cast<size_t>(data.selected_index)].label()
+            : data.placeholder;
+        const Color text_col = has_selection ? style.text : style.placeholder_text;
+
+        const float text_clip_w = std::max(0.0f, box_w - style.padding_x - 28.0f);
+        if (text_clip_w > 1.0f && !display_text.empty()) {
+            ctx.push_clip(Rect::from_xywh(style.padding_x, 0.0f, text_clip_w, box_h), 0.0f);
+            const Vec2 text_sz = TextMeasure::measure(display_text, style.font_size);
+            const float ty = (box_h - text_sz.y) * 0.5f;
+            ctx.draw_text(display_text, PointF{style.padding_x, ty}, style.font_size, text_col);
+            ctx.pop_clip();
+        }
     }
-    if (!state.is_disabled && style.bottom_border.a > 0.001f) {
-        const float line_x = style.corner_radius;
-        const float line_w = std::max(0.0f, box_w - style.corner_radius * 2.0f);
-        ctx.draw_rect(Rect::from_xywh(line_x, box_h - 1.0f, line_w, 1.0f), style.bottom_border, 0.0f, 0.0f);
-    }
 
-    if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) && m_reveal_active && !state.is_disabled) {
-        const Color surf = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.10f} : Color{0.0f, 0.0f, 0.0f, 0.055f};
-        const Color edge = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.32f} : Color{0.0f, 0.0f, 0.0f, 0.22f};
-        ctx.draw_pointer_reveal(box_rect, m_reveal_pos, 68.0f, surf, edge, style.corner_radius, style.border_width);
-    }
-
-    const bool has_selection =
-        (data.selected_index >= 0 && data.selected_index < static_cast<int>(data.items.size()));
-    const std::string& display_text = has_selection
-        ? data.items[static_cast<size_t>(data.selected_index)].label()
-        : data.placeholder;
-    const Color text_col = has_selection ? style.text : style.placeholder_text;
-
-    const float text_clip_w = std::max(0.0f, box_w - style.padding_x - 28.0f);
-    if (text_clip_w > 1.0f && !display_text.empty()) {
-        ctx.push_clip(Rect::from_xywh(style.padding_x, 0.0f, text_clip_w, box_h), 0.0f);
-        const Vec2 text_sz = TextMeasure::measure(display_text, style.font_size);
-        const float ty = (box_h - text_sz.y) * 0.5f;
-        ctx.draw_text(display_text, PointF{style.padding_x, ty}, style.font_size, text_col);
-        ctx.pop_clip();
-    }
-
-    const float cx = box_w - 15.0f;
+    const float cx = box_w - 16.0f;
     const float cy = box_h * 0.5f + m_chevron_offset;
     const float half_w = 3.8f;
     const float half_h = 2.0f;
@@ -27477,6 +26858,7 @@ Vec2 RenderContentDialog::compute_size() {
         const float dlg_w = std::clamp(m_style_config.width > 0.0f ? m_style_config.width : 420.0f, min_w, max_w);
         const float inner_w = std::max(80.0f, dlg_w - 48.0f);
 
+        // Estimate top offset of custom content below title + optional text content
         ContentDialogStyleConfig text_only_cfg = m_style_config;
         text_only_cfg.content_widget_height = 0.0f;
         float top_y = 24.0f + (m_data.title.empty() ? 0.0f : 32.0f);
@@ -28331,134 +27713,37 @@ void RenderDataGrid::reset_rows(std::vector<std::vector<std::string>> rows) {
 }
 
 void RenderDataGrid::set_tree_rows(std::vector<DataGridRow> tree_rows) {
-    // Preserve selection by stable DataGridRow::id() across live 1-second updates
-    std::vector<std::string> prev_selected_ids;
-    std::string prev_primary_id;
-    if (m_selected_count > 0 && !m_tree_rows.empty()) {
-        std::vector<std::string> old_flat_ids;
-        old_flat_ids.reserve(m_rows.size());
-        auto collect_ids = [&](auto& self, const std::vector<DataGridRow>& nodes, std::vector<size_t>& p) -> void {
-            for (size_t i = 0; i < nodes.size(); ++i) {
-                const auto& r = nodes[i];
-                p.push_back(i);
-                old_flat_ids.push_back(r.id());
-                const std::string ak = row_anim_key(r, p);
-                const float anim = !r.children().empty() ? get_expand_anim(ak, r.is_expanded()) : 0.0f;
-                if (!r.children().empty() && (r.is_expanded() || anim > 0.01f)) {
-                    self(self, r.children(), p);
-                }
-                p.pop_back();
-            }
-        };
-        std::vector<size_t> tmp_p;
-        collect_ids(collect_ids, m_tree_rows, tmp_p);
-        for (size_t i = 0; i < m_selected_mask.size() && i < old_flat_ids.size(); ++i) {
-            if (m_selected_mask[i] && !old_flat_ids[i].empty()) {
-                prev_selected_ids.push_back(old_flat_ids[i]);
-            }
-        }
-        if (m_selected_orig_row >= 0 && static_cast<size_t>(m_selected_orig_row) < old_flat_ids.size()) {
-            prev_primary_id = old_flat_ids[static_cast<size_t>(m_selected_orig_row)];
-        }
-    }
-
     m_tree_rows = std::move(tree_rows);
     m_expand_anim.clear();
     std::vector<size_t> path;
     sync_expand_anim_targets(m_tree_rows, path, true);
     m_expand_anim_active = false;
-    flatten_tree_rows(false);
-
-    if (!prev_selected_ids.empty() || !prev_primary_id.empty()) {
-        std::vector<std::string> new_flat_ids;
-        new_flat_ids.reserve(m_rows.size());
-        auto collect_new = [&](auto& self, const std::vector<DataGridRow>& nodes, std::vector<size_t>& p) -> void {
-            for (size_t i = 0; i < nodes.size(); ++i) {
-                const auto& r = nodes[i];
-                p.push_back(i);
-                new_flat_ids.push_back(r.id());
-                const std::string ak = row_anim_key(r, p);
-                const float anim = !r.children().empty() ? get_expand_anim(ak, r.is_expanded()) : 0.0f;
-                if (!r.children().empty() && (r.is_expanded() || anim > 0.01f)) {
-                    self(self, r.children(), p);
-                }
-                p.pop_back();
-            }
-        };
-        std::vector<size_t> tmp_p;
-        collect_new(collect_new, m_tree_rows, tmp_p);
-        for (size_t i = 0; i < new_flat_ids.size() && i < m_selected_mask.size(); ++i) {
-            if (new_flat_ids[i].empty()) continue;
-            for (const auto& sid : prev_selected_ids) {
-                if (new_flat_ids[i] == sid) {
-                    m_selected_mask[i] = true;
-                    ++m_selected_count;
-                    break;
-                }
-            }
-            if (!prev_primary_id.empty() && new_flat_ids[i] == prev_primary_id) {
-                m_selected_orig_row = static_cast<int>(i);
-            }
-        }
-    }
+    flatten_tree_rows(true);
 }
 
 bool RenderDataGrid::select_row_by_id(const std::string& row_id, bool scroll_into_view) {
-    if (row_id.empty() || m_tree_rows.empty()) return false;
-    std::vector<std::string> flat_ids;
-    flat_ids.reserve(m_rows.size());
-    auto collect = [&](auto& self, const std::vector<DataGridRow>& nodes, std::vector<size_t>& p) -> void {
-        for (size_t i = 0; i < nodes.size(); ++i) {
-            const auto& r = nodes[i];
-            p.push_back(i);
-            flat_ids.push_back(r.id());
-            const std::string ak = row_anim_key(r, p);
-            const float anim = !r.children().empty() ? get_expand_anim(ak, r.is_expanded()) : 0.0f;
-            if (!r.children().empty() && (r.is_expanded() || anim > 0.01f)) {
-                self(self, r.children(), p);
+    if (row_id.empty()) return false;
+    for (size_t v = 0; v < m_order.size(); ++v) {
+        const size_t orig = m_order[v];
+        if (orig < m_row_visuals.size() && m_row_visuals[orig].row_id == row_id) {
+            m_selected_mask.assign(m_rows.size(), false);
+            if (orig < m_selected_mask.size()) {
+                m_selected_mask[orig] = true;
+                m_selected_count = 1;
+                m_selected_orig_row = static_cast<int>(orig);
             }
-            p.pop_back();
-        }
-    };
-    std::vector<size_t> tmp_p;
-    collect(collect, m_tree_rows, tmp_p);
-
-    int target_orig = -1;
-    for (size_t i = 0; i < flat_ids.size(); ++i) {
-        if (flat_ids[i] == row_id) {
-            target_orig = static_cast<int>(i);
-            break;
-        }
-    }
-    if (target_orig < 0 || static_cast<size_t>(target_orig) >= m_selected_mask.size()) {
-        return false;
-    }
-
-    m_selected_mask.assign(m_rows.size(), false);
-    m_selected_mask[static_cast<size_t>(target_orig)] = true;
-    m_selected_count = 1;
-    m_selected_orig_row = target_orig;
-
-    if (scroll_into_view) {
-        int vis_idx = -1;
-        for (size_t v = 0; v < m_order.size(); ++v) {
-            if (static_cast<int>(m_order[v]) == target_orig) {
-                vis_idx = static_cast<int>(v);
-                break;
+            if (scroll_into_view) {
+                const float body_h = std::max(0.0f, size().y - header_height());
+                const float target_y = std::max(0.0f, static_cast<float>(v) * m_style_config.row_height - body_h * 0.35f);
+                const float max_s = std::max(0.0f, total_content_height() - body_h);
+                m_scroll.physics().jump_to(std::clamp(target_y, 0.0f, max_s));
             }
-        }
-        if (vis_idx >= 0) {
-            const float rh = (m_style_config.row_height > 0.0f) ? m_style_config.row_height : 28.0f;
-            const float target_y = static_cast<float>(vis_idx) * rh;
-            const float vp_h = std::max(100.0f, size().y - header_height());
-            const float desired = std::max(0.0f, target_y - vp_h * 0.35f);
-            m_scroll.jump_to(desired);
+            if (m_style) m_style->on_selection_changed(*this);
+            mark_needs_paint();
+            return true;
         }
     }
-
-    if (m_style) m_style->on_selection_changed(*this);
-    mark_needs_paint();
-    return true;
+    return false;
 }
 
 std::string RenderDataGrid::row_anim_key(const DataGridRow& r, const std::vector<size_t>& path) {
@@ -28537,12 +27822,22 @@ bool RenderDataGrid::step_expand_animations() {
 void RenderDataGrid::flatten_tree_rows(bool preserve_selection) {
     std::vector<std::vector<size_t>> prev_sel_paths;
     std::vector<size_t> prev_primary_path;
+    std::vector<std::string> prev_sel_ids;
+    std::string prev_primary_id;
     if (preserve_selection) {
         for (size_t i = 0; i < m_selected_mask.size() && i < m_row_paths.size(); ++i) {
-            if (m_selected_mask[i]) prev_sel_paths.push_back(m_row_paths[i]);
+            if (m_selected_mask[i]) {
+                prev_sel_paths.push_back(m_row_paths[i]);
+                if (i < m_row_visuals.size() && !m_row_visuals[i].row_id.empty()) {
+                    prev_sel_ids.push_back(m_row_visuals[i].row_id);
+                }
+            }
         }
         if (m_selected_orig_row >= 0 && static_cast<size_t>(m_selected_orig_row) < m_row_paths.size()) {
             prev_primary_path = m_row_paths[static_cast<size_t>(m_selected_orig_row)];
+            if (static_cast<size_t>(m_selected_orig_row) < m_row_visuals.size()) {
+                prev_primary_id = m_row_visuals[static_cast<size_t>(m_selected_orig_row)].row_id;
+            }
         }
     }
 
@@ -28589,17 +27884,34 @@ void RenderDataGrid::flatten_tree_rows(bool preserve_selection) {
     m_selected_mask.assign(m_rows.size(), false);
     m_selected_count = 0;
     m_selected_orig_row = -1;
-    if (preserve_selection && !prev_sel_paths.empty()) {
+    if (preserve_selection && (!prev_sel_ids.empty() || !prev_sel_paths.empty())) {
         for (size_t i = 0; i < m_row_paths.size(); ++i) {
             if (m_row_visuals[i].collapsing) continue;
-            for (const auto& sp : prev_sel_paths) {
-                if (m_row_paths[i] == sp) {
-                    m_selected_mask[i] = true;
-                    ++m_selected_count;
-                    break;
+            bool matched = false;
+            if (!prev_sel_ids.empty() && !m_row_visuals[i].row_id.empty()) {
+                for (const auto& sid : prev_sel_ids) {
+                    if (m_row_visuals[i].row_id == sid) {
+                        matched = true;
+                        break;
+                    }
+                }
+            } else {
+                for (const auto& sp : prev_sel_paths) {
+                    if (m_row_paths[i] == sp) {
+                        matched = true;
+                        break;
+                    }
                 }
             }
-            if (!prev_primary_path.empty() && m_row_paths[i] == prev_primary_path) {
+            if (matched) {
+                m_selected_mask[i] = true;
+                ++m_selected_count;
+            }
+            if (!prev_primary_id.empty()) {
+                if (m_row_visuals[i].row_id == prev_primary_id) {
+                    m_selected_orig_row = static_cast<int>(i);
+                }
+            } else if (!prev_primary_path.empty() && m_row_paths[i] == prev_primary_path) {
                 m_selected_orig_row = static_cast<int>(i);
             }
         }
@@ -31568,6 +30880,1108 @@ ResolvedHstackStyle HstackStyleResolver::resolve(const Theme& theme) noexcept {
 
 } // namespace ktui
 // ===== END KTUI/src/widgets/hstack/hstack_style.cpp =====
+
+#if defined(_WIN32)
+#  undef min
+#  undef max
+#  undef DrawText
+#  undef CreateWindow
+#  undef LoadImage
+#elif !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#  undef CursorShape
+#  undef None
+#  undef Success
+#  undef Status
+#  undef Bool
+#  undef True
+#  undef False
+#  undef TRUE
+#  undef FALSE
+#  undef Always
+#  undef Above
+#  undef Below
+#  undef TopIf
+#  undef BottomIf
+#  undef Opposite
+#  undef Complex
+#  undef Convex
+#  undef Unsorted
+#  undef FontChange
+#  undef AnyPropertyType
+#  undef CurrentTime
+#  undef NoSymbol
+#  undef RevertToNone
+#  undef RevertToPointerRoot
+#  undef RevertToParent
+#  undef InputOnly
+#  undef InputOutput
+#  undef NormalState
+#  undef IconicState
+#  undef DontCareState
+#  undef ZoomState
+#  undef InactiveState
+#  undef AllocNone
+#  undef AllocAll
+#  undef GrabSuccess
+#  undef GrabModeSync
+#  undef GrabModeAsync
+#  undef PropModeReplace
+#  undef QueuedAfterReading
+#  undef NotifyNormal
+#  undef KeyPress
+#  undef KeyRelease
+#  undef ButtonPress
+#  undef ButtonRelease
+#  undef MotionNotify
+#  undef EnterNotify
+#  undef LeaveNotify
+#  undef FocusIn
+#  undef FocusOut
+#  undef KeymapNotify
+#  undef Expose
+#  undef CreateNotify
+#  undef DestroyNotify
+#  undef UnmapNotify
+#  undef MapNotify
+#  undef ConfigureNotify
+#  undef PropertyNotify
+#  undef SelectionNotify
+#  undef SelectionRequest
+#  undef ClientMessage
+#  undef GenericEvent
+#endif
+
+// ===== BEGIN KTUI/src/widgets/hyperlink_button/hyperlink_button_logic.cpp =====
+
+#include <cctype>
+#include <cstdlib>
+#include <string_view>
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <shellapi.h>
+#  undef min
+#  undef max
+#  undef DrawText
+#  undef CreateWindow
+#  undef LoadImage
+#elif defined(__EMSCRIPTEN__)
+#  include <emscripten.h>
+#elif !defined(__ANDROID__)
+#  include <unistd.h>
+#endif
+
+namespace ktui {
+
+namespace {
+
+bool starts_with_ascii_ci(std::string_view s, std::string_view prefix) noexcept {
+    if (s.size() < prefix.size()) return false;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(s[i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool RenderHyperlinkButton::is_safe_system_uri(const std::string& uri) noexcept {
+    if (uri.empty()) return false;
+    return starts_with_ascii_ci(uri, "https://") ||
+           starts_with_ascii_ci(uri, "http://") ||
+           starts_with_ascii_ci(uri, "mailto:") ||
+           starts_with_ascii_ci(uri, "ms-settings:") ||
+           starts_with_ascii_ci(uri, "ms-windows-store:");
+}
+
+bool RenderHyperlinkButton::launch_system_uri(const std::string& uri) {
+    if (!is_safe_system_uri(uri)) {
+        return false;
+    }
+#if defined(_WIN32)
+    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, uri.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring wuri(static_cast<size_t>(wlen), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, uri.c_str(), -1, wuri.data(), wlen);
+    INT_PTR res = reinterpret_cast<INT_PTR>(::ShellExecuteW(
+        nullptr, L"open", wuri.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    return res > 32;
+#elif defined(__EMSCRIPTEN__)
+    EM_ASM({
+        try {
+            var u = UTF8ToString($0);
+            window.open(u, '_blank', 'noopener,noreferrer');
+        } catch (e) {}
+    }, uri.c_str());
+    return true;
+#elif defined(__APPLE__)
+    pid_t pid = ::fork();
+    if (pid == 0) {
+        ::execlp("open", "open", uri.c_str(), static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+    return pid > 0;
+#elif !defined(__ANDROID__)
+    pid_t pid = ::fork();
+    if (pid == 0) {
+        ::execlp("xdg-open", "xdg-open", uri.c_str(), static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+    return pid > 0;
+#else
+    return false;
+#endif
+}
+
+void RenderHyperlinkButton::set_child_box(std::shared_ptr<RenderBox> child) {
+    if (m_child_box == child) return;
+    if (m_child_box) {
+        remove_child(m_child_box.get());
+    }
+    m_child_box = std::move(child);
+    if (m_child_box) {
+        append_child(m_child_box.get());
+    }
+    mark_needs_layout();
+}
+
+InputMessageResult RenderHyperlinkButton::handle_input_message(const InputMessage& msg) {
+    switch (msg.kind) {
+        case InputMessageKind::Pointer:    return route_pointer_input(msg);
+        case InputMessageKind::Keyboard:   return route_keyboard_input(msg);
+        case InputMessageKind::TextInput:  return route_text_input(msg);
+        case InputMessageKind::Focus:      return route_focus_input(msg);
+        case InputMessageKind::Semantics:  return route_semantics_input(msg);
+        case InputMessageKind::SystemBack: return route_system_back_input(msg);
+        case InputMessageKind::DragDrop:   return route_drag_drop_input(msg);
+    }
+    return InputMessageResult::Ignored;
+}
+
+void RenderHyperlinkButton::set_disabled(bool disabled) {
+    m_data.disabled = disabled;
+    if (m_state.is_disabled != disabled) {
+        m_state.is_disabled = disabled;
+        cursor_shape = m_state.is_disabled ? CursorShape::Forbidden : CursorShape::PointingHand;
+        if (m_state.is_disabled) {
+            m_state.is_hovered = false;
+            m_state.is_pressed = false;
+            is_hovered = false;
+            is_active = false;
+            dispatch_style_event(HyperlinkButtonStyleEvent{HyperlinkButtonStyleEvent::Kind::StateReset});
+        }
+        mark_needs_paint();
+    }
+}
+
+void RenderHyperlinkButton::apply_custom_overrides(std::optional<Color> bg,
+                                                   std::optional<Color> hover,
+                                                   std::optional<Color> active,
+                                                   std::optional<Color> txt,
+                                                   std::optional<Color> hover_txt,
+                                                   std::optional<Color> pressed_txt,
+                                                   std::optional<Color> visited_txt,
+                                                   std::optional<Color> border,
+                                                   std::optional<float> h,
+                                                   std::optional<float> radius,
+                                                   std::optional<EdgeInsets> pad,
+                                                   std::optional<float> font_sz,
+                                                   float border_w,
+                                                   bool border_w_explicit) {
+    m_style_config.custom_bg = bg;
+    m_style_config.custom_hover = hover;
+    m_style_config.custom_active = active;
+    m_style_config.custom_text = txt;
+    m_style_config.custom_hover_text = hover_txt;
+    m_style_config.custom_pressed_text = pressed_txt;
+    m_style_config.custom_visited_text = visited_txt;
+    m_style_config.custom_border = border;
+    m_style_config.custom_height = h;
+    m_style_config.custom_radius = radius;
+    m_style_config.custom_padding = pad;
+    m_style_config.custom_font_size = font_sz;
+    m_style_config.border_width = border_w;
+    m_style_config.border_width_explicit = border_w_explicit;
+}
+
+ResolvedHyperlinkButtonStyle RenderHyperlinkButton::resolve_current_style() const {
+    const Theme& theme = ThemeContext::current();
+    return m_style ? m_style->resolve_tokens(m_style_config, m_state, theme)
+                   : HyperlinkButtonStyleResolver::resolve(m_style_config, m_state, theme);
+}
+
+void RenderHyperlinkButton::perform_layout() {
+    if (!m_style) {
+        m_style = StyleRegistry::create<IHyperlinkButtonStyle, FluentHyperlinkButtonStyle>();
+    }
+    m_size = m_style->measure(m_data, m_state, m_style_config,
+                              m_constraints, ThemeContext::current(), m_child_box.get());
+}
+
+void RenderHyperlinkButton::paint(PaintContext& context) {
+    if (!m_style) {
+        m_style = StyleRegistry::create<IHyperlinkButtonStyle, FluentHyperlinkButtonStyle>();
+    }
+    m_style->paint(context, bounds(), m_data, m_state, m_style_config,
+                   ThemeContext::current(), material_override(), m_child_box.get(), *this);
+}
+
+void RenderHyperlinkButton::trigger_activate() {
+    if (m_state.is_disabled) return;
+
+    if (m_data.track_visited && !m_state.is_visited) {
+        m_data.visited = true;
+        m_state.is_visited = true;
+        mark_needs_paint();
+    }
+
+    if (m_on_click) {
+        m_on_click();
+    }
+
+    if (!m_data.navigate_uri.empty()) {
+        if (m_on_navigate) {
+            m_on_navigate(m_data.navigate_uri);
+        } else if (!m_suppress_os_navigation) {
+            launch_system_uri(m_data.navigate_uri);
+        }
+    }
+}
+
+void RenderHyperlinkButton::dispatch_style_event(const HyperlinkButtonStyleEvent& ev) {
+    if (m_style) {
+        m_style->on_event(ev, m_data, m_state, m_style_config, ThemeContext::current(), *this);
+    }
+}
+
+void RenderHyperlinkButton::setup_behavior() {
+    m_tap_recognizer.allow_pointer_predicate = [this](const PointerEvent& ev) {
+        return !m_state.is_disabled && ev.button == PointerButton::Primary;
+    };
+
+    m_tap_recognizer.on_tap_down = [this](const PointerEvent& ev) {
+        m_arena_tap_active = true;
+        m_state.is_pressed = true;
+        is_active = true;
+
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PressDown;
+        sev.local_pos = ev.local_position;
+        sev.bounds_size = m_size;
+        sev.is_touch = ev.is_touch();
+        dispatch_style_event(sev);
+        mark_needs_paint();
+    };
+
+    m_tap_recognizer.on_tap = [this](const PointerEvent& ev) {
+        m_arena_tap_active = false;
+        const bool inside = ev.is_touch()
+            ? touch::expand_hit_rect_for_touch(bounds(), touch::kMinTargetSize).contains(ev.local_position)
+            : bounds().contains(ev.local_position);
+        m_state.is_pressed = false;
+        is_active = false;
+        if (ev.is_touch()) {
+            m_state.is_hovered = false;
+            is_hovered = false;
+        }
+
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PressUp;
+        sev.local_pos = ev.local_position;
+        sev.bounds_size = m_size;
+        sev.is_touch = ev.is_touch();
+        dispatch_style_event(sev);
+        mark_needs_paint();
+
+        if (inside && !m_state.is_disabled) {
+            trigger_activate();
+        }
+    };
+
+    m_tap_recognizer.on_tap_cancel = [this]() {
+        m_arena_tap_active = false;
+        const bool was_pressed = m_state.is_pressed || is_active;
+        m_state.is_pressed = false;
+        is_active = false;
+
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerCancel;
+        sev.bounds_size = m_size;
+        dispatch_style_event(sev);
+
+        if (was_pressed) {
+            mark_needs_paint();
+        }
+    };
+    add_recognizer(&m_tap_recognizer);
+
+    on_pointer_enter = [this](PointerEvent& ev) {
+        if (!m_state.is_disabled) {
+            m_state.is_hovered = true;
+            is_hovered = true;
+
+            HyperlinkButtonStyleEvent sev;
+            sev.kind = HyperlinkButtonStyleEvent::Kind::PointerEnter;
+            sev.local_pos = ev.local_position;
+            sev.bounds_size = m_size;
+            sev.is_touch = ev.is_touch();
+            dispatch_style_event(sev);
+            mark_needs_paint();
+        }
+    };
+
+    on_pointer_hover = [this](PointerEvent& ev) {
+        if (!m_state.is_disabled) {
+            HyperlinkButtonStyleEvent sev;
+            sev.kind = HyperlinkButtonStyleEvent::Kind::PointerHover;
+            sev.local_pos = ev.local_position;
+            sev.bounds_size = m_size;
+            sev.is_touch = (ev.device_kind == PointerDeviceKind::Touch);
+            dispatch_style_event(sev);
+        }
+    };
+
+    on_pointer_exit = [this](PointerEvent&) {
+        bool need_paint = false;
+        if (!m_state.is_disabled) {
+            if (m_state.is_hovered || m_state.is_pressed || is_hovered || is_active) {
+                need_paint = true;
+            }
+            m_state.is_hovered = false;
+            m_state.is_pressed = false;
+            is_hovered = false;
+            is_active = false;
+        }
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerExit;
+        sev.bounds_size = m_size;
+        dispatch_style_event(sev);
+        if (need_paint) {
+            mark_needs_paint();
+        }
+    };
+
+    on_pointer_cancel = [this](PointerEvent&) {
+        m_arena_tap_active = false;
+        const bool need_paint = m_state.is_pressed || m_state.is_hovered;
+        m_state.is_pressed = false;
+        m_state.is_hovered = false;
+        is_hovered = false;
+        is_active = false;
+
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::PointerCancel;
+        sev.bounds_size = m_size;
+        dispatch_style_event(sev);
+        if (need_paint) {
+            mark_needs_paint();
+        }
+    };
+
+    on_pointer_down = [this](PointerEvent& ev) {
+        if (m_arena_tap_active) return;
+        if (!m_state.is_disabled && ev.button == PointerButton::Primary) {
+            m_state.is_pressed = true;
+            is_active = true;
+
+            HyperlinkButtonStyleEvent sev;
+            sev.kind = HyperlinkButtonStyleEvent::Kind::PressDown;
+            sev.local_pos = ev.local_position;
+            sev.bounds_size = m_size;
+            sev.is_touch = ev.is_touch();
+            dispatch_style_event(sev);
+            mark_needs_paint();
+        }
+    };
+
+    on_pointer_up = [this](PointerEvent& ev) {
+        if (m_arena_tap_active) return;
+        if (!m_state.is_disabled && ev.button == PointerButton::Primary) {
+            const bool inside = ev.is_touch()
+                ? touch::expand_hit_rect_for_touch(bounds(), touch::kMinTargetSize).contains(ev.local_position)
+                : m_state.is_hovered;
+            const bool should_click = (m_state.is_pressed && inside);
+            m_state.is_pressed = false;
+            is_active = false;
+
+            HyperlinkButtonStyleEvent sev;
+            sev.kind = HyperlinkButtonStyleEvent::Kind::PressUp;
+            sev.local_pos = ev.local_position;
+            sev.bounds_size = m_size;
+            sev.is_touch = ev.is_touch();
+            dispatch_style_event(sev);
+            mark_needs_paint();
+
+            if (should_click) {
+                trigger_activate();
+            }
+        }
+    };
+
+    on_focus = [this](FocusEvent& ev) {
+        m_state.is_focused = ev.gained_focus;
+        HyperlinkButtonStyleEvent sev;
+        sev.kind = HyperlinkButtonStyleEvent::Kind::FocusChanged;
+        sev.gained_focus = ev.gained_focus;
+        sev.bounds_size = m_size;
+        dispatch_style_event(sev);
+        mark_needs_paint();
+    };
+
+    on_key_event = [this](const KeyEvent& ev) -> KeyEventResult {
+        if (!m_state.is_disabled && ev.is_down()) {
+            if (ev.logical_key == LogicalKey::space ||
+                ev.logical_key == LogicalKey::enter ||
+                ev.logical_key == LogicalKey::numpad_enter) {
+                HyperlinkButtonStyleEvent sev;
+                sev.kind = HyperlinkButtonStyleEvent::Kind::Activate;
+                sev.bounds_size = m_size;
+                dispatch_style_event(sev);
+                mark_needs_paint();
+                trigger_activate();
+                return KeyEventResult::Handled;
+            }
+        }
+        return KeyEventResult::Ignored;
+    };
+}
+
+} // namespace ktui
+// ===== END KTUI/src/widgets/hyperlink_button/hyperlink_button_logic.cpp =====
+
+#if defined(_WIN32)
+#  undef min
+#  undef max
+#  undef DrawText
+#  undef CreateWindow
+#  undef LoadImage
+#elif !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#  undef CursorShape
+#  undef None
+#  undef Success
+#  undef Status
+#  undef Bool
+#  undef True
+#  undef False
+#  undef TRUE
+#  undef FALSE
+#  undef Always
+#  undef Above
+#  undef Below
+#  undef TopIf
+#  undef BottomIf
+#  undef Opposite
+#  undef Complex
+#  undef Convex
+#  undef Unsorted
+#  undef FontChange
+#  undef AnyPropertyType
+#  undef CurrentTime
+#  undef NoSymbol
+#  undef RevertToNone
+#  undef RevertToPointerRoot
+#  undef RevertToParent
+#  undef InputOnly
+#  undef InputOutput
+#  undef NormalState
+#  undef IconicState
+#  undef DontCareState
+#  undef ZoomState
+#  undef InactiveState
+#  undef AllocNone
+#  undef AllocAll
+#  undef GrabSuccess
+#  undef GrabModeSync
+#  undef GrabModeAsync
+#  undef PropModeReplace
+#  undef QueuedAfterReading
+#  undef NotifyNormal
+#  undef KeyPress
+#  undef KeyRelease
+#  undef ButtonPress
+#  undef ButtonRelease
+#  undef MotionNotify
+#  undef EnterNotify
+#  undef LeaveNotify
+#  undef FocusIn
+#  undef FocusOut
+#  undef KeymapNotify
+#  undef Expose
+#  undef CreateNotify
+#  undef DestroyNotify
+#  undef UnmapNotify
+#  undef MapNotify
+#  undef ConfigureNotify
+#  undef PropertyNotify
+#  undef SelectionNotify
+#  undef SelectionRequest
+#  undef ClientMessage
+#  undef GenericEvent
+#endif
+
+// ===== BEGIN KTUI/src/widgets/hyperlink_button/hyperlink_button_style.cpp =====
+
+#include <algorithm>
+#include <cmath>
+
+namespace ktui {
+
+namespace {
+
+enum class HyperlinkGraphicKind {
+    None,
+    SvgFile,
+    SvgXml,
+    SvgPath,
+    TextIcon
+};
+
+struct HyperlinkGraphicMetrics {
+    HyperlinkGraphicKind kind{HyperlinkGraphicKind::None};
+    float width{0.0f};
+    float height{0.0f};
+};
+
+HyperlinkGraphicMetrics compute_graphic_metrics(const HyperlinkButtonData& data,
+                                                float custom_image_size,
+                                                float font_size) {
+    HyperlinkGraphicMetrics m;
+    if (!data.svg_file.empty()) {
+        m.kind = HyperlinkGraphicKind::SvgFile;
+        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
+        m.width = sz;
+        m.height = sz;
+    } else if (!data.svg_xml.empty()) {
+        m.kind = HyperlinkGraphicKind::SvgXml;
+        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
+        m.width = sz;
+        m.height = sz;
+    } else if (!data.svg_path.empty()) {
+        m.kind = HyperlinkGraphicKind::SvgPath;
+        const float sz = (custom_image_size > 0.0f) ? custom_image_size : 14.0f;
+        m.width = sz;
+        m.height = sz;
+    } else if (!data.icon.empty()) {
+        m.kind = HyperlinkGraphicKind::TextIcon;
+        const float sz = (custom_image_size > 0.0f) ? custom_image_size : (font_size + 1.0f);
+        m.width = sz;
+        m.height = sz;
+    }
+    return m;
+}
+
+} // namespace
+
+// ==============================================================================
+// HyperlinkButtonStyleResolver — WinUI 3 / Fluent 2 官方令牌解析
+// 对齐 HyperlinkButton_themeresources.xaml & Common_themeresources.xaml
+// ==============================================================================
+ResolvedHyperlinkButtonStyle HyperlinkButtonStyleResolver::resolve(
+    const HyperlinkButtonStyleConfig& cfg,
+    const HyperlinkButtonInteractiveState& state,
+    const Theme& theme) {
+    ResolvedHyperlinkButtonStyle style;
+
+    switch (cfg.size) {
+        case ButtonSize::Compact:
+            style.height = 26.0f;
+            style.font_size = 12.5f;
+            style.padding = EdgeInsets(3.0f, 8.0f);
+            break;
+        case ButtonSize::Normal:
+        default:
+            style.height = 32.0f;
+            style.font_size = 13.5f;
+            style.padding = EdgeInsets(5.0f, 11.0f);
+            break;
+        case ButtonSize::Large:
+            style.height = 36.0f;
+            style.font_size = 14.5f;
+            style.padding = EdgeInsets(6.0f, 14.0f);
+            break;
+    }
+
+    style.corner_radius = 4.0f;
+    style.border_width = cfg.border_width_explicit ? std::max(0.0f, cfg.border_width) : 0.0f;
+    style.icon_gap = 6.0f;
+
+    // WinUI 3 HyperlinkButtonBackground* (SubtleFillColorTransparent / Secondary / Tertiary)
+    // & HyperlinkButtonForeground* (AccentTextFillColorPrimary / Secondary / Tertiary / Disabled)
+    Color idle_bg = Color::transparent();
+    Color hover_bg, pressed_bg;
+    Color disabled_bg = Color::transparent();
+
+    Color idle_text, hover_text, pressed_text, visited_text, disabled_text;
+
+    if (theme.is_dark) {
+        hover_bg     = Color{1.0f, 1.0f, 1.0f, 0.0605f}; // SubtleFillColorSecondary
+        pressed_bg   = Color{1.0f, 1.0f, 1.0f, 0.0419f}; // SubtleFillColorTertiary
+
+        idle_text    = Color{153.0f / 255.0f, 235.0f / 255.0f, 255.0f / 255.0f, 1.0f}; // AccentTextFillColorPrimary (#99EBFF)
+        hover_text   = Color{153.0f / 255.0f, 235.0f / 255.0f, 255.0f / 255.0f, 1.0f}; // AccentTextFillColorSecondary (#99EBFF)
+        pressed_text = Color{96.0f / 255.0f, 205.0f / 255.0f, 255.0f / 255.0f, 1.0f};  // AccentTextFillColorTertiary (#60CDFF)
+        visited_text = Color{197.0f / 255.0f, 159.0f / 255.0f, 1.0f, 1.0f};             // #C59FFF
+        disabled_text = Color{1.0f, 1.0f, 1.0f, 0.3628f};                              // TextFillColorDisabled
+    } else {
+        hover_bg     = Color{0.0f, 0.0f, 0.0f, 0.0373f}; // SubtleFillColorSecondary
+        pressed_bg   = Color{0.0f, 0.0f, 0.0f, 0.0241f}; // SubtleFillColorTertiary
+
+        idle_text    = Color{0.0f, 62.0f / 255.0f, 146.0f / 255.0f, 1.0f};  // AccentTextFillColorPrimary (#003E92)
+        hover_text   = Color{0.0f, 26.0f / 255.0f, 104.0f / 255.0f, 1.0f};  // AccentTextFillColorSecondary (#001A68)
+        pressed_text = Color{0.0f, 95.0f / 255.0f, 184.0f / 255.0f, 1.0f};  // AccentTextFillColorTertiary (#005FB8)
+        visited_text = Color{107.0f / 255.0f, 47.0f / 255.0f, 160.0f / 255.0f, 1.0f}; // #6B2FA0
+        disabled_text = Color{0.0f, 0.0f, 0.0f, 0.3614f};                   // TextFillColorDisabled
+    }
+
+    style.focus_ring = theme.colors.focus_ring;
+
+    if (cfg.custom_bg) idle_bg = *cfg.custom_bg;
+    if (cfg.custom_hover) hover_bg = *cfg.custom_hover;
+    if (cfg.custom_active) pressed_bg = *cfg.custom_active;
+    if (cfg.custom_text) idle_text = *cfg.custom_text;
+    if (cfg.custom_hover_text) hover_text = *cfg.custom_hover_text;
+    else if (cfg.custom_text) hover_text = *cfg.custom_text;
+    if (cfg.custom_pressed_text) pressed_text = *cfg.custom_pressed_text;
+    else if (cfg.custom_text) pressed_text = *cfg.custom_text;
+    if (cfg.custom_visited_text) visited_text = *cfg.custom_visited_text;
+
+    if (cfg.custom_height) style.height = *cfg.custom_height;
+    if (cfg.custom_radius) style.corner_radius = *cfg.custom_radius;
+    if (cfg.custom_padding) style.padding = *cfg.custom_padding;
+    if (cfg.custom_font_size) style.font_size = *cfg.custom_font_size;
+    if (cfg.icon_gap >= 0.0f) style.icon_gap = cfg.icon_gap;
+
+    style.border = cfg.custom_border.value_or(Color::transparent());
+
+    if (state.is_disabled) {
+        style.background = disabled_bg;
+        style.text = disabled_text;
+        style.draw_underline = (cfg.underline == HyperlinkUnderline::Always);
+    } else if (state.is_pressed) {
+        style.background = pressed_bg;
+        style.text = pressed_text;
+        style.draw_underline = (cfg.underline != HyperlinkUnderline::Never);
+    } else if (state.is_hovered) {
+        style.background = hover_bg;
+        style.text = state.is_visited ? visited_text : hover_text;
+        style.draw_underline = (cfg.underline != HyperlinkUnderline::Never);
+    } else {
+        style.background = idle_bg;
+        style.text = state.is_visited ? visited_text : idle_text;
+        style.draw_underline = (cfg.underline == HyperlinkUnderline::Always);
+    }
+
+    return style;
+}
+
+void FluentHyperlinkButtonStyle::sync_tactile_config(const HyperlinkButtonStyleConfig& cfg) {
+    m_tactile_press.set_tuning(cfg.tactile_press_scale, cfg.tactile_tilt_shift);
+    m_tactile_press.set_enabled(cfg.tactile_press);
+}
+
+void FluentHyperlinkButtonStyle::on_event(const HyperlinkButtonStyleEvent& ev,
+                                          const HyperlinkButtonData& data,
+                                          const HyperlinkButtonInteractiveState& state,
+                                          const HyperlinkButtonStyleConfig& cfg,
+                                          const Theme& theme,
+                                          StyleHost& host) {
+    (void)data;
+    sync_tactile_config(cfg);
+
+    switch (ev.kind) {
+        case HyperlinkButtonStyleEvent::Kind::PointerEnter:
+            if (!state.is_disabled) {
+                m_tactile_press.on_enter();
+                host.request_paint();
+            }
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::PointerHover:
+            if (!ev.is_touch && !state.is_disabled) {
+                bool need_paint = false;
+                if (m_tactile_press.enabled()) {
+                    m_tactile_press.on_move(ev.local_pos, ev.bounds_size);
+                    need_paint = true;
+                }
+                if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) &&
+                    (!m_reveal_active ||
+                     std::abs(m_reveal_pos.x - ev.local_pos.x) > 0.01f ||
+                     std::abs(m_reveal_pos.y - ev.local_pos.y) > 0.01f)) {
+                    m_reveal_active = true;
+                    m_reveal_pos = ev.local_pos;
+                    need_paint = true;
+                }
+                if (need_paint) {
+                    host.request_paint();
+                }
+            }
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::PointerExit:
+        case HyperlinkButtonStyleEvent::Kind::PointerCancel: {
+            const bool had_fx = m_reveal_active || m_tactile_press.is_active();
+            m_reveal_active = false;
+            m_tactile_press.on_exit();
+            if (had_fx) {
+                host.request_paint();
+            }
+            break;
+        }
+
+        case HyperlinkButtonStyleEvent::Kind::PressDown:
+            if (!state.is_disabled) {
+                m_tactile_press.on_down(ev.local_pos, ev.bounds_size);
+                host.request_paint();
+            }
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::PressUp:
+            m_tactile_press.on_up();
+            host.request_paint();
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::Activate:
+        case HyperlinkButtonStyleEvent::Kind::FocusChanged:
+            host.request_paint();
+            break;
+
+        case HyperlinkButtonStyleEvent::Kind::StateReset:
+            if (state.is_disabled) {
+                m_reveal_active = false;
+                m_tactile_press.on_exit();
+            } else if (!theme.resolve_pointer_reveal(cfg.enable_pointer_reveal)) {
+                m_reveal_active = false;
+            }
+            host.request_paint();
+            break;
+    }
+}
+
+Vec2 FluentHyperlinkButtonStyle::measure(const HyperlinkButtonData& data,
+                                         const HyperlinkButtonInteractiveState& state,
+                                         const HyperlinkButtonStyleConfig& cfg,
+                                         const BoxConstraints& constraints,
+                                         const Theme& theme,
+                                         RenderBox* child_box) {
+    m_wrapped_lines.clear();
+    m_cached_line_height = 0.0f;
+
+    const auto style = resolve_tokens(cfg, state, theme);
+    BoxConstraints effective = constraints;
+    if (cfg.max_width >= 0.0f) {
+        effective.max_width = std::max(effective.min_width, std::min(effective.max_width, cfg.max_width));
+    }
+
+    const float bw2 = style.border_width * 2.0f;
+    const EdgeInsets pad = style.padding;
+
+    if (child_box) {
+        const EdgeInsets total_inset(pad.top + style.border_width, pad.right + style.border_width,
+                                     pad.bottom + style.border_width, pad.left + style.border_width);
+        BoxConstraints child_constraints = effective.deflate(total_inset).loosen();
+        if (cfg.custom_height) {
+            const float inner_h = std::max(0.0f, *cfg.custom_height - pad.vertical() - bw2);
+            child_constraints.max_height = std::min(child_constraints.max_height, inner_h);
+        }
+        child_box->layout(child_constraints, true);
+        const Vec2 child_sz = child_box->size();
+
+        const float desired_w = child_sz.x + pad.horizontal() + bw2;
+        const float desired_h = cfg.custom_height
+            ? style.height
+            : std::max(style.height, child_sz.y + pad.vertical() + bw2);
+        const Vec2 final_size = effective.constrain(Vec2{desired_w, desired_h});
+
+        const float inner_w = std::max(0.0f, final_size.x - pad.horizontal() - bw2);
+        const float inner_h = std::max(0.0f, final_size.y - pad.vertical() - bw2);
+        const float ox = pad.left + style.border_width + std::max(0.0f, (inner_w - child_sz.x) * 0.5f);
+        const float oy = pad.top + style.border_width + std::max(0.0f, (inner_h - child_sz.y) * 0.5f);
+        child_box->set_offset(Vec2{std::round(ox), std::round(oy)});
+        return final_size;
+    }
+
+    const bool has_text = !data.text.empty();
+    const auto graphic = compute_graphic_metrics(data, cfg.image_size, style.font_size);
+    const bool has_graphic = (graphic.kind != HyperlinkGraphicKind::None);
+    const float eff_gap = (has_graphic && has_text) ? style.icon_gap : 0.0f;
+    const bool vertical = (cfg.icon_placement == ButtonIconPlacement::Top ||
+                           cfg.icon_placement == ButtonIconPlacement::Bottom);
+
+    float text_w = 0.0f;
+    float text_h = 0.0f;
+    if (has_text) {
+        const Vec2 single = TextMeasure::measure(data.text, style.font_size);
+        const bool has_newline = (data.text.find('\n') != std::string::npos ||
+                                  data.text.find('\r') != std::string::npos);
+        const float max_avail_text_w = (effective.max_width < BoxConstraints::kInfinity)
+            ? std::max(1.0f, effective.max_width - pad.horizontal() - bw2 -
+                             ((!vertical && has_graphic) ? (graphic.width + eff_gap) : 0.0f))
+            : BoxConstraints::kInfinity;
+        const bool needs_wrap = has_newline ||
+            (cfg.text_wrap && max_avail_text_w < BoxConstraints::kInfinity && single.x > max_avail_text_w);
+
+        if (needs_wrap) {
+            const float wrap_w = (max_avail_text_w < BoxConstraints::kInfinity) ? max_avail_text_w : 1e9f;
+            m_wrapped_lines = TextMeasure::wrap_lines(data.text, style.font_size, wrap_w);
+            m_cached_line_height = TextMeasure::measure({}, style.font_size).y;
+            for (const auto& line : m_wrapped_lines) {
+                if (!line.empty()) {
+                    text_w = std::max(text_w, TextMeasure::measure_width(line, style.font_size));
+                }
+            }
+            text_h = m_cached_line_height * static_cast<float>(std::max<size_t>(1, m_wrapped_lines.size()));
+        } else {
+            text_w = single.x;
+            text_h = single.y;
+            m_cached_line_height = single.y;
+        }
+    }
+
+    const float content_w = vertical
+        ? std::max(graphic.width, text_w)
+        : (graphic.width + eff_gap + text_w);
+    const float content_h = vertical
+        ? (graphic.height + eff_gap + text_h)
+        : std::max(graphic.height, text_h);
+
+    const float desired_w = content_w + pad.horizontal() + bw2;
+    const float desired_h = cfg.custom_height
+        ? style.height
+        : std::max(style.height, content_h + pad.vertical() + bw2);
+
+    return effective.constrain(Vec2{desired_w, desired_h});
+}
+
+void FluentHyperlinkButtonStyle::paint(PaintContext& context,
+                                       const Rect& bounds,
+                                       const HyperlinkButtonData& data,
+                                       const HyperlinkButtonInteractiveState& state,
+                                       const HyperlinkButtonStyleConfig& cfg,
+                                       const Theme& theme,
+                                       const SurfaceMaterial* material_override,
+                                       RenderBox* child_box,
+                                       StyleHost& host) {
+    sync_tactile_config(cfg);
+
+    if (m_tactile_press.update()) {
+        host.request_paint();
+    }
+
+    const bool tactile_active = m_tactile_press.is_active();
+    const Rect paint_rect = tactile_active ? m_tactile_press.transform_rect(bounds) : bounds;
+    const float tactile_scale = tactile_active ? m_tactile_press.current_scale() : 1.0f;
+
+    const auto style = resolve_tokens(cfg, state, theme);
+    const float rad = style.corner_radius * tactile_scale;
+
+    // 1. 绘制 HyperlinkButton 背景（仅 Subtle 悬停/按压背板，或自定义背景）
+    if (material_override || style.background.a > 0.001f || (style.border_width > 0.0f && style.border.a > 0.001f)) {
+        SurfaceMaterial default_mat;
+        default_mat.kind = SurfaceKind::Solid;
+        default_mat.fill = style.background;
+        default_mat.border = style.border;
+        default_mat.border_width = style.border_width;
+        default_mat.corner_radii = {rad, rad, rad, rad};
+        default_mat.is_dark = theme.is_dark;
+
+        const SurfaceMaterial mat = material_override ? *material_override : default_mat;
+        MaterialPainter::paint_surface(context, paint_rect, mat);
+    }
+
+    // 2. Fluent Pointer Reveal（悬停微光仅在 Subtle 背板内呈现）
+    if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) &&
+        m_reveal_active && !state.is_disabled && (state.is_hovered || state.is_pressed)) {
+        const Color surface = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.07f} : Color{0.0f, 0.0f, 0.0f, 0.04f};
+        const Color edge = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.22f} : Color{0.0f, 0.0f, 0.0f, 0.16f};
+        context.draw_pointer_reveal_rounded(paint_rect, m_reveal_pos, 56.0f, surface, edge,
+                                            rad, rad, rad, rad, 1.0f);
+    }
+
+    // 3. 绘制内容：child 或 icon + text (+ 下划线)
+    const auto graphic = compute_graphic_metrics(data, cfg.image_size, style.font_size);
+    const bool has_graphic = (graphic.kind != HyperlinkGraphicKind::None);
+    const bool has_text = !data.text.empty();
+
+    if (child_box || has_graphic || has_text) {
+        context.push_clip(paint_rect, rad);
+        const float rs = std::max(1.0f, context.render_scale());
+        const float dx = tactile_active ? ((paint_rect.min_x + paint_rect.max_x) * 0.5f - (bounds.min_x + bounds.max_x) * 0.5f) : 0.0f;
+        const float dy = tactile_active ? ((paint_rect.min_y + paint_rect.max_y) * 0.5f - (bounds.min_y + bounds.max_y) * 0.5f) : 0.0f;
+        const Vec2 content_shift{std::round(dx * rs) / rs, std::round(dy * rs) / rs};
+        std::optional<PaintContext::OffsetScope> content_offset;
+        if (tactile_active && (std::abs(content_shift.x) > 0.001f || std::abs(content_shift.y) > 0.001f)) {
+            content_offset.emplace(context, content_shift);
+        }
+
+        if (child_box) {
+            PaintContext::OffsetScope child_scope(context, child_box->offset());
+            child_box->paint(context);
+        } else {
+            const float box_w = bounds.width();
+            const float box_h = bounds.height();
+            const EdgeInsets pad = style.padding;
+            const float eff_gap = (has_graphic && has_text) ? style.icon_gap : 0.0f;
+            const bool vertical = (cfg.icon_placement == ButtonIconPlacement::Top ||
+                                   cfg.icon_placement == ButtonIconPlacement::Bottom);
+            const float color_opacity = state.is_disabled ? 0.36f : 1.0f;
+
+            const bool multi_line = !m_wrapped_lines.empty();
+            float text_w = 0.0f;
+            float text_h = 0.0f;
+            float line_h = m_cached_line_height;
+            if (has_text) {
+                if (multi_line) {
+                    if (line_h <= 0.0f) {
+                        line_h = TextMeasure::measure({}, style.font_size).y;
+                    }
+                    for (const auto& line : m_wrapped_lines) {
+                        if (!line.empty()) {
+                            text_w = std::max(text_w, TextMeasure::measure_width(line, style.font_size));
+                        }
+                    }
+                    text_h = line_h * static_cast<float>(m_wrapped_lines.size());
+                } else {
+                    const Vec2 measured = TextMeasure::measure(data.text, style.font_size);
+                    text_w = measured.x;
+                    text_h = measured.y;
+                    line_h = measured.y;
+                }
+            }
+
+            const float total_w = vertical
+                ? std::max(graphic.width, text_w)
+                : (graphic.width + eff_gap + text_w);
+            const float total_h = vertical
+                ? (graphic.height + eff_gap + text_h)
+                : std::max(graphic.height, text_h);
+
+            const float avail_left = pad.left + style.border_width;
+            const float avail_top = pad.top + style.border_width;
+            const float avail_w = std::max(0.0f, box_w - pad.horizontal() - style.border_width * 2.0f);
+            const float avail_h = std::max(0.0f, box_h - pad.vertical() - style.border_width * 2.0f);
+
+            const float block_x = (avail_w >= total_w)
+                ? (avail_left + (avail_w - total_w) * 0.5f)
+                : std::max(2.0f, (box_w - total_w) * 0.5f);
+            const float block_y = (avail_h >= total_h)
+                ? (avail_top + (avail_h - total_h) * 0.5f)
+                : std::max(2.0f, (box_h - total_h) * 0.5f);
+
+            float gx = block_x;
+            float gy = block_y;
+            float tx = block_x;
+            float ty = block_y;
+
+            if (vertical) {
+                gx = block_x + (total_w - graphic.width) * 0.5f;
+                tx = block_x + (total_w - text_w) * 0.5f;
+                if (cfg.icon_placement == ButtonIconPlacement::Top) {
+                    gy = block_y;
+                    ty = block_y + (has_graphic ? (graphic.height + eff_gap) : 0.0f);
+                } else {
+                    ty = block_y;
+                    gy = block_y + (has_text ? (text_h + eff_gap) : 0.0f);
+                }
+            } else {
+                gy = block_y + (total_h - graphic.height) * 0.5f;
+                ty = block_y + (total_h - text_h) * 0.5f;
+                if (cfg.icon_placement == ButtonIconPlacement::Leading) {
+                    gx = block_x;
+                    tx = block_x + (has_graphic ? (graphic.width + eff_gap) : 0.0f);
+                } else {
+                    tx = block_x;
+                    gx = block_x + (has_text ? (text_w + eff_gap) : 0.0f);
+                }
+            }
+
+            if (has_graphic) {
+                const Rect ir = Rect::from_xywh(std::round(gx), std::round(gy), graphic.width, graphic.height);
+                switch (graphic.kind) {
+                    case HyperlinkGraphicKind::SvgFile:
+                        if (cfg.svg_preserve_color) {
+                            SvgEngine::draw_svg_file_color(context, data.svg_file, ir, color_opacity);
+                        } else {
+                            SvgEngine::draw_svg_file(context, data.svg_file, ir, style.text);
+                        }
+                        break;
+                    case HyperlinkGraphicKind::SvgXml:
+                        if (cfg.svg_preserve_color) {
+                            SvgEngine::draw_svg_xml_color(context, data.svg_xml, ir, color_opacity);
+                        } else {
+                            SvgEngine::draw_svg_xml(context, data.svg_xml, ir, style.text);
+                        }
+                        break;
+                    case HyperlinkGraphicKind::SvgPath:
+                        SvgEngine::draw_svg_path(context, data.svg_path, 24.0f, 24.0f, ir, style.text);
+                        break;
+                    case HyperlinkGraphicKind::TextIcon: {
+                        const float icon_fs = (cfg.image_size > 0.0f) ? cfg.image_size : style.font_size;
+                        const Vec2 icon_m = TextMeasure::measure(data.icon, icon_fs);
+                        const float ix = std::round(gx + (graphic.width - icon_m.x) * 0.5f);
+                        const float iy = std::round(gy + (graphic.height - icon_m.y) * 0.5f);
+                        context.draw_text(data.icon, PointF{ix, iy}, icon_fs, style.text);
+                        break;
+                    }
+                    case HyperlinkGraphicKind::None:
+                        break;
+                }
+            }
+
+            if (has_text) {
+                if (multi_line) {
+                    const bool center_lines = !has_graphic || vertical;
+                    for (size_t i = 0; i < m_wrapped_lines.size(); ++i) {
+                        const std::string& line = m_wrapped_lines[i];
+                        if (line.empty()) continue;
+                        const float lw = TextMeasure::measure_width(line, style.font_size);
+                        const float lx = std::round(center_lines ? (tx + (text_w - lw) * 0.5f) : tx);
+                        const float ly = std::round(ty + static_cast<float>(i) * line_h);
+                        context.draw_text(line, PointF{lx, ly}, style.font_size, style.text);
+                        if (style.draw_underline && lw > 1.0f) {
+                            const float uy = std::round((ly + line_h - 1.5f) * rs) / rs;
+                            context.draw_line(PointF{lx, uy}, PointF{lx + lw, uy}, style.text, 1.0f);
+                        }
+                    }
+                } else {
+                    const float rx = std::round(tx);
+                    const float ry = std::round(ty);
+                    context.draw_text(data.text, PointF{rx, ry}, style.font_size, style.text);
+                    if (style.draw_underline && text_w > 1.0f) {
+                        const float uy = std::round((ry + line_h - 1.5f) * rs) / rs;
+                        context.draw_line(PointF{rx, uy}, PointF{rx + text_w, uy}, style.text, 1.0f);
+                    }
+                }
+            }
+        }
+
+        context.pop_clip();
+    }
+}
+
+float FluentHyperlinkButtonStyle::surface_corner_radius(const HyperlinkButtonStyleConfig& cfg,
+                                                        const HyperlinkButtonInteractiveState& state,
+                                                        const Theme& theme) const noexcept {
+    return resolve_tokens(cfg, state, theme).corner_radius;
+}
+
+ResolvedHyperlinkButtonStyle FluentHyperlinkButtonStyle::resolve_tokens(
+    const HyperlinkButtonStyleConfig& cfg,
+    const HyperlinkButtonInteractiveState& state,
+    const Theme& theme) const {
+    return HyperlinkButtonStyleResolver::resolve(cfg, state, theme);
+}
+
+} // namespace ktui
+// ===== END KTUI/src/widgets/hyperlink_button/hyperlink_button_style.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -68885,7 +69299,7 @@ void UiInspector::close_devtools_window(Window* target) {
 #endif // KTUI_ENABLE_INSPECTOR (Debug-only)
 
 #if defined(_WIN32)
-// ===== BEGIN _kernetile_core/src/text/dwrite_text_engine.cpp =====
+// ===== BEGIN KerneTile-Core/src/text/dwrite_text_engine.cpp =====
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -69964,7 +70378,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
     return boundaries;
 }
 } // namespace kernetile::text
-// ===== END _kernetile_core/src/text/dwrite_text_engine.cpp =====
+// ===== END KerneTile-Core/src/text/dwrite_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -72620,10 +73034,10 @@ LRESULT CALLBACK Win32Backend::static_wnd_proc(HWND hwnd, UINT msg, WPARAM wpara
 #endif
 
 #  if !defined(KERNETILE_PURE_GDI)
-// ===== BEGIN _kernetile_core/src/hal/d3d12/d3d12_device.cpp =====
-// ===== BEGIN _kernetile_core/src/hal/d3d12/d3d12_device.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_device.cpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_device.hpp =====
 
-// ===== BEGIN _kernetile_core/src/hal/d3d12/d3d12_common.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_common.hpp =====
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -72720,7 +73134,7 @@ inline D3D12_RESOURCE_STATES to_d3d12_resource_states(ResourceState state) noexc
 }
 
 } // namespace kernetile::hal::d3d12
-// ===== END _kernetile_core/src/hal/d3d12/d3d12_common.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/d3d12_common.hpp =====
 
 #include <memory>
 #include <mutex>
@@ -72804,9 +73218,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END _kernetile_core/src/hal/d3d12/d3d12_device.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/d3d12_device.hpp =====
 
-// ===== BEGIN _kernetile_core/src/hal/d3d12/d3d12_buffer.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_buffer.hpp =====
 
 
 namespace kernetile::hal::d3d12 {
@@ -72920,9 +73334,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END _kernetile_core/src/hal/d3d12/d3d12_buffer.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/d3d12_buffer.hpp =====
 
-// ===== BEGIN _kernetile_core/src/hal/d3d12/d3d12_texture.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_texture.hpp =====
 
 
 namespace kernetile::hal::d3d12 {
@@ -72980,9 +73394,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END _kernetile_core/src/hal/d3d12/d3d12_texture.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/d3d12_texture.hpp =====
 
-// ===== BEGIN _kernetile_core/src/hal/d3d12/d3d12_pipeline.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_pipeline.hpp =====
 
 
 namespace kernetile::hal::d3d12 {
@@ -73017,9 +73431,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END _kernetile_core/src/hal/d3d12/d3d12_pipeline.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/d3d12_pipeline.hpp =====
 
-// ===== BEGIN _kernetile_core/src/hal/d3d12/d3d12_swapchain.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_swapchain.hpp =====
 
 #include <vector>
 
@@ -73161,9 +73575,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END _kernetile_core/src/hal/d3d12/d3d12_swapchain.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/d3d12_swapchain.hpp =====
 
-// ===== BEGIN _kernetile_core/src/hal/d3d12/d3d12_command_recorder.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_command_recorder.hpp =====
 
 
 namespace kernetile::hal::d3d12 {
@@ -73447,9 +73861,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END _kernetile_core/src/hal/d3d12/d3d12_command_recorder.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/d3d12_command_recorder.hpp =====
 
-// ===== BEGIN _kernetile_core/src/hal/d3d12/embedded_vs_blit.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/embedded_vs_blit.hpp =====
 #if 0
 ;
 ; Input signature:
@@ -73831,9 +74245,9 @@ const unsigned char g_embedded_vs_blit[] = {
   0x12, 0x18, 0x7c, 0xd8, 0x31, 0x62, 0x90, 0x00, 0x20, 0x08, 0x06, 0x48,
   0x18, 0x48, 0x60, 0xf0, 0x65, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00
 };
-// ===== END _kernetile_core/src/hal/d3d12/embedded_vs_blit.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/embedded_vs_blit.hpp =====
 
-// ===== BEGIN _kernetile_core/src/hal/d3d12/embedded_ps_blit.hpp =====
+// ===== BEGIN KerneTile-Core/src/hal/d3d12/embedded_ps_blit.hpp =====
 #if 0
 ;
 ; Input signature:
@@ -74303,7 +74717,7 @@ const unsigned char g_embedded_ps_blit[] = {
   0x82, 0x01, 0x42, 0x06, 0x10, 0x18, 0x80, 0x41, 0x16, 0x20, 0x00, 0x00,
   0x00, 0x00, 0x00, 0x00
 };
-// ===== END _kernetile_core/src/hal/d3d12/embedded_ps_blit.hpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/embedded_ps_blit.hpp =====
 
 #include <cstdio>
 #include <vector>
@@ -74779,7 +75193,7 @@ std::unique_ptr<GraphicsDevice> create_d3d12_device(bool prefer_warp) {
 }
 
 } // namespace kernetile::hal
-// ===== END _kernetile_core/src/hal/d3d12/d3d12_device.cpp =====
+// ===== END KerneTile-Core/src/hal/d3d12/d3d12_device.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -74851,7 +75265,7 @@ std::unique_ptr<GraphicsDevice> create_d3d12_device(bool prefer_warp) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_d3d12.cpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_d3d12.cpp =====
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -75457,7 +75871,7 @@ float4 ps_overlay(VSOut input) : SV_Target {
 
 )KT_AMALG_SHADER";
 } // namespace kernetile::compute
-// ===== BEGIN _kernetile_core/src/compute/d3d_dynamic_compiler.hpp =====
+// ===== BEGIN KerneTile-Core/src/compute/d3d_dynamic_compiler.hpp =====
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -75500,7 +75914,7 @@ inline HRESULT dynamic_d3d_compile(
 
 } // namespace kernetile::compute
 #endif
-// ===== END _kernetile_core/src/compute/d3d_dynamic_compiler.hpp =====
+// ===== END KerneTile-Core/src/compute/d3d_dynamic_compiler.hpp =====
 
 #endif
 
@@ -76355,7 +76769,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target& target
 }
 
 } // namespace kernetile::compute
-// ===== END _kernetile_core/src/compute/ui_compute_d3d12.cpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute_d3d12.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -76427,7 +76841,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target& target
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_d3d11.cpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_d3d11.cpp =====
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -77081,7 +77495,7 @@ std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target& target
 }
 
 } // namespace kernetile::compute
-// ===== END _kernetile_core/src/compute/ui_compute_d3d11.cpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute_d3d11.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -77153,7 +77567,7 @@ std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target& target
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_d3d9.cpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_d3d9.cpp =====
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -77317,7 +77731,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target& target) 
 }
 
 } // namespace kernetile::compute
-// ===== END _kernetile_core/src/compute/ui_compute_d3d9.cpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute_d3d9.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -77390,7 +77804,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target& target) 
 #endif
 
 #  else
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_null.cpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_null.cpp =====
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
@@ -77399,7 +77813,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 }
-// ===== END _kernetile_core/src/compute/ui_compute_null.cpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute_null.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -77473,7 +77887,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { retur
 
 #  endif
 #elif defined(__EMSCRIPTEN__)
-// ===== BEGIN _kernetile_core/src/text/web_text_engine.cpp =====
+// ===== BEGIN KerneTile-Core/src/text/web_text_engine.cpp =====
 #include <emscripten.h>
 #include <algorithm>
 #include <cstring>
@@ -77693,7 +78107,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
     return result;
 }
 } // namespace kernetile::text
-// ===== END _kernetile_core/src/text/web_text_engine.cpp =====
+// ===== END KerneTile-Core/src/text/web_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -77765,7 +78179,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_web.cpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_web.cpp =====
 // Inlined shader from shaders/ui_compute.wgsl
 namespace kernetile::compute {
 inline constexpr char shader_source[] = R"KT_AMALG_SHADER(
@@ -78808,7 +79222,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 } // namespace kernetile::compute
-// ===== END _kernetile_core/src/compute/ui_compute_web.cpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute_web.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -80300,7 +80714,7 @@ std::unique_ptr<IPlatformBackend> create_web_platform_backend() {
 #endif
 
 #elif defined(__ANDROID__)
-// ===== BEGIN _kernetile_core/src/text/android_text_engine.cpp =====
+// ===== BEGIN KerneTile-Core/src/text/android_text_engine.cpp =====
 #if defined(__ANDROID__)
 
 #include <jni.h>
@@ -80578,7 +80992,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 } // namespace kernetile::text
 
 #endif // defined(__ANDROID__)
-// ===== END _kernetile_core/src/text/android_text_engine.cpp =====
+// ===== END KerneTile-Core/src/text/android_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -80650,7 +81064,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_null.cpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_null.cpp =====
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
@@ -80659,7 +81073,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 }
-// ===== END _kernetile_core/src/compute/ui_compute_null.cpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute_null.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -81441,7 +81855,7 @@ void android_show_file_dialog_async(const FileDialogOptions& options, FileDialog
 #endif
 
 #elif defined(__APPLE__)
-// ===== BEGIN _kernetile_core/src/text/coretext_text_engine.cpp =====
+// ===== BEGIN KerneTile-Core/src/text/coretext_text_engine.cpp =====
 #if defined(__APPLE__)
 
 
@@ -82206,7 +82620,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 } // namespace kernetile::text
 
 #endif // defined(__APPLE__)
-// ===== END _kernetile_core/src/text/coretext_text_engine.cpp =====
+// ===== END KerneTile-Core/src/text/coretext_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -82279,7 +82693,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 #endif
 
 #  if defined(__OBJC__)
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_metal.mm =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_metal.mm =====
 #if defined(__APPLE__)
 
 #import <Cocoa/Cocoa.h>
@@ -83497,7 +83911,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { retur
 } // namespace kernetile::compute
 
 #endif // defined(__APPLE__)
-// ===== END _kernetile_core/src/compute/ui_compute_metal.mm =====
+// ===== END KerneTile-Core/src/compute/ui_compute_metal.mm =====
 
 #if defined(_WIN32)
 #  undef min
@@ -85361,7 +85775,7 @@ void macos_tray_set_menu(void* handle, const std::vector<std::pair<std::string, 
 #endif
 
 #  else
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_null.cpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_null.cpp =====
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
@@ -85370,7 +85784,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 }
-// ===== END _kernetile_core/src/compute/ui_compute_null.cpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute_null.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -85444,7 +85858,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { retur
 
 #  endif
 #else // Linux
-// ===== BEGIN _kernetile_core/src/text/pango_text_engine.cpp =====
+// ===== BEGIN KerneTile-Core/src/text/pango_text_engine.cpp =====
 #include <pango/pangocairo.h>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -85696,7 +86110,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 }
 
 } // namespace kernetile::text
-// ===== END _kernetile_core/src/text/pango_text_engine.cpp =====
+// ===== END KerneTile-Core/src/text/pango_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -85768,7 +86182,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN _kernetile_core/src/compute/ui_compute_null.cpp =====
+// ===== BEGIN KerneTile-Core/src/compute/ui_compute_null.cpp =====
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
@@ -85777,7 +86191,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 }
-// ===== END _kernetile_core/src/compute/ui_compute_null.cpp =====
+// ===== END KerneTile-Core/src/compute/ui_compute_null.cpp =====
 
 #if defined(_WIN32)
 #  undef min

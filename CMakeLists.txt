@@ -22,26 +22,59 @@ if (MSVC)
         _HAS_EXCEPTIONS=0
         _HAS_STATIC_RTTI=0
     )
-    add_compile_options(
-        /W4
-        /permissive-
-        /utf-8
-        /EHs-c-
-        /GR-
-        /wd4100
-        /wd4201
-        $<$<CONFIG:Release>:/O1>
-        $<$<CONFIG:Release>:/Os>
-        $<$<CONFIG:Release>:/Gy>
-        $<$<CONFIG:Release>:/Gw>
-        $<$<CONFIG:Release>:/GL>
-    )
-    add_link_options(
-        $<$<CONFIG:Release>:/LTCG>
-        $<$<CONFIG:Release>:/OPT:REF>
-        $<$<CONFIG:Release>:/OPT:ICF=5>
-        $<$<CONFIG:Release>:/INCREMENTAL:NO>
-    )
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        string(REPLACE "/O2" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+        string(REPLACE "/Ob2" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+        add_compile_options(
+            /W3
+            /utf-8
+            /EHs-c-
+            /GR-
+            -Wno-missing-field-initializers
+            -Wno-unused-parameter
+            $<$<CONFIG:Release>:/GS->
+            $<$<CONFIG:Release>:/clang:-Oz>
+            $<$<CONFIG:Release>:/clang:-ffunction-sections>
+            $<$<CONFIG:Release>:/clang:-fdata-sections>
+            $<$<CONFIG:Release>:/clang:-fmerge-all-constants>
+            $<$<CONFIG:Release>:/clang:-fno-jump-tables>
+            $<$<CONFIG:Release>:/clang:-fno-ident>
+            $<$<CONFIG:Release>:/clang:-flto>
+        )
+        add_link_options(
+            $<$<CONFIG:Release>:/OPT:REF>
+            $<$<CONFIG:Release>:/OPT:ICF>
+            $<$<CONFIG:Release>:/OPT:LLDLTO=3>
+            $<$<CONFIG:Release>:/mllvm:-enable-machine-outliner=always>
+            $<$<CONFIG:Release>:/mllvm:-enable-merge-functions>
+            $<$<CONFIG:Release>:/DEBUG:NONE>
+        )
+    else()
+        string(REPLACE "/O2" "/O1" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+        string(REPLACE "/Ob2" "/Ob1" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+        add_compile_options(
+            /W4
+            /permissive-
+            /utf-8
+            /EHs-c-
+            /GR-
+            /wd4100
+            /wd4201
+            $<$<CONFIG:Release>:/O1>
+            $<$<CONFIG:Release>:/Os>
+            $<$<CONFIG:Release>:/GF>
+            $<$<CONFIG:Release>:/Gy>
+            $<$<CONFIG:Release>:/Gw>
+            $<$<CONFIG:Release>:/GL>
+        )
+        add_link_options(
+            $<$<CONFIG:Release>:/LTCG>
+            $<$<CONFIG:Release>:/OPT:REF>
+            $<$<CONFIG:Release>:/OPT:ICF=10>
+            $<$<CONFIG:Release>:/DEBUG:NONE>
+            $<$<CONFIG:Release>:/INCREMENTAL:NO>
+        )
+    endif()
 endif()
 
 # ==================== ktm_core (Pure Logic Kernel) ====================
@@ -118,8 +151,10 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
     )
     if (MSVC)
         target_compile_options(kernetile_sdk PRIVATE /W0 /bigobj)
-        set_target_properties(kernetile_sdk PROPERTIES STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
-        set_target_properties(ktm_core PROPERTIES STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
+        if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            set_target_properties(kernetile_sdk PROPERTIES STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
+            set_target_properties(ktm_core PROPERTIES STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
+        endif()
     endif()
 
     add_executable(KTaskManager WIN32
@@ -164,8 +199,6 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         target_link_options(KTaskManager PRIVATE
             "/SUBSYSTEM:WINDOWS"
             "/ENTRY:mainCRTStartup"
-            $<$<CONFIG:Release>:/OPT:REF>
-            $<$<CONFIG:Release>:/OPT:ICF=5>
             $<$<CONFIG:Release>:/NODEFAULTLIB:libucrt.lib>
             $<$<CONFIG:Release>:ucrt.lib>
         )
