@@ -47,6 +47,7 @@ MinSizeRel/
 .idea/
 .cache/
 .workbuddy-ai/
+/promo-video/
 *.log
 *.tmp
 SRUDB.INTEG.RAW

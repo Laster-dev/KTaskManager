@@ -23,9 +23,9 @@
 #  endif
 #endif
 
-// ===== BEGIN KerneTile-Core/include/kernetile/renderer.hpp =====
+// ===== BEGIN core/include/kernetile/renderer.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/core/types.hpp =====
+// ===== BEGIN core/include/kernetile/core/types.hpp =====
 
 #include <cstdint>
 #include <cstddef>
@@ -100,9 +100,9 @@ inline constexpr bool has_flag(TileFlags val, TileFlags flag) noexcept {
 }
 
 } // namespace kernetile::core
-// ===== END KerneTile-Core/include/kernetile/core/types.hpp =====
+// ===== END core/include/kernetile/core/types.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/core/primitives.hpp =====
+// ===== BEGIN core/include/kernetile/core/primitives.hpp =====
 
 #include <cstdint>
 #include <type_traits>
@@ -201,11 +201,11 @@ static_assert(alignof(UiPrimitive) == 16, "UiPrimitive alignment must be 16 byte
 static_assert(alignof(ClipRect) == 16, "ClipRect alignment must be 16 bytes");
 
 } // namespace kernetile::core
-// ===== END KerneTile-Core/include/kernetile/core/primitives.hpp =====
+// ===== END core/include/kernetile/core/primitives.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/math/rect.hpp =====
+// ===== BEGIN core/include/kernetile/math/rect.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/math/vec.hpp =====
+// ===== BEGIN core/include/kernetile/math/vec.hpp =====
 
 #include <cmath>
 #include <algorithm>
@@ -280,7 +280,7 @@ struct Vec4 {
 };
 
 } // namespace kernetile::math
-// ===== END KerneTile-Core/include/kernetile/math/vec.hpp =====
+// ===== END core/include/kernetile/math/vec.hpp =====
 
 #include <algorithm>
 
@@ -353,9 +353,9 @@ struct Rect {
 };
 
 } // namespace kernetile::math
-// ===== END KerneTile-Core/include/kernetile/math/rect.hpp =====
+// ===== END core/include/kernetile/math/rect.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/math/color.hpp =====
+// ===== BEGIN core/include/kernetile/math/color.hpp =====
 
 #include <algorithm>
 #include <cstdint>
@@ -429,11 +429,11 @@ inline constexpr ColorPremul porter_duff_over(const ColorPremul& src, const Colo
 }
 
 } // namespace kernetile::math
-// ===== END KerneTile-Core/include/kernetile/math/color.hpp =====
+// ===== END core/include/kernetile/math/color.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/hal/hal.hpp =====
+// ===== BEGIN core/include/kernetile/hal/hal.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/hal/hal_types.hpp =====
+// ===== BEGIN core/include/kernetile/hal/hal_types.hpp =====
 
 #include <cstdint>
 #include <cstddef>
@@ -483,7 +483,7 @@ struct BufferDesc {
 };
 
 } // namespace kernetile::hal
-// ===== END KerneTile-Core/include/kernetile/hal/hal_types.hpp =====
+// ===== END core/include/kernetile/hal/hal_types.hpp =====
 
 #include <memory>
 #include <span>
@@ -600,9 +600,9 @@ public:
 [[nodiscard]] std::unique_ptr<GraphicsDevice> create_default_device(bool prefer_warp = false);
 
 } // namespace kernetile::hal
-// ===== END KerneTile-Core/include/kernetile/hal/hal.hpp =====
+// ===== END core/include/kernetile/hal/hal.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/tile/tile_grid.hpp =====
+// ===== BEGIN core/include/kernetile/tile/tile_grid.hpp =====
 
 #include <cstdint>
 #include <algorithm>
@@ -677,11 +677,11 @@ private:
 };
 
 } // namespace kernetile::tile
-// ===== END KerneTile-Core/include/kernetile/tile/tile_grid.hpp =====
+// ===== END core/include/kernetile/tile/tile_grid.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/tile/tile_binner.hpp =====
+// ===== BEGIN core/include/kernetile/tile/tile_binner.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/core/tile_header.hpp =====
+// ===== BEGIN core/include/kernetile/core/tile_header.hpp =====
 
 #include <cstdint>
 #include <type_traits>
@@ -710,7 +710,7 @@ static_assert(sizeof(TileHeader) == 8, "TileHeader must be exactly 8 bytes");
 static_assert(alignof(TileHeader) == 4, "TileHeader alignment must be 4 bytes");
 
 } // namespace kernetile::core
-// ===== END KerneTile-Core/include/kernetile/core/tile_header.hpp =====
+// ===== END core/include/kernetile/core/tile_header.hpp =====
 
 #include <span>
 #include <vector>
@@ -769,9 +769,9 @@ private:
 };
 
 } // namespace kernetile::tile
-// ===== END KerneTile-Core/include/kernetile/tile/tile_binner.hpp =====
+// ===== END core/include/kernetile/tile/tile_binner.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/tile/dirty_tracker.hpp =====
+// ===== BEGIN core/include/kernetile/tile/dirty_tracker.hpp =====
 
 #include <span>
 #include <vector>
@@ -829,11 +829,11 @@ private:
 };
 
 } // namespace kernetile::tile
-// ===== END KerneTile-Core/include/kernetile/tile/dirty_tracker.hpp =====
+// ===== END core/include/kernetile/tile/dirty_tracker.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/atlas/dynamic_atlas.hpp =====
+// ===== BEGIN core/include/kernetile/atlas/dynamic_atlas.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/atlas/atlas_types.hpp =====
+// ===== BEGIN core/include/kernetile/atlas/atlas_types.hpp =====
 
 #include <cstdint>
 #include <algorithm>
@@ -880,9 +880,9 @@ struct AtlasRegion {
 };
 
 } // namespace kernetile::atlas
-// ===== END KerneTile-Core/include/kernetile/atlas/atlas_types.hpp =====
+// ===== END core/include/kernetile/atlas/atlas_types.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/atlas/shelf_packer.hpp =====
+// ===== BEGIN core/include/kernetile/atlas/shelf_packer.hpp =====
 
 #include <cstdint>
 #include <vector>
@@ -1005,7 +1005,7 @@ private:
 };
 
 } // namespace kernetile::atlas
-// ===== END KerneTile-Core/include/kernetile/atlas/shelf_packer.hpp =====
+// ===== END core/include/kernetile/atlas/shelf_packer.hpp =====
 
 #include <cstdint>
 #include <vector>
@@ -1260,11 +1260,11 @@ private:
 };
 
 } // namespace kernetile::atlas
-// ===== END KerneTile-Core/include/kernetile/atlas/dynamic_atlas.hpp =====
+// ===== END core/include/kernetile/atlas/dynamic_atlas.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/text/font_engine.hpp =====
+// ===== BEGIN core/include/kernetile/text/font_engine.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/text/text_types.hpp =====
+// ===== BEGIN core/include/kernetile/text/text_types.hpp =====
 
 #include <cstdint>
 #include <cstddef>
@@ -1317,7 +1317,7 @@ struct FontRasterResult {
 };
 
 } // namespace kernetile::text
-// ===== END KerneTile-Core/include/kernetile/text/text_types.hpp =====
+// ===== END core/include/kernetile/text/text_types.hpp =====
 
 #include <cstdint>
 #include <span>
@@ -1391,9 +1391,9 @@ std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float
 std::vector<size_t> grapheme_boundaries(std::string_view text);
 
 } // namespace kernetile::text
-// ===== END KerneTile-Core/include/kernetile/text/font_engine.hpp =====
+// ===== END core/include/kernetile/text/font_engine.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/text/text_streamer.hpp =====
+// ===== BEGIN core/include/kernetile/text/text_streamer.hpp =====
 
 #include <unordered_map>
 #include <string_view>
@@ -1603,9 +1603,9 @@ private:
 };
 
 } // namespace kernetile::text
-// ===== END KerneTile-Core/include/kernetile/text/text_streamer.hpp =====
+// ===== END core/include/kernetile/text/text_streamer.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/fx/clip_stack.hpp =====
+// ===== BEGIN core/include/kernetile/fx/clip_stack.hpp =====
 
 #include <vector>
 #include <cstdint>
@@ -1661,9 +1661,9 @@ private:
 };
 
 } // namespace kernetile::fx
-// ===== END KerneTile-Core/include/kernetile/fx/clip_stack.hpp =====
+// ===== END core/include/kernetile/fx/clip_stack.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/cpu/cpu_rasterizer.hpp =====
+// ===== BEGIN core/include/kernetile/cpu/cpu_rasterizer.hpp =====
 
 #include <array>
 #include <vector>
@@ -1685,6 +1685,14 @@ public:
     // 规避微小局部重绘下的线程同步与上下文切换开销反噬
     static uint32_t calculate_worker_threads(uint32_t dirty_tile_count, uint32_t cpu_cores) noexcept;
 
+    // 外部持久化动态缓冲直通引用 (纯 CPU 模式下免除 DynamicAtlas 二次拷贝)
+    struct DirectImageRef {
+        const uint8_t* rgba8_pixels{nullptr};
+        uint32_t       width{0};
+        uint32_t       height{0};
+        uint32_t       revision{0};
+    };
+
     // 渲染参数描述
     struct RenderParams {
         uint32_t width{0};
@@ -1700,12 +1708,14 @@ public:
         const uint8_t*                     color_atlas_pixels{nullptr};
         uint32_t                           color_atlas_width{0};
         uint32_t                           color_atlas_height{0};
+        std::span<const DirectImageRef>    direct_images{};
         uint32_t                           thread_count{0}; // 0 代表自适应计算
         bool                               mica_enabled{false};
         std::array<uint32_t, 16>           mica_grid{};
         bool                               enable_dithering{false};
         bool                               enable_font_gamma{true};
         bool                               enable_acrylic_grain{false};
+        bool                               output_bgra8{false}; // true 时直接按 BGRA8 字节序写回 (Win32 GDI 零拷贝直出)
     };
 
     // 执行纯 CPU 瓦片光栅化渲染，写出至 RGBA8 帧缓冲区
@@ -1743,7 +1753,7 @@ public:
 };
 
 } // namespace kernetile::cpu
-// ===== END KerneTile-Core/include/kernetile/cpu/cpu_rasterizer.hpp =====
+// ===== END core/include/kernetile/cpu/cpu_rasterizer.hpp =====
 
 #include <array>
 #include <cstdint>
@@ -2015,8 +2025,52 @@ public:
         (void)rgba8_pixels; (void)corner_radius; (void)tint; (void)uv_rect; (void)frame_revision;
     }
 
+    // 持久化动态缓冲直通绘制 (调用方保证 rgba8_pixels 存活至本帧渲染完毕；纯 CPU 模式免图集二次拷贝，GPU 模式自动回退 draw_image)
+    virtual void draw_direct_image(
+        uint64_t cache_key,
+        math::Rect dst_rect_px,
+        uint32_t img_width,
+        uint32_t img_height,
+        const uint8_t* rgba8_pixels,
+        float corner_radius = 0.0f,
+        math::Color tint = {1.0f, 1.0f, 1.0f, 1.0f},
+        math::Rect uv_rect = {0.0f, 0.0f, 1.0f, 1.0f},
+        uint32_t frame_revision = 0) {
+        draw_image(cache_key, dst_rect_px, img_width, img_height, rgba8_pixels,
+                   corner_radius, tint, uv_rect, frame_revision);
+    }
+
     // 离屏渲染呈现输出至内存缓冲 (RGBA8 格式)
     virtual void render_to_rgba8(uint8_t* dst_buffer) = 0;
+
+    // 离屏渲染呈现输出至 BGRA8 内存缓冲 (供 Win32 GDI DIBSection 零拷贝直出，默认回退 RGBA8)
+    virtual void render_to_bgra8(uint8_t* dst_buffer) {
+        render_to_rgba8(dst_buffer);
+    }
+
+    // 路线 3: 局部脏矩形直写 BGRA8 (彻底绕过全屏 TileBinner 与 4000 瓦片 DirtyTracker Hash，不污染全屏哈希状态)
+    virtual void render_region_to_bgra8(
+        uint8_t* dst_buffer,
+        uint32_t dirty_x, uint32_t dirty_y,
+        uint32_t dirty_w, uint32_t dirty_h) {
+        (void)dirty_x; (void)dirty_y; (void)dirty_w; (void)dirty_h;
+        render_to_bgra8(dst_buffer);
+    }
+
+    // 供路线 1-B 局部直通滚动捕获前序背景图元并精确回放 (零色差还原任意多层嵌套容器背景)
+    [[nodiscard]] virtual size_t recorded_primitive_count() const noexcept { return 0; }
+    virtual void capture_backdrop_primitives(
+        math::Rect region_px, size_t max_prim_index, std::vector<core::UiPrimitive>& out) const {
+        (void)region_px; (void)max_prim_index; out.clear();
+    }
+    virtual void push_raw_primitives(std::span<const core::UiPrimitive> prims) {
+        (void)prims;
+    }
+
+    // 通知本帧 CPU 光栅化跳过已由 Scroll-Blit 搬移的完整安全矩形 (仅对下一次 render_to_* 生效)
+    virtual void set_scroll_blit_skip_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+        (void)x; (void)y; (void)w; (void)h;
+    }
 
     virtual void set_compute_target(void* window, void* display = nullptr) { (void)window; (void)display; }
     virtual bool compute_ready() const noexcept { return false; }
@@ -2078,7 +2132,7 @@ public:
 };
 
 } // namespace kernetile
-// ===== END KerneTile-Core/include/kernetile/renderer.hpp =====
+// ===== END core/include/kernetile/renderer.hpp =====
 
 // ===== BEGIN KTUI/include/ktui/ktui.hpp =====
 
@@ -3260,6 +3314,16 @@ public:
     virtual void present_rgba8_region(const uint8_t* rgba, uint32_t width, uint32_t height,
                                       uint32_t dirty_x, uint32_t dirty_y,
                                       uint32_t dirty_w, uint32_t dirty_h) = 0;
+    // 可选零拷贝原生 BGRA8 表面接口 (Win32 GDI CreateDIBSection 直写，免除 RGBA->BGRA 转换与双份帧缓冲)
+    virtual uint8_t* acquire_native_bgra8_surface(uint32_t width, uint32_t height, bool& out_reallocated) {
+        (void)width; (void)height; out_reallocated = false;
+        return nullptr;
+    }
+    virtual void present_native_bgra8_region(uint32_t width, uint32_t height,
+                                             uint32_t dirty_x, uint32_t dirty_y,
+                                             uint32_t dirty_w, uint32_t dirty_h) {
+        (void)width; (void)height; (void)dirty_x; (void)dirty_y; (void)dirty_w; (void)dirty_h;
+    }
     virtual void invalidate() = 0;
     virtual void on_paint_requested(Fn<void()> handler) = 0;
 
@@ -4589,6 +4653,7 @@ public:
 
     void clear_needs_layout() noexcept { m_needs_layout = false; }
     void clear_needs_paint() noexcept { m_needs_paint = false; }
+    void clear_child_needs_paint() noexcept { m_child_needs_paint = false; }
 
     void clear_dirty_recursive() noexcept {
         m_needs_layout = false;
@@ -4937,7 +5002,7 @@ struct ShadowTokens {
 
 // ===== BEGIN KTUI/include/ktui/theme/color_palette.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/math/color_space.hpp =====
+// ===== BEGIN core/include/kernetile/math/color_space.hpp =====
 
 #include <cmath>
 #include <algorithm>
@@ -5090,7 +5155,7 @@ inline void oklab_to_linear_srgb(const OkLab& lab, float& out_r, float& out_g, f
 }
 
 } // namespace kernetile::math
-// ===== END KerneTile-Core/include/kernetile/math/color_space.hpp =====
+// ===== END core/include/kernetile/math/color_space.hpp =====
 
 
 namespace ktui {
@@ -9345,6 +9410,14 @@ private:
 
 #include <algorithm>
 #include <atomic>
+#include <span>
+
+namespace kernetile {
+class KerneTileRenderer;
+namespace core {
+struct UiPrimitive;
+}
+} // namespace kernetile
 
 namespace ktui {
 
@@ -9483,6 +9556,37 @@ public:
 
     // ==================== 绘制管线 (Painting Pipeline) ====================
     virtual void paint(PaintContext& context);
+
+    // 路线 1-A: 高频控件纯 CPU/GDI 直通局部刷新 (彻底绕过全树遍历、TileBinner 与 DirtyTracker)
+    virtual bool try_direct_cpu_repaint(
+        uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+        float render_scale,
+        const Rect& screen_plot_px,
+        const Rect& clip_px,
+        uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+        uint32_t& out_dirty_w, uint32_t& out_dirty_h) {
+        (void)dst_bgra; (void)fb_w; (void)fb_h; (void)render_scale;
+        (void)screen_plot_px; (void)clip_px;
+        out_dirty_x = out_dirty_y = out_dirty_w = out_dirty_h = 0u;
+        return false;
+    }
+
+    // 路线 1-B: 滚动容器纯 CPU/GDI 直通窄条滚动 (memcpy 搬移安全视口 + 仅录制/光栅新露出窄条与滚动条，绕过全树与全屏 4000 瓦片分箱)
+    virtual bool try_direct_cpu_scroll_repaint(
+        kernetile::KerneTileRenderer* renderer,
+        uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+        float render_scale, bool pixel_snapping,
+        Vec2 world_origin_logical,
+        const Rect& clip_px,
+        std::span<const kernetile::core::UiPrimitive> backdrop_prims,
+        uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+        uint32_t& out_dirty_w, uint32_t& out_dirty_h) {
+        (void)renderer; (void)dst_bgra; (void)fb_w; (void)fb_h;
+        (void)render_scale; (void)pixel_snapping; (void)world_origin_logical;
+        (void)clip_px; (void)backdrop_prims;
+        out_dirty_x = out_dirty_y = out_dirty_w = out_dirty_h = 0u;
+        return false;
+    }
 
     // ==================== 几何信息 ====================
     [[nodiscard]] const BoxConstraints& constraints() const noexcept { return m_constraints; }
@@ -9987,7 +10091,7 @@ private:
 } // namespace ktui
 // ===== END KTUI/include/ktui/core/light_mutex.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/fx/vector_path.hpp =====
+// ===== BEGIN core/include/kernetile/fx/vector_path.hpp =====
 
 #include <algorithm>
 #include <cmath>
@@ -10317,7 +10421,7 @@ private:
 };
 
 } // namespace kernetile::fx
-// ===== END KerneTile-Core/include/kernetile/fx/vector_path.hpp =====
+// ===== END core/include/kernetile/fx/vector_path.hpp =====
 
 #include <algorithm>
 #include <cmath>
@@ -10420,6 +10524,123 @@ public:
 
     void set_pixel_snapping(bool enabled) noexcept { m_pixel_snapping = enabled; }
     [[nodiscard]] bool pixel_snapping() const noexcept { return m_pixel_snapping; }
+
+    void set_os_popup_surface(bool enabled) noexcept { m_os_popup_surface = enabled; }
+    [[nodiscard]] bool os_popup_surface() const noexcept { return m_os_popup_surface; }
+
+    // 视口级 Scroll-Blit 增量搬移提示 (供 CPU/GDI 后端在纯垂直滚动时通过 memmove 复用 95%+ 像素)
+    struct ScrollBlitHint {
+        Rect viewport_px{};
+        int32_t dy_px{0};
+        bool valid{false};
+        bool blocked{false};
+    };
+
+    void report_scroll_blit(Rect local_safe_viewport, int32_t dy_px) noexcept {
+        if (m_scroll_blit.blocked || dy_px == 0 || m_has_transform || m_opacity < 0.999f) {
+            m_scroll_blit.blocked = true;
+            m_scroll_blit.valid = false;
+            return;
+        }
+        if (m_scroll_blit.valid) {
+            // 同帧出现多个独立滚动区移动时保守回退全量重绘
+            m_scroll_blit.blocked = true;
+            m_scroll_blit.valid = false;
+            return;
+        }
+        Rect world{
+            local_safe_viewport.min_x + m_current_offset.x,
+            local_safe_viewport.min_y + m_current_offset.y,
+            local_safe_viewport.max_x + m_current_offset.x,
+            local_safe_viewport.max_y + m_current_offset.y
+        };
+        if (!m_clip_stack.empty()) {
+            const Rect& c = m_clip_stack.back();
+            world.min_x = std::max(world.min_x, c.min_x);
+            world.min_y = std::max(world.min_y, c.min_y);
+            world.max_x = std::min(world.max_x, c.max_x);
+            world.max_y = std::min(world.max_y, c.max_y);
+        }
+        if (world.max_x - world.min_x < 64.0f || world.max_y - world.min_y < 64.0f) return;
+        m_scroll_blit.viewport_px = Rect{
+            std::ceil(world.min_x * m_render_scale),
+            std::ceil(world.min_y * m_render_scale),
+            std::floor(world.max_x * m_render_scale),
+            std::floor(world.max_y * m_render_scale)
+        };
+        m_scroll_blit.dy_px = dy_px;
+        m_scroll_blit.valid = (m_scroll_blit.viewport_px.max_x - m_scroll_blit.viewport_px.min_x >= 64.0f &&
+                               m_scroll_blit.viewport_px.max_y - m_scroll_blit.viewport_px.min_y >= 64.0f);
+    }
+
+    void disable_scroll_blit() noexcept {
+        m_scroll_blit.blocked = true;
+        m_scroll_blit.valid = false;
+    }
+
+    [[nodiscard]] const ScrollBlitHint& scroll_blit_hint() const noexcept {
+        return m_scroll_blit;
+    }
+
+    // 路线 1-A / 1-B: 高频控件或滚动视图直通刷新候选登记 (仅纯 CPU/GDI 模式下供 Window 绕过整树直写 DIB)
+    struct DirectRepaintCandidate {
+        void* box_ptr{nullptr};
+        Rect screen_rect_px{};
+        Rect clip_rect_px{};
+        Vec2 world_origin_logical{};
+        size_t pre_prim_count{0};
+        bool is_scroll_view{false};
+        bool valid{false};
+        bool multiple{false};
+    };
+
+    void register_direct_repaint_candidate(void* box_ptr, Rect local_rect,
+                                           bool is_scroll_view = false,
+                                           size_t pre_prim_count = 0) noexcept {
+        if (!box_ptr || m_has_transform || m_opacity < 0.999f || m_direct_repaint.multiple) {
+            m_direct_repaint.multiple = true;
+            m_direct_repaint.valid = false;
+            return;
+        }
+        if (m_direct_repaint.valid) {
+            m_direct_repaint.multiple = true;
+            m_direct_repaint.valid = false;
+            return;
+        }
+        Rect world{
+            local_rect.min_x + m_current_offset.x,
+            local_rect.min_y + m_current_offset.y,
+            local_rect.max_x + m_current_offset.x,
+            local_rect.max_y + m_current_offset.y
+        };
+        Rect clip_w = world;
+        if (!m_clip_stack.empty()) {
+            clip_w = world.intersection(m_clip_stack.back());
+        }
+        if (clip_w.is_empty()) return;
+        m_direct_repaint.box_ptr = box_ptr;
+        m_direct_repaint.world_origin_logical = m_current_offset;
+        m_direct_repaint.pre_prim_count = pre_prim_count;
+        m_direct_repaint.is_scroll_view = is_scroll_view;
+        m_direct_repaint.screen_rect_px = Rect{
+            std::floor(world.min_x * m_render_scale + 0.5f),
+            std::floor(world.min_y * m_render_scale + 0.5f),
+            std::floor(world.max_x * m_render_scale + 0.5f),
+            std::floor(world.max_y * m_render_scale + 0.5f)
+        };
+        m_direct_repaint.clip_rect_px = Rect{
+            std::ceil(clip_w.min_x * m_render_scale),
+            std::ceil(clip_w.min_y * m_render_scale),
+            std::floor(clip_w.max_x * m_render_scale),
+            std::floor(clip_w.max_y * m_render_scale)
+        };
+        m_direct_repaint.valid = (m_direct_repaint.clip_rect_px.max_x > m_direct_repaint.clip_rect_px.min_x &&
+                                  m_direct_repaint.clip_rect_px.max_y > m_direct_repaint.clip_rect_px.min_y);
+    }
+
+    [[nodiscard]] const DirectRepaintCandidate& direct_repaint_candidate() const noexcept {
+        return m_direct_repaint;
+    }
 
     // 2D 仿射变换作用域守卫 (支持 Scale / Rotate / Translate 级联)
     class TransformScope {
@@ -10659,6 +10880,13 @@ public:
                                           float corner_radius = 8.0f,
                                           float blur_radius = 36.0f) {
         if (rect.is_empty() || tint.a <= 0.0005f) return;
+        if (m_os_popup_surface) {
+            // 系统级独立弹出浮窗无宿主底图可供背景模糊，直接以不透明纯色底板绘制（保留淡入动画）
+            Color opaque_tint = tint;
+            opaque_tint.a = std::clamp(tint.a / 0.74f, 0.0f, 1.0f);
+            draw_rect(rect, opaque_tint, corner_radius, 0.0f);
+            return;
+        }
         Rect abs_rect = to_absolute_rect(rect);
         if (m_renderer) {
             Rect px = to_pixels(abs_rect);
@@ -10880,17 +11108,49 @@ public:
         if (m_renderer) {
             Rect px = to_pixels(abs_rect);
             if (m_pixel_snapping && !m_has_transform) {
+                const float src_sub_w = std::max(1.0f, std::round(static_cast<float>(img_w) * (uv_rect.max_x - uv_rect.min_x)));
+                const float src_sub_h = std::max(1.0f, std::round(static_cast<float>(img_h) * (uv_rect.max_y - uv_rect.min_y)));
                 px.min_x = std::floor(px.min_x + 0.5f);
                 px.min_y = std::floor(px.min_y + 0.5f);
-                px.max_x = (std::abs((px.max_x - px.min_x) - static_cast<float>(img_w)) <= 1.5f)
-                    ? (px.min_x + static_cast<float>(img_w))
+                px.max_x = (std::abs((px.max_x - px.min_x) - src_sub_w) <= 1.5f)
+                    ? (px.min_x + src_sub_w)
                     : std::floor(px.max_x + 0.5f);
-                px.max_y = (std::abs((px.max_y - px.min_y) - static_cast<float>(img_h)) <= 1.5f)
-                    ? (px.min_y + static_cast<float>(img_h))
+                px.max_y = (std::abs((px.max_y - px.min_y) - src_sub_h) <= 1.5f)
+                    ? (px.min_y + src_sub_h)
                     : std::floor(px.max_y + 0.5f);
             }
             m_renderer->draw_image(cache_key, px, img_w, img_h, rgba8_pixels,
                                    corner_radius * m_render_scale, tint, uv_rect, frame_revision);
+        }
+        m_primitive_count++;
+    }
+
+    // 持久化动态画布直通绘制 (CPU 模式下绕过 color_atlas 整图拷贝，直接读取调用方持久缓冲；GPU 模式自动回退 draw_image)
+    KTUI_NOINLINE void draw_direct_image(uint64_t cache_key, Rect dst_rect, uint32_t img_w, uint32_t img_h,
+                    const uint8_t* rgba8_pixels, float corner_radius = 0.0f,
+                    Color tint = Color{1.0f, 1.0f, 1.0f, 1.0f},
+                    Rect uv_rect = Rect{0.0f, 0.0f, 1.0f, 1.0f},
+                    uint32_t frame_revision = 0) {
+        if (m_opacity <= 0.0005f) return;
+        tint.a *= m_opacity;
+        Rect abs_rect = to_absolute_rect(dst_rect);
+        if (!is_abs_rect_visible(abs_rect, 2.0f)) return;
+        if (m_renderer) {
+            Rect px = to_pixels(abs_rect);
+            if (m_pixel_snapping && !m_has_transform) {
+                const float src_sub_w = std::max(1.0f, std::round(static_cast<float>(img_w) * (uv_rect.max_x - uv_rect.min_x)));
+                const float src_sub_h = std::max(1.0f, std::round(static_cast<float>(img_h) * (uv_rect.max_y - uv_rect.min_y)));
+                px.min_x = std::floor(px.min_x + 0.5f);
+                px.min_y = std::floor(px.min_y + 0.5f);
+                px.max_x = (std::abs((px.max_x - px.min_x) - src_sub_w) <= 1.5f)
+                    ? (px.min_x + src_sub_w)
+                    : std::floor(px.max_x + 0.5f);
+                px.max_y = (std::abs((px.max_y - px.min_y) - src_sub_h) <= 1.5f)
+                    ? (px.min_y + src_sub_h)
+                    : std::floor(px.max_y + 0.5f);
+            }
+            m_renderer->draw_direct_image(cache_key, px, img_w, img_h, rgba8_pixels,
+                                          corner_radius * m_render_scale, tint, uv_rect, frame_revision);
         }
         m_primitive_count++;
     }
@@ -11209,12 +11469,15 @@ private:
     kernetile::KerneTileRenderer* m_renderer{nullptr};
     float m_render_scale{1.0f};
     bool m_pixel_snapping{true};
+    bool m_os_popup_surface{false};
     Vec2 m_current_offset{0.0f, 0.0f};
     Mat2D m_transform{};
     bool m_has_transform{false};
     float m_opacity{1.0f};
     std::vector<Rect> m_clip_stack;
     size_t m_primitive_count{0};
+    ScrollBlitHint m_scroll_blit{};
+    DirectRepaintCandidate m_direct_repaint{};
 };
 
 } // namespace ktui
@@ -18238,6 +18501,7 @@ public:
     void request_redraw() noexcept { m_needs_redraw = true; }
     [[nodiscard]] bool needs_redraw() const noexcept {
         return m_needs_redraw || m_overlay_manager.needs_redraw() ||
+               (m_root_render_box && m_root_render_box->child_needs_paint()) ||
                (m_titlebar_center_box && (m_titlebar_center_box->needs_paint() ||
                                           m_titlebar_center_box->needs_layout() ||
                                           m_titlebar_center_box->child_needs_layout())) ||
@@ -18290,6 +18554,19 @@ private:
     bool m_pending_close{false};
     bool m_needs_redraw{true};
     bool m_compute_was_ready{false};
+    std::vector<uint8_t> m_ripple_old_fb;
+    std::vector<uint8_t> m_ripple_new_fb;
+    uint32_t m_ripple_snap_w{0};
+    uint32_t m_ripple_snap_h{0};
+    float m_ripple_prev_radius_px{0.0f};
+    PaintContext::ScrollBlitHint m_last_scroll_blit{};
+    bool m_last_scroll_blit_safe_bg{false};
+    RenderBox* m_direct_repaint_box{nullptr};
+    Rect m_direct_repaint_rect_px{};
+    Rect m_direct_repaint_clip_px{};
+    Vec2 m_direct_repaint_origin_log{};
+    bool m_direct_repaint_is_scroll{false};
+    std::vector<kernetile::core::UiPrimitive> m_direct_backdrop_prims{};
     bool m_external_d3d12_mode{false};
     bool m_external_frame_recorded{false};
     bool m_transparent_background{false};
@@ -18345,6 +18622,7 @@ private:
     uint64_t m_next_os_popup_id{1000000ULL};
     PopupPresentationMode m_popup_mode{PopupPresentationMode::InWindow};
     Window* m_owner_window{nullptr};
+    float m_popup_content_pad{0.0f};
     A11yTree m_a11y_tree;
     EdgeInsets m_view_insets{};
     bool m_ime_active{false};
@@ -35995,6 +36273,16 @@ public:
 
     void paint(PaintContext& ctx) override;
 
+    bool try_direct_cpu_scroll_repaint(
+        kernetile::KerneTileRenderer* renderer,
+        uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+        float render_scale, bool pixel_snapping,
+        Vec2 world_origin_logical,
+        const Rect& clip_px,
+        std::span<const kernetile::core::UiPrimitive> backdrop_prims,
+        uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+        uint32_t& out_dirty_w, uint32_t& out_dirty_h) override;
+
     void set_on_scroll(Fn<void(float, float)> cb) {
         m_on_scroll = std::move(cb);
     }
@@ -36016,6 +36304,10 @@ private:
     bool m_edge_feather{true};
     float m_feather_size{20.0f};
     Fn<void(float, float)> m_on_scroll;
+    int32_t m_last_paint_phys_x{0};
+    int32_t m_last_paint_phys_y{0};
+    float m_last_paint_scale{0.0f};
+    bool m_has_last_paint_pos{false};
 
     [[nodiscard]] Rect hscroll_viewport() const noexcept;
 
@@ -50027,7 +50319,19 @@ enum class ChartType : uint8_t {
     Waveform = 1, ///< 实时波形图
     Bar = 2, ///< 柱状图
     Pie = 3, ///< 饼图
-    Donut = 4 ///< 环形图
+    Donut = 4, ///< 环形图
+    Scatter = 5, ///< 散点图
+    Step = 6 ///< 阶梯图
+};
+
+enum class ChartSeriesKind : uint8_t {
+    Auto = 0, ///< 跟随图表主 ChartType
+    Line = 1, ///< 折线图层
+    Area = 2, ///< 面积折线图层
+    Bar = 3, ///< 柱状图层
+    Scatter = 4, ///< 散点图层
+    Step = 5, ///< 阶梯图层
+    ReferenceLine = 6 ///< 水平参考警戒线
 };
 
 class ChartSeries {
@@ -50047,6 +50351,7 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.dashed, dashed, bool) ///< 是否采用虚线绘制（如任务管理器读取/写入、接收/发送区分）
     KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.dash_length, dash_length, float)
     KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.dash_gap, dash_gap, float)
+    KTUI_FLUENT_PROP_NOEXCEPT(ChartSeries, m_props.kind, kind, ChartSeriesKind) ///< 图层类型 (支持单图多图层自由叠加)
 
     ChartSeries& values(std::initializer_list<float> list) & {
         m_props.values.assign(list.begin(), list.end());
@@ -50066,6 +50371,7 @@ public:
     [[nodiscard]] bool dashed() const noexcept { return m_props.dashed; }
     [[nodiscard]] float dash_length() const noexcept { return m_props.dash_length; }
     [[nodiscard]] float dash_gap() const noexcept { return m_props.dash_gap; }
+    [[nodiscard]] ChartSeriesKind kind() const noexcept { return m_props.kind; }
 
     bool operator==(const ChartSeries&) const = default;
 
@@ -50079,6 +50385,7 @@ private:
         bool dashed{false};
         float dash_length{5.0f};
         float dash_gap{4.0f};
+        ChartSeriesKind kind{ChartSeriesKind::Auto};
 
         bool operator==(const Props&) const = default;
     } m_props;
@@ -50129,6 +50436,7 @@ struct ChartData {
     float donut_ratio{0.56f};
     bool live{true};
     bool compact{false};
+    bool interactive_zoom{false};
     float corner_radius{-1.0f};
     float title_font_size{-1.0f};
     std::function<void(RenderChart&, float)> on_tick{nullptr};
@@ -50202,6 +50510,9 @@ struct ChartInteractiveState {
     PointF hover_pos{0.0f, 0.0f};
     bool stream_scroll_active{false};
     float stream_scroll_phase{0.0f};
+    uint64_t stream_seq{0};
+    float view_x_min{0.0f};
+    float view_x_max{1.0f};
 };
 
 // =========================================================================
@@ -50230,6 +50541,28 @@ public:
                        const ChartInteractiveState& state,
                        const Theme& theme,
                        StyleHost& host) = 0;
+
+    virtual bool direct_plot_rect(Rect& out) const noexcept {
+        (void)out;
+        return false;
+    }
+
+    // 路线 1-A: 纯 CPU 直通局部刷新 (直接将预烘焙底图+网格与 L1 增量曲线合成写入目标 BGRA8 DIB)
+    virtual bool direct_repaint_plot_bgra8(
+        uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+        float render_scale,
+        const Rect& screen_plot_px,
+        const Rect& clip_px,
+        const ChartData& data,
+        const ChartInteractiveState& state,
+        const Theme& theme,
+        uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+        uint32_t& out_dirty_w, uint32_t& out_dirty_h) {
+        (void)dst_bgra; (void)fb_w; (void)fb_h; (void)render_scale;
+        (void)screen_plot_px; (void)clip_px; (void)data; (void)state; (void)theme;
+        out_dirty_x = out_dirty_y = out_dirty_w = out_dirty_h = 0u;
+        return false;
+    }
 };
 
 // =========================================================================
@@ -50262,6 +50595,23 @@ public:
                const ChartInteractiveState& state,
                const Theme& theme,
                StyleHost& host) override;
+
+    bool direct_plot_rect(Rect& out) const noexcept override {
+        if (!m_last_plot_direct_eligible) return false;
+        out = m_last_plot_local;
+        return true;
+    }
+
+    bool direct_repaint_plot_bgra8(
+        uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+        float render_scale,
+        const Rect& screen_plot_px,
+        const Rect& clip_px,
+        const ChartData& data,
+        const ChartInteractiveState& state,
+        const Theme& theme,
+        uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+        uint32_t& out_dirty_w, uint32_t& out_dirty_h) override;
 
 private:
     void paint_line_or_waveform(PaintContext& ctx, const Rect& bounds_rect, const Rect& plot,
@@ -50305,6 +50655,28 @@ private:
     uint32_t m_plot_rev{1};
     bool m_plot_dirty{true};
     std::vector<uint8_t> m_plot_rgba;
+    // 复用的 2D Capsule SDF 描边覆盖率缓冲与单调三次样条工作区 (零每帧堆分配)
+    std::vector<uint8_t> m_stroke_cov;
+    std::vector<float> m_mono_slopes;
+    std::vector<PointF> m_poly_pts;
+    // 实时流式 L1 画布状态
+    bool m_stream_snap_valid{false};
+    int64_t m_stream_prev_px{0};
+    float m_stream_prev_y_lo{0.0f};
+    float m_stream_prev_y_hi{0.0f};
+    size_t m_stream_prev_series_cnt{0};
+    float m_stream_prev_vmin{0.0f};
+    float m_stream_prev_vmax{1.0f};
+    // 路线 1-A: 预烘焙实底 + 网格 BGRA8 静态底图 (供直通模式零开销合成)
+    std::vector<uint32_t> m_direct_bg_bgra;
+    uint32_t m_direct_bg_w{0};
+    uint32_t m_direct_bg_h{0};
+    bool m_direct_bg_dark{false};
+    bool m_direct_bg_grid{false};
+    bool m_direct_bg_zero_line{false};
+    float m_direct_bg_zero_y{0.0f};
+    Rect m_last_plot_local{};
+    bool m_last_plot_direct_eligible{false};
 
     struct PieSliceCacheEntry {
         float start_ang{0.0f};
@@ -50426,9 +50798,24 @@ public:
     void push_stream_sample(size_t series_idx, float value, size_t max_points = 96);
     void set_stream_scroll_phase(float phase) {
         const float clamped = std::clamp(phase, 0.0f, 1.0f);
-        if (!m_stream_scroll_active || std::abs(m_stream_scroll_phase - clamped) > 0.0002f) {
+        if (!m_stream_scroll_active || std::abs(m_stream_scroll_phase - clamped) > 0.0001f) {
             m_stream_scroll_active = true;
             m_stream_scroll_phase = clamped;
+            mark_needs_paint();
+        }
+    }
+    void set_interactive_zoom(bool enabled) {
+        if (m_data.interactive_zoom != enabled) {
+            m_data.interactive_zoom = enabled;
+            if (!enabled) {
+                reset_zoom();
+            }
+        }
+    }
+    void reset_zoom() {
+        if (m_view_x_min != 0.0f || m_view_x_max != 1.0f) {
+            m_view_x_min = 0.0f;
+            m_view_x_max = 1.0f;
             if (m_style) m_style->on_plot_invalidated();
             mark_needs_paint();
         }
@@ -50436,6 +50823,13 @@ public:
 
     void perform_layout() override;
     void paint(PaintContext& ctx) override;
+    bool try_direct_cpu_repaint(
+        uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+        float render_scale,
+        const Rect& screen_plot_px,
+        const Rect& clip_px,
+        uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+        uint32_t& out_dirty_w, uint32_t& out_dirty_h) override;
 
 private:
     ChartData m_data;
@@ -50446,6 +50840,13 @@ private:
     std::chrono::steady_clock::time_point m_last_live_tick{};
     bool m_stream_scroll_active{false};
     float m_stream_scroll_phase{0.0f};
+    uint64_t m_stream_seq{0};
+    float m_view_x_min{0.0f};
+    float m_view_x_max{1.0f};
+    bool m_panning{false};
+    float m_pan_start_x{0.0f};
+    float m_pan_start_vmin{0.0f};
+    float m_pan_start_vmax{1.0f};
     std::unique_ptr<IChartStyle> m_style;
 };
 
@@ -50466,6 +50867,7 @@ struct ChartProps {
     float donut_ratio{0.56f};
     bool live{true};
     bool compact{false};
+    bool interactive_zoom{false};
     float corner_radius{-1.0f};
     float title_font_size{-1.0f};
     std::function<void(RenderChart&, float)> on_tick{nullptr};
@@ -50496,6 +50898,7 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(Chart, m_props.donut_ratio, donut_ratio, float) ///< 环形图内径镂空比例（0.0 ~ 1.0）
     KTUI_FLUENT_PROP_NOEXCEPT(Chart, m_props.live, live, bool) ///< 是否启用实时波形连续滚动刷新
     KTUI_FLUENT_PROP_NOEXCEPT(Chart, m_props.compact, compact, bool) ///< 紧凑缩略图模式（去边距/坐标轴/标题，满框绘制）
+    KTUI_FLUENT_PROP_NOEXCEPT(Chart, m_props.interactive_zoom, interactive_zoom, bool) ///< 是否启用滚轮缩放与拖拽平移视口
     KTUI_FLUENT_PROP_NOEXCEPT(Chart, m_props.corner_radius, corner_radius, float) ///< 显式圆角半径（<0 使用样式默认值）
     KTUI_FLUENT_PROP_NOEXCEPT(Chart, m_props.title_font_size, title_font_size, float) ///< 显式标题字号（<0 使用默认值 13.5）
     KTUI_FLUENT_PROP(Chart, m_props.on_tick, on_tick, std::function<void(RenderChart&, float)>) ///< 实时图表每帧采样更新回调
@@ -50641,6 +51044,7 @@ private:
         d.donut_ratio = m_desc.donut_ratio;
         d.live = m_desc.live;
         d.compact = m_desc.compact;
+        d.interactive_zoom = m_desc.interactive_zoom;
         d.corner_radius = m_desc.corner_radius;
         d.title_font_size = m_desc.title_font_size;
         d.on_tick = m_desc.on_tick;

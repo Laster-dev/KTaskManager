@@ -675,11 +675,13 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
 
         if (g->core_clock_mhz > 0) {
             draw_kpi(0.0f, 52.0f, "核心频率", std::to_string(g->core_clock_mhz) + " MHz");
+            if (g->mem_clock_mhz > 0) {
+                draw_kpi(125.0f, 52.0f, "显存频率", std::to_string(g->mem_clock_mhz) + " MHz");
+            }
+        } else if (g->mem_clock_mhz > 0) {
+            draw_kpi(0.0f, 52.0f, "显存频率", std::to_string(g->mem_clock_mhz) + " MHz");
         } else {
             draw_kpi(0.0f, 52.0f, "专用 GPU 内存", fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes));
-        }
-        if (g->mem_clock_mhz > 0) {
-            draw_kpi(115.0f, 52.0f, "显存频率", std::to_string(g->mem_clock_mhz) + " MHz");
         }
         draw_kpi(0.0f, 104.0f, "专用 / 共享显存",
                  fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes) +
@@ -715,7 +717,7 @@ bool is_single_chart_mode(const std::string& sel, bool logical_cores) {
 ktui::WidgetPtr build_performance_page(UiAppState& state) {
     auto last_card_click_key = std::make_shared<std::string>();
     auto last_card_click_ts = std::make_shared<std::chrono::steady_clock::time_point>();
-    auto make_device_card = [&](std::string key, std::string title, uint32_t accent_rgb,
+    auto make_device_card = [&state, last_card_click_key, last_card_click_ts](std::string key, std::string title, uint32_t accent_rgb,
                                 std::function<std::vector<float>(const ktm::PerformanceSnapshot&)> hist_fn,
                                 std::function<std::string(const ktm::PerformanceSnapshot&)> line1_fn,
                                 std::function<std::string(const ktm::PerformanceSnapshot&)> line2_fn) -> ktui::WidgetPtr {
@@ -998,7 +1000,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         }
                     })
                     .bind(state.rev, [&state, slot](ktui::RenderChart& ch, uint64_t) {
-                        sync_gpu_engine_chart(ch, state, slot);
+                        if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0) {
+                            sync_gpu_engine_chart(ch, state, slot);
+                        }
                     })
                     .bind(state.perf_selected, [&state, slot](ktui::RenderChart& ch, const std::string&) {
                         sync_gpu_engine_chart(ch, state, slot);
@@ -1062,7 +1066,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 }
             })
             .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                sync_single_chart(ch, state);
+                if (is_single_chart_mode(state.perf_selected.get(), state.cpu_show_logical_cores.get())) {
+                    sync_single_chart(ch, state);
+                }
             })
             .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
                 sync_single_chart(ch, state);
@@ -1146,8 +1152,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                                     ch.set_stream_scroll_phase(phase);
                                 }
                             })
-                            .bind(state.rev, [sync_cpu_core_chart, core_idx](ktui::RenderChart& ch, uint64_t) {
-                                sync_cpu_core_chart(ch, core_idx);
+                            .bind(state.rev, [&state, sync_cpu_core_chart, core_idx](ktui::RenderChart& ch, uint64_t) {
+                                if (state.perf_selected.get() == "cpu" && state.cpu_show_logical_cores.get()) {
+                                    sync_cpu_core_chart(ch, core_idx);
+                                }
                             })
                             .bind(state.cpu_show_kernel_times, [sync_cpu_core_chart, core_idx](ktui::RenderChart& ch, bool) {
                                 sync_cpu_core_chart(ch, core_idx);
@@ -1198,7 +1206,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         }
                     })
                     .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                        sync_mem_chart(ch, state);
+                        if (state.perf_selected.get() == "mem") {
+                            sync_mem_chart(ch, state);
+                        }
                     })
                     .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
                         sync_mem_chart(ch, state);
@@ -1240,7 +1250,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         }
                     })
                     .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                        sync_disk_active_chart(ch, state);
+                        if (state.perf_selected.get().rfind("disk:", 0) == 0) {
+                            sync_disk_active_chart(ch, state);
+                        }
                     })
                     .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
                         sync_disk_active_chart(ch, state);
@@ -1261,7 +1273,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     }
                 })
                 .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                    sync_disk_transfer_chart(ch, state);
+                    if (state.perf_selected.get().rfind("disk:", 0) == 0) {
+                        sync_disk_transfer_chart(ch, state);
+                    }
                 })
                 .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
                     sync_disk_transfer_chart(ch, state);
@@ -1314,7 +1328,11 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     ch.set_stream_scroll_phase(phase);
                 }
             })
-            .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) { sync_gpu_focus_chart(ch, state); })
+            .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
+                if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1) {
+                    sync_gpu_focus_chart(ch, state);
+                }
+            })
             .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) { sync_gpu_focus_chart(ch, state); })
             .bind(state.gpu_focus_engine, [&state](ktui::RenderChart& ch, const std::string&) { sync_gpu_focus_chart(ch, state); })
     }
@@ -1359,7 +1377,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     }
                 })
                 .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                    sync_gpu_mem_single_chart(ch, state, true);
+                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) {
+                        sync_gpu_mem_single_chart(ch, state, true);
+                    }
                 })
                 .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
                     sync_gpu_mem_single_chart(ch, state, true);
@@ -1379,7 +1399,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     }
                 })
                 .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                    sync_gpu_mem_single_chart(ch, state, false);
+                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) {
+                        sync_gpu_mem_single_chart(ch, state, false);
+                    }
                 })
                 .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
                     sync_gpu_mem_single_chart(ch, state, false);

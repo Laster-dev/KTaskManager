@@ -17,7 +17,7 @@
 #include <Windows.h>
 #include <winternl.h>
 #include <Psapi.h>
-#include <dxgi1_6.h>
+#include <TlHelp32.h>
 #include <d3dkmthk.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -34,73 +34,6 @@
 namespace ktm {
 
 namespace {
-
-// Dynamic NVIDIA NVML loader (zero external SDK dependency)
-struct NvmlApi {
-    HMODULE dll = nullptr;
-    bool initialized = false;
-
-    using InitFn = int(*)();
-    using ShutdownFn = int(*)();
-    using GetCountFn = int(*)(unsigned int*);
-    using GetHandleFn = int(*)(unsigned int, void**);
-    using GetNameFn = int(*)(void*, char*, unsigned int);
-    using GetTempFn = int(*)(void*, int, unsigned int*);
-    using GetTempThreshFn = int(*)(void*, int, unsigned int*);
-    using GetPowerFn = int(*)(void*, unsigned int*);
-    using GetPowerLimFn = int(*)(void*, unsigned int*);
-    using GetClockFn = int(*)(void*, int, unsigned int*);
-    using GetMaxClockFn = int(*)(void*, int, unsigned int*);
-
-    InitFn init = nullptr;
-    ShutdownFn shutdown = nullptr;
-    GetCountFn get_count = nullptr;
-    GetHandleFn get_handle = nullptr;
-    GetNameFn get_name = nullptr;
-    GetTempFn get_temp = nullptr;
-    GetTempThreshFn get_temp_thresh = nullptr;
-    GetPowerFn get_power = nullptr;
-    GetPowerLimFn get_power_limit = nullptr;
-    GetClockFn get_clock = nullptr;
-    GetMaxClockFn get_max_clock = nullptr;
-
-    void load() {
-        dll = ::LoadLibraryW(L"nvml.dll");
-        if (!dll) {
-            dll = ::LoadLibraryW(L"C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvml.dll");
-        }
-        if (!dll) return;
-        init = reinterpret_cast<InitFn>(::GetProcAddress(dll, "nvmlInit_v2"));
-        if (!init) init = reinterpret_cast<InitFn>(::GetProcAddress(dll, "nvmlInit"));
-        shutdown = reinterpret_cast<ShutdownFn>(::GetProcAddress(dll, "nvmlShutdown"));
-        get_count = reinterpret_cast<GetCountFn>(::GetProcAddress(dll, "nvmlDeviceGetCount_v2"));
-        get_handle = reinterpret_cast<GetHandleFn>(::GetProcAddress(dll, "nvmlDeviceGetHandleByIndex_v2"));
-        get_name = reinterpret_cast<GetNameFn>(::GetProcAddress(dll, "nvmlDeviceGetName"));
-        get_temp = reinterpret_cast<GetTempFn>(::GetProcAddress(dll, "nvmlDeviceGetTemperature"));
-        get_temp_thresh = reinterpret_cast<GetTempThreshFn>(::GetProcAddress(dll, "nvmlDeviceGetTemperatureThreshold"));
-        get_power = reinterpret_cast<GetPowerFn>(::GetProcAddress(dll, "nvmlDeviceGetPowerUsage"));
-        get_power_limit = reinterpret_cast<GetPowerLimFn>(::GetProcAddress(dll, "nvmlDeviceGetEnforcedPowerLimit"));
-        if (!get_power_limit) {
-            get_power_limit = reinterpret_cast<GetPowerLimFn>(::GetProcAddress(dll, "nvmlDeviceGetPowerManagementLimit"));
-        }
-        get_clock = reinterpret_cast<GetClockFn>(::GetProcAddress(dll, "nvmlDeviceGetClockInfo"));
-        get_max_clock = reinterpret_cast<GetMaxClockFn>(::GetProcAddress(dll, "nvmlDeviceGetMaxClockInfo"));
-        if (init && init() == 0) {
-            initialized = true;
-        }
-    }
-
-    void unload() {
-        if (initialized && shutdown) {
-            shutdown();
-            initialized = false;
-        }
-        if (dll) {
-            ::FreeLibrary(dll);
-            dll = nullptr;
-        }
-    }
-};
 
 void query_cpu_p_e_cores(CpuPerformance& cpu) {
     ULONG len = 0;
@@ -329,13 +262,15 @@ void sample_battery_state(BatteryPerformance& bat, const std::wstring& cached_de
     ::CloseHandle(hb);
 }
 
-// Dynamic WDDM D3DKMT API loader from gdi32.dll (zero PDH, zero extra DLLs!)
+// Dynamic WDDM D3DKMT API loader from gdi32.dll (zero DXGI, zero PDH, zero NVML!)
 struct D3dkmtApi {
+    using EnumAdapters2Fn = NTSTATUS(APIENTRY*)(D3DKMT_ENUMADAPTERS2*);
     using QueryStatsFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*);
     using OpenLuidFn = NTSTATUS(APIENTRY*)(D3DKMT_OPENADAPTERFROMLUID*);
     using QueryInfoFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYADAPTERINFO*);
     using CloseAdapterFn = NTSTATUS(APIENTRY*)(const D3DKMT_CLOSEADAPTER*);
 
+    EnumAdapters2Fn enum_adapters2 = nullptr;
     QueryStatsFn query_stats = nullptr;
     OpenLuidFn open_luid = nullptr;
     QueryInfoFn query_info = nullptr;
@@ -345,13 +280,14 @@ struct D3dkmtApi {
         HMODULE gdi = ::GetModuleHandleW(L"gdi32.dll");
         if (!gdi) gdi = ::LoadLibraryW(L"gdi32.dll");
         if (!gdi) return;
+        enum_adapters2 = reinterpret_cast<EnumAdapters2Fn>(::GetProcAddress(gdi, "D3DKMTEnumAdapters2"));
         query_stats = reinterpret_cast<QueryStatsFn>(::GetProcAddress(gdi, "D3DKMTQueryStatistics"));
         open_luid = reinterpret_cast<OpenLuidFn>(::GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
         query_info = reinterpret_cast<QueryInfoFn>(::GetProcAddress(gdi, "D3DKMTQueryAdapterInfo"));
         close_adapter = reinterpret_cast<CloseAdapterFn>(::GetProcAddress(gdi, "D3DKMTCloseAdapter"));
     }
 
-    bool ready() const noexcept { return query_stats != nullptr; }
+    bool ready() const noexcept { return enum_adapters2 != nullptr && query_stats != nullptr && query_info != nullptr && close_adapter != nullptr; }
 };
 
 std::string map_dxgk_engine_name(DXGK_ENGINE_TYPE type, const wchar_t* friendly_name) {
@@ -714,6 +650,18 @@ bool parse_gpu_engine_instance(const std::string& inst, uint32_t& pid, uint64_t&
     auto eng_pos = inst.find("engtype_");
     if (eng_pos != std::string::npos) {
         eng_type = inst.substr(eng_pos + 8);
+        std::string low = win::to_lower_ascii(eng_type);
+        if (low == "3d") eng_type = "3D";
+        else if (low == "copy") eng_type = "Copy";
+        else if (low == "videodecode") eng_type = "Video Decode";
+        else if (low == "videoencode") eng_type = "Video Encode";
+        else if (low == "videoprocessing") eng_type = "Video Processing";
+        else if (low == "videocodec") eng_type = "Video Codec";
+        else if (low == "compute") eng_type = "Compute";
+        else if (low == "security") eng_type = "Security";
+        else if (low == "overlay") eng_type = "Overlay";
+        else if (low == "sceneassembly") eng_type = "Scene Assembly";
+        else if (low == "highpriority3d") eng_type = "High Priority 3D";
     }
     return !eng_type.empty();
 }
@@ -741,10 +689,9 @@ struct PerformanceCollector::Impl {
     std::vector<KtmProcessorPerfInfo> prev_cpu_times;
     std::unordered_set<char> pagefile_drives;
 
-    // Zero-PDH WDDM D3DKMT API (gdi32.dll)
+    // Pure WDDM D3DKMT API (gdi32.dll only: zero DXGI, zero D3D11/WARP, zero PDH, zero NVML!)
     D3dkmtApi d3dkmt;
 
-    // Cached DXGI adapters + WDDM engine nodes (instant ~3ms discovery, < 1MB RAM)
     struct GpuNodeInfo {
         uint32_t node_ordinal = 0;
         std::string engine_name;
@@ -754,18 +701,14 @@ struct PerformanceCollector::Impl {
     struct CachedGpuAdapter {
         GpuPerformance state;
         LUID raw_luid{};
-        uint32_t vendor_id = 0;
-        IDXGIAdapter3* adapter3 = nullptr;
-        void* nvml_handle = nullptr;
+        D3DKMT_HANDLE h_adapter = 0;
+        uint32_t segment_count = 0;
+        std::vector<uint8_t> segment_is_aperture; // 1 = shared system memory, 0 = dedicated VRAM
         std::vector<GpuNodeInfo> nodes;
+        std::unordered_map<uint64_t, uint64_t> prev_proc_node_rt; // (pid << 16) | node_ordinal -> running_100ns
     };
     std::vector<CachedGpuAdapter> gpu_adapters;
     uint64_t last_gpu_sample_100ns = 0;
-
-    // Async NVML loader (never blocks startup or frame 1!)
-    NvmlApi nvml;
-    std::atomic<bool> nvml_ready{false};
-    std::thread nvml_init_thread;
 
     // Cached Battery device path (zero per-tick SetupDi overhead!)
     std::wstring battery_dev_path;
@@ -814,16 +757,13 @@ struct PerformanceCollector::Impl {
     }
 
     ~Impl() {
-        if (nvml_init_thread.joinable()) {
-            nvml_init_thread.join();
-        }
         for (auto& g : gpu_adapters) {
-            if (g.adapter3) {
-                g.adapter3->Release();
-                g.adapter3 = nullptr;
+            if (g.h_adapter != 0 && d3dkmt.close_adapter) {
+                D3DKMT_CLOSEADAPTER ca{g.h_adapter};
+                d3dkmt.close_adapter(&ca);
+                g.h_adapter = 0;
             }
         }
-        nvml.unload();
         if (wlan_handle) {
             ::WlanCloseHandle(wlan_handle, nullptr);
             wlan_handle = nullptr;
@@ -870,143 +810,161 @@ struct PerformanceCollector::Impl {
     }
 
     void init_gpus() {
-        IDXGIFactory1* factory = nullptr;
-        if (FAILED(::CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) {
+        if (!d3dkmt.ready()) {
+            return;
+        }
+
+        D3DKMT_ENUMADAPTERS2 ea{};
+        if (d3dkmt.enum_adapters2(&ea) != 0 || ea.NumAdapters == 0) {
+            return;
+        }
+        std::vector<D3DKMT_ADAPTERINFO> raw_adapters(ea.NumAdapters);
+        ea.pAdapters = raw_adapters.data();
+        if (d3dkmt.enum_adapters2(&ea) != 0) {
             return;
         }
 
         auto driver_info = query_gpu_driver_info();
         auto pci_locations = query_gpu_physical_locations();
-        bool has_nvidia = false;
 
         std::unordered_set<uint64_t> seen_luids;
-        std::unordered_set<uint64_t> seen_hw_ids;
-        UINT idx = 0;
-        IDXGIAdapter1* adapter = nullptr;
-        while (factory->EnumAdapters1(idx, &adapter) != DXGI_ERROR_NOT_FOUND) {
-            DXGI_ADAPTER_DESC1 desc{};
-            if (SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
-                const uint64_t luid =
-                    (static_cast<uint64_t>(static_cast<uint32_t>(desc.AdapterLuid.HighPart)) << 32) |
-                    static_cast<uint64_t>(desc.AdapterLuid.LowPart);
-                const uint64_t hw_id =
-                    (static_cast<uint64_t>(desc.VendorId) << 32) | static_cast<uint64_t>(desc.DeviceId);
+        std::unordered_set<std::string> seen_names;
 
-                if (seen_luids.insert(luid).second && seen_hw_ids.insert(hw_id).second) {
-                    CachedGpuAdapter entry;
-                    entry.raw_luid = desc.AdapterLuid;
-                    entry.vendor_id = desc.VendorId;
-                    entry.state.index = static_cast<uint32_t>(gpu_adapters.size());
-                    entry.state.luid = luid;
-                    entry.state.name = win::wide_to_utf8(desc.Description);
-                    entry.state.dedicated_total_bytes = static_cast<uint64_t>(desc.DedicatedVideoMemory);
-                    entry.state.shared_total_bytes = static_cast<uint64_t>(desc.SharedSystemMemory);
-                    entry.state.directx_version = "DirectX 12";
+        for (ULONG i = 0; i < ea.NumAdapters; ++i) {
+            const auto& a = raw_adapters[i];
+            auto close_handle = [&]() {
+                if (a.hAdapter != 0) {
+                    D3DKMT_CLOSEADAPTER ca{a.hAdapter};
+                    d3dkmt.close_adapter(&ca);
+                }
+            };
 
-                    auto ddit = driver_info.find(win::to_lower_ascii(entry.state.name));
-                    if (ddit != driver_info.end()) {
-                        entry.state.driver_date = ddit->second.driver_date;
-                        entry.state.driver_version = ddit->second.driver_version;
-                    }
-                    auto plit = pci_locations.find(win::to_lower_ascii(entry.state.name));
-                    if (plit != pci_locations.end()) {
-                        entry.state.physical_location = plit->second;
-                    }
+            D3DKMT_ADAPTERTYPE at{};
+            D3DKMT_QUERYADAPTERINFO qai{};
+            qai.hAdapter = a.hAdapter;
+            qai.Type = KMTQAITYPE_ADAPTERTYPE;
+            qai.pPrivateDriverData = &at;
+            qai.PrivateDriverDataSize = sizeof(at);
+            if (d3dkmt.query_info(&qai) == 0 && (at.SoftwareDevice || !at.RenderSupported)) {
+                close_handle();
+                continue;
+            }
 
-                    IDXGIAdapter3* adapter3 = nullptr;
-                    if (SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&adapter3)))) {
-                        entry.adapter3 = adapter3;
-                    }
+            D3DKMT_ADAPTERREGISTRYINFO reg{};
+            qai = {};
+            qai.hAdapter = a.hAdapter;
+            qai.Type = KMTQAITYPE_ADAPTERREGISTRYINFO;
+            qai.pPrivateDriverData = &reg;
+            qai.PrivateDriverDataSize = sizeof(reg);
+            std::string adapter_name;
+            if (d3dkmt.query_info(&qai) == 0) {
+                adapter_name = win::wide_to_utf8(reg.AdapterString);
+            }
+            if (adapter_name.empty()) {
+                close_handle();
+                continue;
+            }
 
-                    // Discover WDDM GPU engine nodes via D3DKMT (< 0.5ms, 0 MB!)
-                    if (d3dkmt.ready()) {
-                        D3DKMT_QUERYSTATISTICS qs{};
-                        qs.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
-                        qs.AdapterLuid = entry.raw_luid;
-                        if (d3dkmt.query_stats(&qs) == 0) {
-                            const uint32_t node_count = std::min<uint32_t>(qs.QueryResult.AdapterInformation.NodeCount, 64u);
-                            D3DKMT_HANDLE h_adapter = 0;
-                            if (d3dkmt.open_luid && d3dkmt.query_info && d3dkmt.close_adapter) {
-                                D3DKMT_OPENADAPTERFROMLUID oal{};
-                                oal.AdapterLuid = entry.raw_luid;
-                                if (d3dkmt.open_luid(&oal) == 0) {
-                                    h_adapter = oal.hAdapter;
-                                }
-                            }
-                            for (uint32_t n = 0; n < node_count; ++n) {
-                                GpuNodeInfo ni;
-                                ni.node_ordinal = n;
-                                ni.engine_name = (n == 0) ? "3D" : ("Engine " + std::to_string(n));
-                                if (h_adapter != 0) {
-                                    D3DKMT_NODEMETADATA nm{};
-                                    nm.NodeOrdinalAndAdapterIndex = n;
-                                    D3DKMT_QUERYADAPTERINFO qai{};
-                                    qai.hAdapter = h_adapter;
-                                    qai.Type = KMTQAITYPE_NODEMETADATA;
-                                    qai.pPrivateDriverData = &nm;
-                                    qai.PrivateDriverDataSize = sizeof(nm);
-                                    if (d3dkmt.query_info(&qai) == 0) {
-                                        ni.engine_name = map_dxgk_engine_name(nm.NodeData.EngineType, nm.NodeData.FriendlyName);
-                                    }
-                                }
-                                D3DKMT_QUERYSTATISTICS nq{};
-                                nq.Type = D3DKMT_QUERYSTATISTICS_NODE;
-                                nq.AdapterLuid = entry.raw_luid;
-                                nq.QueryNode.NodeId = n;
-                                if (d3dkmt.query_stats(&nq) == 0) {
-                                    ni.prev_running_100ns = static_cast<uint64_t>(nq.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart);
-                                    ni.has_prev = true;
-                                }
-                                entry.nodes.push_back(std::move(ni));
-                            }
-                            if (h_adapter != 0) {
-                                D3DKMT_CLOSEADAPTER ca{};
-                                ca.hAdapter = h_adapter;
-                                d3dkmt.close_adapter(&ca);
-                            }
-                        }
-                    }
+            const uint64_t luid =
+                (static_cast<uint64_t>(static_cast<uint32_t>(a.AdapterLuid.HighPart)) << 32) |
+                static_cast<uint64_t>(a.AdapterLuid.LowPart);
+            std::string name_low = win::to_lower_ascii(adapter_name);
+            if (!seen_luids.insert(luid).second || !seen_names.insert(name_low).second) {
+                close_handle();
+                continue;
+            }
 
-                    if (desc.VendorId == 0x10DE) {
-                        has_nvidia = true;
+            CachedGpuAdapter entry;
+            entry.raw_luid = a.AdapterLuid;
+            entry.h_adapter = a.hAdapter;
+            entry.state.index = static_cast<uint32_t>(gpu_adapters.size());
+            entry.state.luid = luid;
+            entry.state.name = std::move(adapter_name);
+            entry.state.directx_version = "DirectX 12";
+
+            D3DKMT_SEGMENTSIZEINFO ssi{};
+            qai = {};
+            qai.hAdapter = a.hAdapter;
+            qai.Type = KMTQAITYPE_GETSEGMENTSIZE;
+            qai.pPrivateDriverData = &ssi;
+            qai.PrivateDriverDataSize = sizeof(ssi);
+            if (d3dkmt.query_info(&qai) == 0) {
+                entry.state.dedicated_total_bytes = static_cast<uint64_t>(ssi.DedicatedVideoMemorySize);
+                entry.state.shared_total_bytes = static_cast<uint64_t>(ssi.SharedSystemMemorySize);
+            }
+
+            auto ddit = driver_info.find(name_low);
+            if (ddit == driver_info.end()) {
+                for (const auto& [k, v] : driver_info) {
+                    if (name_low.find(k) != std::string::npos || k.find(name_low) != std::string::npos) {
+                        ddit = driver_info.find(k);
+                        break;
                     }
-                    gpu_adapters.push_back(std::move(entry));
                 }
             }
-            adapter->Release();
-            ++idx;
-        }
-        factory->Release();
-        last_gpu_sample_100ns = win::now_filetime_100ns();
-
-        // Load NVML asynchronously on a background thread so GPU cards appear on Frame 1 in < 5ms!
-        if (has_nvidia) {
-            nvml_init_thread = std::thread([this]() {
-                nvml.load();
-                if (nvml.initialized && nvml.get_count && nvml.get_handle && nvml.get_name) {
-                    unsigned int nv_cnt = 0;
-                    if (nvml.get_count(&nv_cnt) == 0) {
-                        for (auto& entry : gpu_adapters) {
-                            if (entry.vendor_id != 0x10DE) continue;
-                            std::string dx_lower = win::to_lower_ascii(entry.state.name);
-                            for (unsigned int ni = 0; ni < nv_cnt; ++ni) {
-                                void* h = nullptr;
-                                char nbuf[128]{};
-                                if (nvml.get_handle(ni, &h) == 0 && h && nvml.get_name(h, nbuf, sizeof(nbuf)) == 0) {
-                                    std::string nv_lower = win::to_lower_ascii(nbuf);
-                                    if (dx_lower.find(nv_lower) != std::string::npos || nv_lower.find(dx_lower) != std::string::npos || nv_cnt == 1) {
-                                        entry.nvml_handle = h;
-                                        entry.state.power_source = "NVIDIA NVML · 板卡";
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+            if (ddit != driver_info.end()) {
+                entry.state.driver_date = ddit->second.driver_date;
+                entry.state.driver_version = ddit->second.driver_version;
+            }
+            auto plit = pci_locations.find(name_low);
+            if (plit == pci_locations.end()) {
+                for (const auto& [k, v] : pci_locations) {
+                    if (name_low.find(k) != std::string::npos || k.find(name_low) != std::string::npos) {
+                        plit = pci_locations.find(k);
+                        break;
                     }
                 }
-                nvml_ready.store(true, std::memory_order_release);
-            });
+            }
+            if (plit != pci_locations.end()) {
+                entry.state.physical_location = plit->second;
+            }
+
+            D3DKMT_QUERYSTATISTICS qs{};
+            qs.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
+            qs.AdapterLuid = entry.raw_luid;
+            if (d3dkmt.query_stats(&qs) == 0) {
+                const uint32_t node_count = std::min<uint32_t>(qs.QueryResult.AdapterInformation.NodeCount, 64u);
+                entry.segment_count = std::min<uint32_t>(qs.QueryResult.AdapterInformation.NbSegments, 64u);
+                entry.segment_is_aperture.assign(entry.segment_count, 0u);
+                for (uint32_t s = 0; s < entry.segment_count; ++s) {
+                    D3DKMT_QUERYSTATISTICS sq{};
+                    sq.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
+                    sq.AdapterLuid = entry.raw_luid;
+                    sq.QuerySegment.SegmentId = s;
+                    if (d3dkmt.query_stats(&sq) == 0) {
+                        entry.segment_is_aperture[s] = sq.QueryResult.SegmentInformation.Aperture ? 1u : 0u;
+                    }
+                }
+                for (uint32_t n = 0; n < node_count; ++n) {
+                    GpuNodeInfo ni;
+                    ni.node_ordinal = n;
+                    ni.engine_name = (n == 0) ? "3D" : ("Engine " + std::to_string(n));
+                    D3DKMT_NODEMETADATA nm{};
+                    nm.NodeOrdinalAndAdapterIndex = n;
+                    qai = {};
+                    qai.hAdapter = a.hAdapter;
+                    qai.Type = KMTQAITYPE_NODEMETADATA;
+                    qai.pPrivateDriverData = &nm;
+                    qai.PrivateDriverDataSize = sizeof(nm);
+                    if (d3dkmt.query_info(&qai) == 0) {
+                        ni.engine_name = map_dxgk_engine_name(nm.NodeData.EngineType, nm.NodeData.FriendlyName);
+                    }
+                    D3DKMT_QUERYSTATISTICS nq{};
+                    nq.Type = D3DKMT_QUERYSTATISTICS_NODE;
+                    nq.AdapterLuid = entry.raw_luid;
+                    nq.QueryNode.NodeId = n;
+                    if (d3dkmt.query_stats(&nq) == 0) {
+                        ni.prev_running_100ns = static_cast<uint64_t>(nq.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart);
+                        ni.has_prev = true;
+                    }
+                    entry.nodes.push_back(std::move(ni));
+                }
+            }
+
+            gpu_adapters.push_back(std::move(entry));
         }
+
+        last_gpu_sample_100ns = win::now_filetime_100ns();
     }
 
     void sample_cpu(uint32_t proc_count, uint32_t thread_count, uint32_t handle_count) {
@@ -1160,72 +1118,156 @@ struct PerformanceCollector::Impl {
             }
         }
 
-        // ---- GPUs (Zero-PDH IDXGIAdapter3 + WDDM D3DKMTQueryStatistics + Async NVML!) ----
+        // ---- GPUs (100% Pure gdi32.dll WDDM D3DKMT: zero DXGI, zero D3D11/WARP, zero PDH, zero NVML!) ----
         const uint64_t now_100ns = win::now_filetime_100ns();
         const uint64_t dt_100ns = (last_gpu_sample_100ns > 0 && now_100ns > last_gpu_sample_100ns)
                                       ? (now_100ns - last_gpu_sample_100ns)
                                       : 0;
         last_gpu_sample_100ns = now_100ns;
-        const bool nvml_ok = nvml_ready.load(std::memory_order_acquire) && nvml.initialized;
+
+        // Open handles once for per-process D3DKMT GPU statistics
+        std::vector<std::pair<uint32_t, HANDLE>> proc_handles;
+        if (d3dkmt.ready() && !gpu_adapters.empty()) {
+            HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap != INVALID_HANDLE_VALUE) {
+                PROCESSENTRY32W pe{};
+                pe.dwSize = sizeof(pe);
+                if (::Process32FirstW(snap, &pe)) {
+                    do {
+                        if (pe.th32ProcessID <= 4) continue;
+                        HANDLE hp = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pe.th32ProcessID);
+                        if (hp) {
+                            proc_handles.emplace_back(pe.th32ProcessID, hp);
+                        }
+                    } while (::Process32NextW(snap, &pe));
+                }
+                ::CloseHandle(snap);
+            }
+        }
+
+        std::unordered_map<uint32_t, std::unordered_map<std::string, double>> pid_eng_sums;
 
         for (auto& g : gpu_adapters) {
-            if (g.adapter3) {
-                DXGI_QUERY_VIDEO_MEMORY_INFO local_info{};
-                DXGI_QUERY_VIDEO_MEMORY_INFO non_local_info{};
-                if (SUCCEEDED(g.adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local_info))) {
-                    g.state.dedicated_used_bytes = local_info.CurrentUsage;
-                }
-                if (SUCCEEDED(g.adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &non_local_info))) {
-                    g.state.shared_used_bytes = non_local_info.CurrentUsage;
+            if (!d3dkmt.ready()) continue;
+
+            // 1. Live VRAM usage via D3DKMT_QUERYSTATISTICS_SEGMENT
+            uint64_t ded_used = 0;
+            uint64_t shd_used = 0;
+            for (uint32_t s = 0; s < g.segment_count; ++s) {
+                D3DKMT_QUERYSTATISTICS sq{};
+                sq.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
+                sq.AdapterLuid = g.raw_luid;
+                sq.QuerySegment.SegmentId = s;
+                if (d3dkmt.query_stats(&sq) == 0) {
+                    const uint64_t bytes = static_cast<uint64_t>(sq.QueryResult.SegmentInformation.BytesCommitted);
+                    if (sq.QueryResult.SegmentInformation.Aperture) shd_used += bytes;
+                    else ded_used += bytes;
                 }
             }
-            if (nvml_ok && g.nvml_handle) {
-                unsigned int val = 0;
-                if (nvml.get_temp && nvml.get_temp(g.nvml_handle, 0, &val) == 0) {
-                    g.state.temperature_c = static_cast<double>(val);
-                }
-                if (nvml.get_temp_thresh && nvml.get_temp_thresh(g.nvml_handle, 0, &val) == 0) {
-                    g.state.max_temp_c = static_cast<double>(val);
-                }
-                if (nvml.get_power && nvml.get_power(g.nvml_handle, &val) == 0) {
-                    g.state.power_watts = static_cast<double>(val) / 1000.0;
-                }
-                if (nvml.get_power_limit && nvml.get_power_limit(g.nvml_handle, &val) == 0) {
-                    g.state.power_limit_watts = static_cast<double>(val) / 1000.0;
-                }
-                if (nvml.get_clock && nvml.get_clock(g.nvml_handle, 0, &val) == 0) {
-                    g.state.core_clock_mhz = val;
-                }
-                if (nvml.get_max_clock && nvml.get_max_clock(g.nvml_handle, 0, &val) == 0) {
-                    g.state.max_core_clock_mhz = val;
-                }
-                if (nvml.get_clock && nvml.get_clock(g.nvml_handle, 2, &val) == 0) {
-                    g.state.mem_clock_mhz = val;
+            g.state.dedicated_used_bytes = ded_used;
+            g.state.shared_used_bytes = shd_used;
+
+            // 2. Live temperature / power / memory clock via KMTQAITYPE_ADAPTERPERFDATA
+            if (g.h_adapter != 0) {
+                D3DKMT_ADAPTER_PERFDATA perf{};
+                perf.PhysicalAdapterIndex = 0;
+                D3DKMT_QUERYADAPTERINFO qai{};
+                qai.hAdapter = g.h_adapter;
+                qai.Type = KMTQAITYPE_ADAPTERPERFDATA;
+                qai.pPrivateDriverData = &perf;
+                qai.PrivateDriverDataSize = sizeof(perf);
+                if (d3dkmt.query_info(&qai) == 0) {
+                    if (perf.Temperature > 0) {
+                        g.state.temperature_c = static_cast<double>(perf.Temperature) / 10.0;
+                    }
+                    if (perf.Power > 0) {
+                        g.state.power_watts = static_cast<double>(perf.Power) / 10.0;
+                        if (g.state.power_source.empty()) {
+                            g.state.power_source = "WDDM 内核";
+                        }
+                    }
+                    if (perf.MemoryFrequency > 0) {
+                        g.state.mem_clock_mhz = static_cast<uint32_t>(perf.MemoryFrequency / 1000000ULL);
+                    }
                 }
             }
 
+            // 3. Global per-engine GPU utilization via D3DKMT_QUERYSTATISTICS_NODE
             std::unordered_map<std::string, double> eng_util;
-            if (d3dkmt.ready()) {
-                for (auto& node : g.nodes) {
-                    D3DKMT_QUERYSTATISTICS nq{};
-                    nq.Type = D3DKMT_QUERYSTATISTICS_NODE;
-                    nq.AdapterLuid = g.raw_luid;
-                    nq.QueryNode.NodeId = node.node_ordinal;
-                    double pct = 0.0;
-                    if (d3dkmt.query_stats(&nq) == 0) {
-                        uint64_t cur = static_cast<uint64_t>(nq.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart);
-                        if (node.has_prev && dt_100ns > 0 && cur >= node.prev_running_100ns) {
-                            pct = std::clamp(static_cast<double>(cur - node.prev_running_100ns) * 100.0 /
-                                                 static_cast<double>(dt_100ns),
-                                             0.0, 100.0);
-                        }
-                        node.prev_running_100ns = cur;
-                        node.has_prev = true;
+            for (auto& node : g.nodes) {
+                D3DKMT_QUERYSTATISTICS nq{};
+                nq.Type = D3DKMT_QUERYSTATISTICS_NODE;
+                nq.AdapterLuid = g.raw_luid;
+                nq.QueryNode.NodeId = node.node_ordinal;
+                double pct = 0.0;
+                if (d3dkmt.query_stats(&nq) == 0) {
+                    uint64_t cur = static_cast<uint64_t>(nq.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart);
+                    if (node.has_prev && dt_100ns > 0 && cur >= node.prev_running_100ns) {
+                        pct = std::clamp(static_cast<double>(cur - node.prev_running_100ns) * 100.0 /
+                                             static_cast<double>(dt_100ns),
+                                         0.0, 100.0);
                     }
-                    auto& slot = eng_util[node.engine_name];
-                    if (pct > slot) slot = pct;
+                    node.prev_running_100ns = cur;
+                    node.has_prev = true;
+                }
+                auto& slot = eng_util[node.engine_name];
+                if (pct > slot) slot = pct;
+            }
+
+            // 4. Per-process GPU utilization & VRAM via D3DKMT_QUERYSTATISTICS_PROCESS / PROCESS_NODE / PROCESS_SEGMENT
+            std::unordered_map<uint64_t, uint64_t> next_proc_node_rt;
+            next_proc_node_rt.reserve(g.prev_proc_node_rt.size() + 32);
+            for (const auto& [pid, hp] : proc_handles) {
+                D3DKMT_QUERYSTATISTICS pcheck{};
+                pcheck.Type = D3DKMT_QUERYSTATISTICS_PROCESS;
+                pcheck.AdapterLuid = g.raw_luid;
+                pcheck.hProcess = hp;
+                if (d3dkmt.query_stats(&pcheck) != 0) {
+                    continue; // Process does not use this GPU adapter
+                }
+                for (const auto& node : g.nodes) {
+                    D3DKMT_QUERYSTATISTICS pnq{};
+                    pnq.Type = D3DKMT_QUERYSTATISTICS_PROCESS_NODE;
+                    pnq.AdapterLuid = g.raw_luid;
+                    pnq.hProcess = hp;
+                    pnq.QueryProcessNode.NodeId = node.node_ordinal;
+                    if (d3dkmt.query_stats(&pnq) == 0) {
+                        const uint64_t cur = static_cast<uint64_t>(pnq.QueryResult.ProcessNodeInformation.RunningTime.QuadPart);
+                        if (cur > 0) {
+                            const uint64_t key = (static_cast<uint64_t>(pid) << 16) | node.node_ordinal;
+                            next_proc_node_rt[key] = cur;
+                            auto prev_it = g.prev_proc_node_rt.find(key);
+                            if (prev_it != g.prev_proc_node_rt.end() && dt_100ns > 0 && cur > prev_it->second) {
+                                const double pct = std::clamp(
+                                    static_cast<double>(cur - prev_it->second) * 100.0 / static_cast<double>(dt_100ns),
+                                    0.0, 100.0);
+                                if (pct > 0.0) {
+                                    pid_eng_sums[pid][node.engine_name] += pct;
+                                }
+                            }
+                        }
+                    }
+                }
+                for (uint32_t s = 0; s < g.segment_count; ++s) {
+                    D3DKMT_QUERYSTATISTICS psq{};
+                    psq.Type = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT;
+                    psq.AdapterLuid = g.raw_luid;
+                    psq.hProcess = hp;
+                    psq.QueryProcessSegment.SegmentId = s;
+                    if (d3dkmt.query_stats(&psq) == 0) {
+                        const uint64_t bytes = static_cast<uint64_t>(psq.QueryResult.ProcessSegmentInformation.BytesCommitted);
+                        if (bytes > 0) {
+                            auto& pentry = out_gpu_by_pid[pid];
+                            if (s < g.segment_is_aperture.size() && g.segment_is_aperture[s]) {
+                                pentry.shared_bytes += bytes;
+                            } else {
+                                pentry.dedicated_bytes += bytes;
+                            }
+                        }
+                    }
                 }
             }
+            g.prev_proc_node_rt = std::move(next_proc_node_rt);
 
             auto& gpu = g.state;
             double max_eng = 0.0;
@@ -1259,6 +1301,27 @@ struct PerformanceCollector::Impl {
                 : 0.0f;
             gpu.dedicated_mem_history.push(std::clamp(ded_pct, 0.0f, 100.0f));
             gpu.shared_mem_history.push(std::clamp(shd_pct, 0.0f, 100.0f));
+        }
+
+        for (const auto& [pid, hp] : proc_handles) {
+            ::CloseHandle(hp);
+        }
+
+        for (const auto& [pid, emap] : pid_eng_sums) {
+            auto& entry = out_gpu_by_pid[pid];
+            double best_val = 0.0;
+            std::string best_eng;
+            for (const auto& [ename, eval] : emap) {
+                const double clamped = std::clamp(eval, 0.0, 100.0);
+                if (clamped > best_val) {
+                    best_val = clamped;
+                    best_eng = ename;
+                }
+            }
+            entry.gpu_percent = best_val;
+            if (!best_eng.empty()) {
+                entry.top_engine = std::move(best_eng);
+            }
         }
     }
 

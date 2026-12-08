@@ -166,6 +166,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Use native OS-level floating windows for popups/menus/flyouts instead of in-window overlays
+    win->set_popup_presentation_mode(ktui::PopupPresentationMode::OsWindow);
+
     state->window = win.get();
 
     HWND main_hwnd = win->platform_window()

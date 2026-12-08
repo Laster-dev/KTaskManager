@@ -34,7 +34,7 @@
 #  endif
 #endif
 
-// ===== BEGIN KerneTile-Core/include/kernetile/core/log.hpp =====
+// ===== BEGIN core/include/kernetile/core/log.hpp =====
 
 // ============================================================================
 // KerneTile 轻量统一诊断日志宏 (Zero-overhead in Release)
@@ -58,9 +58,9 @@
 #define KT_LOG_WARN(fmt, ...) ((void)0)
 #define KT_LOG_ERR(fmt, ...)  ((void)0)
 #endif
-// ===== END KerneTile-Core/include/kernetile/core/log.hpp =====
+// ===== END core/include/kernetile/core/log.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/tile/tile_binner.cpp =====
+// ===== BEGIN core/src/tile/tile_binner.cpp =====
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -303,7 +303,7 @@ const BinningResult& TileBinner::bin_primitives(
 }
 
 } // namespace kernetile::tile
-// ===== END KerneTile-Core/src/tile/tile_binner.cpp =====
+// ===== END core/src/tile/tile_binner.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -375,7 +375,7 @@ const BinningResult& TileBinner::bin_primitives(
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/tile/dirty_tracker.cpp =====
+// ===== BEGIN core/src/tile/dirty_tracker.cpp =====
 #include <cstring>
 
 namespace kernetile::tile {
@@ -495,7 +495,7 @@ const DirtyTrackingResult& DirtyTracker::update(
 }
 
 } // namespace kernetile::tile
-// ===== END KerneTile-Core/src/tile/dirty_tracker.cpp =====
+// ===== END core/src/tile/dirty_tracker.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -567,8 +567,8 @@ const DirtyTrackingResult& DirtyTracker::update(
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/hal/null/null_device.cpp =====
-// ===== BEGIN KerneTile-Core/src/hal/null/null_device.hpp =====
+// ===== BEGIN core/src/hal/null/null_device.cpp =====
+// ===== BEGIN core/src/hal/null/null_device.hpp =====
 
 #include <vector>
 #include <cstring>
@@ -689,7 +689,7 @@ public:
 [[nodiscard]] std::unique_ptr<GraphicsDevice> create_null_device();
 
 } // namespace kernetile::hal::null
-// ===== END KerneTile-Core/src/hal/null/null_device.hpp =====
+// ===== END core/src/hal/null/null_device.hpp =====
 
 
 namespace kernetile::hal {
@@ -701,7 +701,7 @@ std::unique_ptr<GraphicsDevice> create_null_device() {
 } // namespace null
 
 std::unique_ptr<GraphicsDevice> create_default_device(bool prefer_warp) {
-#if defined(_WIN32) && !defined(KERNETILE_PURE_GDI)
+#if defined(_WIN32) && !defined(KERNETILE_PURE_GDI) && !defined(KERNETILE_D3D11)
     if (auto dev = create_d3d12_device(prefer_warp)) {
         return dev;
     }
@@ -713,7 +713,7 @@ std::unique_ptr<GraphicsDevice> create_default_device(bool prefer_warp) {
 }
 
 } // namespace kernetile::hal
-// ===== END KerneTile-Core/src/hal/null/null_device.cpp =====
+// ===== END core/src/hal/null/null_device.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -785,7 +785,7 @@ std::unique_ptr<GraphicsDevice> create_default_device(bool prefer_warp) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/text/shared_text_engine.cpp =====
+// ===== BEGIN core/src/text/shared_text_engine.cpp =====
 
 #include <algorithm>
 #include <atomic>
@@ -939,7 +939,7 @@ std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float
 }
 
 } // namespace kernetile::text
-// ===== END KerneTile-Core/src/text/shared_text_engine.cpp =====
+// ===== END core/src/text/shared_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -1011,10 +1011,10 @@ std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/fx/dual_kawase_blur.cpp =====
-// ===== BEGIN KerneTile-Core/include/kernetile/fx/dual_kawase_blur.hpp =====
+// ===== BEGIN core/src/fx/dual_kawase_blur.cpp =====
+// ===== BEGIN core/include/kernetile/fx/dual_kawase_blur.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/fx/blur_types.hpp =====
+// ===== BEGIN core/include/kernetile/fx/blur_types.hpp =====
 
 #include <cstdint>
 #include <cstddef>
@@ -1078,7 +1078,7 @@ struct BlurParams {
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
-// ===== END KerneTile-Core/include/kernetile/fx/blur_types.hpp =====
+// ===== END core/include/kernetile/fx/blur_types.hpp =====
 
 #include <vector>
 #include <cstdint>
@@ -1143,7 +1143,7 @@ public:
 };
 
 } // namespace kernetile::fx
-// ===== END KerneTile-Core/include/kernetile/fx/dual_kawase_blur.hpp =====
+// ===== END core/include/kernetile/fx/dual_kawase_blur.hpp =====
 
 #include <algorithm>
 #include <cmath>
@@ -1184,7 +1184,15 @@ inline RowSpanY make_row_span_y(float py, int32_t max_y) noexcept {
     };
 }
 
-inline void sample_bilinear_fixed(
+inline uint64_t unpack_rgba64(const uint8_t* p) noexcept {
+    uint32_t v;
+    std::memcpy(&v, p, 4u);
+    uint64_t v64 = static_cast<uint64_t>(v);
+    v64 = (v64 | (v64 << 16)) & 0x0000FFFF0000FFFFULL;
+    return (v64 | (v64 << 8)) & 0x00FF00FF00FF00FFULL;
+}
+
+inline uint64_t sample_bilinear_swar(
     const uint8_t* __restrict row0,
     const uint8_t* __restrict row1,
     int32_t cx0,
@@ -1192,28 +1200,27 @@ inline void sample_bilinear_fixed(
     uint32_t fx,
     uint32_t inv_fx,
     uint32_t fy,
-    uint32_t inv_fy,
-    uint32_t weight,
-    uint32_t accum[4]) noexcept
+    uint32_t inv_fy) noexcept
 {
-    const uint32_t w00 = inv_fx * inv_fy;
-    const uint32_t w10 = fx * inv_fy;
-    const uint32_t w01 = inv_fx * fy;
-    const uint32_t w11 = fx * fy;
+    constexpr uint64_t kRound8 = 0x0080008000800080ULL;
+    constexpr uint64_t kMask8  = 0x00FF00FF00FF00FFULL;
+    const uint64_t p00 = unpack_rgba64(row0 + static_cast<size_t>(cx0) * 4u);
+    const uint64_t p10 = unpack_rgba64(row0 + static_cast<size_t>(cx1) * 4u);
+    const uint64_t p01 = unpack_rgba64(row1 + static_cast<size_t>(cx0) * 4u);
+    const uint64_t p11 = unpack_rgba64(row1 + static_cast<size_t>(cx1) * 4u);
 
-    const uint8_t* p00 = row0 + static_cast<size_t>(cx0) * 4u;
-    const uint8_t* p10 = row0 + static_cast<size_t>(cx1) * 4u;
-    const uint8_t* p01 = row1 + static_cast<size_t>(cx0) * 4u;
-    const uint8_t* p11 = row1 + static_cast<size_t>(cx1) * 4u;
-
-    for (int c = 0; c < 4; ++c) {
-        const uint32_t v = (static_cast<uint32_t>(p00[c]) * w00 +
-                            static_cast<uint32_t>(p10[c]) * w10 +
-                            static_cast<uint32_t>(p01[c]) * w01 +
-                            static_cast<uint32_t>(p11[c]) * w11 + 32768u) >> 16;
-        accum[c] += v * weight;
-    }
+    const uint64_t h0 = ((p00 * inv_fx + p10 * fx + kRound8) >> 8) & kMask8;
+    const uint64_t h1 = ((p01 * inv_fx + p11 * fx + kRound8) >> 8) & kMask8;
+    return ((h0 * inv_fy + h1 * fy + kRound8) >> 8) & kMask8;
 }
+
+struct UpsampleXSpan {
+    RowSpanY c;
+    RowSpanY p1;
+    RowSpanY m1;
+    RowSpanY p2;
+    RowSpanY m2;
+};
 
 } // namespace
 
@@ -1418,18 +1425,18 @@ void DualKawaseBlur::downsample_cpu(
             const int32_t cx_p0 = std::clamp(base + bx_p, 0, max_x);
             const int32_t cx_p1 = std::clamp(base + bx_p + 1, 0, max_x);
 
-            uint32_t sum[4] = {0u, 0u, 0u, 0u};
-            sample_bilinear_fixed(rc0, rc1, cx_c0, cx_c1, fx_c, inv_fx_c, ry_c.fy, ry_c.inv_fy, 4u, sum);
-            sample_bilinear_fixed(rm0, rm1, cx_m0, cx_m1, fx_m, inv_fx_m, ry_m.fy, ry_m.inv_fy, 1u, sum);
-            sample_bilinear_fixed(rp0, rp1, cx_p0, cx_p1, fx_p, inv_fx_p, ry_p.fy, ry_p.inv_fy, 1u, sum);
-            sample_bilinear_fixed(rm0, rm1, cx_p0, cx_p1, fx_p, inv_fx_p, ry_m.fy, ry_m.inv_fy, 1u, sum);
-            sample_bilinear_fixed(rp0, rp1, cx_m0, cx_m1, fx_m, inv_fx_m, ry_p.fy, ry_p.inv_fy, 1u, sum);
+            uint64_t sum = sample_bilinear_swar(rc0, rc1, cx_c0, cx_c1, fx_c, inv_fx_c, ry_c.fy, ry_c.inv_fy) << 2;
+            sum += sample_bilinear_swar(rm0, rm1, cx_m0, cx_m1, fx_m, inv_fx_m, ry_m.fy, ry_m.inv_fy);
+            sum += sample_bilinear_swar(rp0, rp1, cx_p0, cx_p1, fx_p, inv_fx_p, ry_p.fy, ry_p.inv_fy);
+            sum += sample_bilinear_swar(rm0, rm1, cx_p0, cx_p1, fx_p, inv_fx_p, ry_m.fy, ry_m.inv_fy);
+            sum += sample_bilinear_swar(rp0, rp1, cx_m0, cx_m1, fx_m, inv_fx_m, ry_p.fy, ry_p.inv_fy);
 
+            const uint64_t avg = ((sum + 0x0004000400040004ULL) >> 3) & 0x00FF00FF00FF00FFULL;
             uint8_t* d = dst_row + static_cast<size_t>(ox) * 4u;
-            d[0] = static_cast<uint8_t>(std::min((sum[0] + 4u) >> 3, 255u));
-            d[1] = static_cast<uint8_t>(std::min((sum[1] + 4u) >> 3, 255u));
-            d[2] = static_cast<uint8_t>(std::min((sum[2] + 4u) >> 3, 255u));
-            d[3] = static_cast<uint8_t>(std::min((sum[3] + 4u) >> 3, 255u));
+            d[0] = static_cast<uint8_t>(avg & 0xFFu);
+            d[1] = static_cast<uint8_t>((avg >> 16) & 0xFFu);
+            d[2] = static_cast<uint8_t>((avg >> 32) & 0xFFu);
+            d[3] = static_cast<uint8_t>((avg >> 48) & 0xFFu);
         }
     }
 }
@@ -1449,6 +1456,20 @@ void DualKawaseBlur::upsample_cpu(
     const int32_t max_y = static_cast<int32_t>(in_h) - 1;
     const size_t stride = static_cast<size_t>(in_w) * 4u;
     const float off2 = offset * 2.0f;
+
+    // 预计算 X 方向 5 组采样跨度表，消除外层每一行对 std::floor / clamp 的重复计算
+    thread_local std::vector<UpsampleXSpan> tl_x_spans;
+    tl_x_spans.resize(out_w);
+    for (uint32_t ox = 0; ox < out_w; ++ox) {
+        const float px_c = (static_cast<float>(ox) + 0.5f) * 0.5f - 0.5f;
+        tl_x_spans[ox] = UpsampleXSpan{
+            make_row_span_y(px_c, max_x),
+            make_row_span_y(px_c + offset, max_x),
+            make_row_span_y(px_c - offset, max_x),
+            make_row_span_y(px_c + off2, max_x),
+            make_row_span_y(px_c - off2, max_x)
+        };
+    }
 
     for (uint32_t oy = 0; oy < out_h; ++oy) {
         const float py_c = (static_cast<float>(oy) + 0.5f) * 0.5f - 0.5f;
@@ -1470,31 +1491,28 @@ void DualKawaseBlur::upsample_cpu(
         const uint8_t* r_m21 = src_rgba + static_cast<size_t>(ry_m2.cy1) * stride;
 
         uint8_t* dst_row = dst_rgba + static_cast<size_t>(oy) * out_w * 4u;
+        const UpsampleXSpan* x_spans = tl_x_spans.data();
         for (uint32_t ox = 0; ox < out_w; ++ox) {
-            const float px_c = (static_cast<float>(ox) + 0.5f) * 0.5f - 0.5f;
-            const RowSpanY rx_c  = make_row_span_y(px_c, max_x);
-            const RowSpanY rx_p1 = make_row_span_y(px_c + offset, max_x);
-            const RowSpanY rx_m1 = make_row_span_y(px_c - offset, max_x);
-            const RowSpanY rx_p2 = make_row_span_y(px_c + off2, max_x);
-            const RowSpanY rx_m2 = make_row_span_y(px_c - off2, max_x);
+            const auto& xs = x_spans[ox];
 
-            uint32_t sum[4] = {0u, 0u, 0u, 0u};
             // 4 个正交轴采样点 (权重 1)
-            sample_bilinear_fixed(r_c0,  r_c1,  rx_m2.cy0, rx_m2.cy1, rx_m2.fy, rx_m2.inv_fy, ry_c.fy,  ry_c.inv_fy,  1u, sum);
-            sample_bilinear_fixed(r_p20, r_p21, rx_c.cy0,  rx_c.cy1,  rx_c.fy,  rx_c.inv_fy,  ry_p2.fy, ry_p2.inv_fy, 1u, sum);
-            sample_bilinear_fixed(r_c0,  r_c1,  rx_p2.cy0, rx_p2.cy1, rx_p2.fy, rx_p2.inv_fy, ry_c.fy,  ry_c.inv_fy,  1u, sum);
-            sample_bilinear_fixed(r_m20, r_m21, rx_c.cy0,  rx_c.cy1,  rx_c.fy,  rx_c.inv_fy,  ry_m2.fy, ry_m2.inv_fy, 1u, sum);
+            uint64_t sum = sample_bilinear_swar(r_c0,  r_c1,  xs.m2.cy0, xs.m2.cy1, xs.m2.fy, xs.m2.inv_fy, ry_c.fy,  ry_c.inv_fy);
+            sum += sample_bilinear_swar(r_p20, r_p21, xs.c.cy0,  xs.c.cy1,  xs.c.fy,  xs.c.inv_fy,  ry_p2.fy, ry_p2.inv_fy);
+            sum += sample_bilinear_swar(r_c0,  r_c1,  xs.p2.cy0, xs.p2.cy1, xs.p2.fy, xs.p2.inv_fy, ry_c.fy,  ry_c.inv_fy);
+            sum += sample_bilinear_swar(r_m20, r_m21, xs.c.cy0,  xs.c.cy1,  xs.c.fy,  xs.c.inv_fy,  ry_m2.fy, ry_m2.inv_fy);
             // 4 个对角采样点 (权重 2)
-            sample_bilinear_fixed(r_p10, r_p11, rx_m1.cy0, rx_m1.cy1, rx_m1.fy, rx_m1.inv_fy, ry_p1.fy, ry_p1.inv_fy, 2u, sum);
-            sample_bilinear_fixed(r_p10, r_p11, rx_p1.cy0, rx_p1.cy1, rx_p1.fy, rx_p1.inv_fy, ry_p1.fy, ry_p1.inv_fy, 2u, sum);
-            sample_bilinear_fixed(r_m10, r_m11, rx_p1.cy0, rx_p1.cy1, rx_p1.fy, rx_p1.inv_fy, ry_m1.fy, ry_m1.inv_fy, 2u, sum);
-            sample_bilinear_fixed(r_m10, r_m11, rx_m1.cy0, rx_m1.cy1, rx_m1.fy, rx_m1.inv_fy, ry_m1.fy, ry_m1.inv_fy, 2u, sum);
+            uint64_t diag = sample_bilinear_swar(r_p10, r_p11, xs.m1.cy0, xs.m1.cy1, xs.m1.fy, xs.m1.inv_fy, ry_p1.fy, ry_p1.inv_fy);
+            diag += sample_bilinear_swar(r_p10, r_p11, xs.p1.cy0, xs.p1.cy1, xs.p1.fy, xs.p1.inv_fy, ry_p1.fy, ry_p1.inv_fy);
+            diag += sample_bilinear_swar(r_m10, r_m11, xs.p1.cy0, xs.p1.cy1, xs.p1.fy, xs.p1.inv_fy, ry_m1.fy, ry_m1.inv_fy);
+            diag += sample_bilinear_swar(r_m10, r_m11, xs.m1.cy0, xs.m1.cy1, xs.m1.fy, xs.m1.inv_fy, ry_m1.fy, ry_m1.inv_fy);
+            sum += diag << 1;
 
+            // (s + 6) / 12 精确倒数乘法：((s + 6) * 5462) >> 16，覆盖 [0..3060] 零误差
             uint8_t* d = dst_row + static_cast<size_t>(ox) * 4u;
-            d[0] = static_cast<uint8_t>(std::min((sum[0] + 6u) / 12u, 255u));
-            d[1] = static_cast<uint8_t>(std::min((sum[1] + 6u) / 12u, 255u));
-            d[2] = static_cast<uint8_t>(std::min((sum[2] + 6u) / 12u, 255u));
-            d[3] = static_cast<uint8_t>(std::min((sum[3] + 6u) / 12u, 255u));
+            d[0] = static_cast<uint8_t>((((sum & 0xFFFFu) + 6u) * 5462u) >> 16);
+            d[1] = static_cast<uint8_t>(((((sum >> 16) & 0xFFFFu) + 6u) * 5462u) >> 16);
+            d[2] = static_cast<uint8_t>(((((sum >> 32) & 0xFFFFu) + 6u) * 5462u) >> 16);
+            d[3] = static_cast<uint8_t>(((((sum >> 48) & 0xFFFFu) + 6u) * 5462u) >> 16);
         }
     }
 }
@@ -1563,7 +1581,7 @@ void DualKawaseBlur::blur_cpu(
 }
 
 } // namespace kernetile::fx
-// ===== END KerneTile-Core/src/fx/dual_kawase_blur.cpp =====
+// ===== END core/src/fx/dual_kawase_blur.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -1635,7 +1653,7 @@ void DualKawaseBlur::blur_cpu(
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/fx/clip_stack.cpp =====
+// ===== BEGIN core/src/fx/clip_stack.cpp =====
 #include <algorithm>
 #include <cmath>
 
@@ -1749,7 +1767,7 @@ bool ClipStack::is_pixel_culled(math::Vec2 pixel_pos, uint32_t clip_index) const
 }
 
 } // namespace kernetile::fx
-// ===== END KerneTile-Core/src/fx/clip_stack.cpp =====
+// ===== END core/src/fx/clip_stack.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -1821,10 +1839,10 @@ bool ClipStack::is_pixel_culled(math::Vec2 pixel_pos, uint32_t clip_index) const
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/input/pointer_pipeline.cpp =====
-// ===== BEGIN KerneTile-Core/include/kernetile/input/pointer_pipeline.hpp =====
+// ===== BEGIN core/src/input/pointer_pipeline.cpp =====
+// ===== BEGIN core/include/kernetile/input/pointer_pipeline.hpp =====
 
-// ===== BEGIN KerneTile-Core/include/kernetile/input/pointer_events.hpp =====
+// ===== BEGIN core/include/kernetile/input/pointer_events.hpp =====
 
 #include <cstdint>
 #include <cmath>
@@ -1960,7 +1978,7 @@ struct PointerEvent {
 };
 
 } // namespace kernetile::input
-// ===== END KerneTile-Core/include/kernetile/input/pointer_events.hpp =====
+// ===== END core/include/kernetile/input/pointer_events.hpp =====
 
 #include <vector>
 #include <unordered_map>
@@ -2006,7 +2024,7 @@ private:
 };
 
 } // namespace kernetile::input
-// ===== END KerneTile-Core/include/kernetile/input/pointer_pipeline.hpp =====
+// ===== END core/include/kernetile/input/pointer_pipeline.hpp =====
 
 #include <algorithm>
 
@@ -2093,7 +2111,7 @@ void PointerPipeline::clear() {
 }
 
 } // namespace kernetile::input
-// ===== END KerneTile-Core/src/input/pointer_pipeline.cpp =====
+// ===== END core/src/input/pointer_pipeline.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -2165,8 +2183,8 @@ void PointerPipeline::clear() {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/input/ime_state_machine.cpp =====
-// ===== BEGIN KerneTile-Core/include/kernetile/input/ime_state_machine.hpp =====
+// ===== BEGIN core/src/input/ime_state_machine.cpp =====
+// ===== BEGIN core/include/kernetile/input/ime_state_machine.hpp =====
 
 #include <string>
 #include <string_view>
@@ -2263,7 +2281,7 @@ private:
 };
 
 } // namespace kernetile::input
-// ===== END KerneTile-Core/include/kernetile/input/ime_state_machine.hpp =====
+// ===== END core/include/kernetile/input/ime_state_machine.hpp =====
 
 #include <algorithm>
 
@@ -2429,7 +2447,7 @@ void ImeStateMachine::reset() {
 }
 
 } // namespace kernetile::input
-// ===== END KerneTile-Core/src/input/ime_state_machine.cpp =====
+// ===== END core/src/input/ime_state_machine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -2501,8 +2519,8 @@ void ImeStateMachine::reset() {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/platform/presentation_sync.cpp =====
-// ===== BEGIN KerneTile-Core/include/kernetile/platform/presentation_sync.hpp =====
+// ===== BEGIN core/src/platform/presentation_sync.cpp =====
+// ===== BEGIN core/include/kernetile/platform/presentation_sync.hpp =====
 
 #include <cstdint>
 #include <chrono>
@@ -2593,7 +2611,7 @@ private:
 };
 
 } // namespace kernetile::platform
-// ===== END KerneTile-Core/include/kernetile/platform/presentation_sync.hpp =====
+// ===== END core/include/kernetile/platform/presentation_sync.hpp =====
 
 
 namespace kernetile::platform {
@@ -2655,7 +2673,7 @@ void PresentationSync::reset_metrics() {
 }
 
 } // namespace kernetile::platform
-// ===== END KerneTile-Core/src/platform/presentation_sync.cpp =====
+// ===== END core/src/platform/presentation_sync.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -2727,8 +2745,8 @@ void PresentationSync::reset_metrics() {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/cpu/cpu_rasterizer.cpp =====
-// ===== BEGIN KerneTile-Core/include/kernetile/text/stem_darkening.hpp =====
+// ===== BEGIN core/src/cpu/cpu_rasterizer.cpp =====
+// ===== BEGIN core/include/kernetile/text/stem_darkening.hpp =====
 
 #include <cstdint>
 #include <span>
@@ -2829,7 +2847,7 @@ public:
 };
 
 } // namespace kernetile::text
-// ===== END KerneTile-Core/include/kernetile/text/stem_darkening.hpp =====
+// ===== END core/include/kernetile/text/stem_darkening.hpp =====
 
 #include <algorithm>
 #include <atomic>
@@ -2840,9 +2858,84 @@ public:
 #include <thread>
 #include <vector>
 
+#if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define KT_CPU_HAS_SSE2 1
+#include <emmintrin.h>
+#else
+#define KT_CPU_HAS_SSE2 0
+#endif
+
 namespace kernetile::cpu {
 
 namespace {
+
+// 预计算高精度 sRGB <-> Linear LUT，彻底消除暗色主题文字边缘每像素 6-9 次 std::pow()
+struct ColorSpaceLuts {
+    std::array<float, 257> srgb_to_lin{};
+    std::array<float, 1025> lin_to_srgb{};
+
+    ColorSpaceLuts() noexcept {
+        for (uint32_t i = 0; i <= 256u; ++i) {
+            const float x = static_cast<float>(i) * (1.0f / 256.0f);
+            srgb_to_lin[i] = math::srgb_to_linear(x);
+        }
+        for (uint32_t i = 0; i <= 1024u; ++i) {
+            const float x = static_cast<float>(i) * (1.0f / 1024.0f);
+            lin_to_srgb[i] = math::linear_to_srgb(x);
+        }
+    }
+};
+
+inline const ColorSpaceLuts& color_luts() noexcept {
+    static const ColorSpaceLuts s_luts;
+    return s_luts;
+}
+
+inline float srgb_to_linear_fast(float c) noexcept {
+    if (c <= 0.0f) return 0.0f;
+    if (c >= 1.0f) return 1.0f;
+    const float f = c * 256.0f;
+    const uint32_t idx = static_cast<uint32_t>(f);
+    const float t = f - static_cast<float>(idx);
+    const auto& tbl = color_luts().srgb_to_lin;
+    return tbl[idx] + (tbl[idx + 1u] - tbl[idx]) * t;
+}
+
+inline float linear_to_srgb_fast(float c) noexcept {
+    if (c <= 0.0f) return 0.0f;
+    if (c >= 1.0f) return 1.0f;
+    if (c <= math::SRGB_THRESHOLD_LIN) return c * 12.92f;
+    const float f = c * 1024.0f;
+    const uint32_t idx = static_cast<uint32_t>(f);
+    const float t = f - static_cast<float>(idx);
+    const auto& tbl = color_luts().lin_to_srgb;
+    return tbl[idx] + (tbl[idx + 1u] - tbl[idx]) * t;
+}
+
+// 单位区间 x in (0, 1) 快速幂近似 (误差 < 0.0008，零 std::pow 调用)
+inline float fast_pow_unit(float x, float p) noexcept {
+    if (x <= 1e-5f) return 0.0f;
+    if (x >= 0.9999f) return 1.0f;
+    uint32_t bits = 0u;
+    std::memcpy(&bits, &x, sizeof(bits));
+    const int32_t exp_i = static_cast<int32_t>((bits >> 23u) & 0xFFu) - 127;
+    const uint32_t mant_bits = (bits & 0x007FFFFFu) | 0x3F800000u;
+    float m = 1.0f;
+    std::memcpy(&m, &mant_bits, sizeof(m));
+    // log2(m) for m in [1, 2) via 3rd-order minimax polynomial
+    const float log2_m = ((-0.34484843f * m + 2.02466578f) * m - 0.67487759f) + (-1.00493976f);
+    const float y = p * (static_cast<float>(exp_i) + log2_m);
+    const int32_t yi = static_cast<int32_t>(std::floor(y));
+    if (yi < -24) return 0.0f;
+    if (yi >= 0) return 1.0f;
+    const float yf = y - static_cast<float>(yi);
+    // 2^yf for yf in [0, 1) via 3rd-order minimax polynomial
+    const float pow2_f = ((0.07944154f * yf + 0.22741128f) * yf + 0.69314718f) * yf + 1.0f;
+    uint32_t scale_bits = static_cast<uint32_t>(yi + 127) << 23u;
+    float scale = 1.0f;
+    std::memcpy(&scale, &scale_bits, sizeof(scale));
+    return std::clamp(pow2_f * scale, 0.0f, 1.0f);
+}
 
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 // 持久化轻量化瓦片渲染线程池：
@@ -3104,9 +3197,11 @@ uint32_t CpuTileRasterizer::calculate_worker_threads(uint32_t dirty_tile_count, 
     if (dirty_tile_count <= 8) {
         return 1; // 极小局部重绘 (<= 8 瓦片，如光标闪烁): 纯单线程执行，零同步开销
     } else if (dirty_tile_count <= 64) {
-        return std::clamp(cpu_cores / 4, 2u, 4u); // 中小交互 (按钮悬停/下拉菜单): 2-4 线程
+        return std::clamp(cpu_cores / 4, 2u, 3u); // 中小交互 (按钮悬停/下拉菜单): 2-3 线程节能调度
+    } else if (dirty_tile_count <= 400) {
+        return std::clamp(cpu_cores / 2, 2u, 4u); // 局部滚动边缘/图表区域: 最多 4 线程，避免惊动全核
     } else {
-        return std::clamp(cpu_cores, 4u, 8u);     // 滚动/动画/全屏重绘: 持久化线程池 4-8 线程并发
+        return std::clamp(cpu_cores / 2, 4u, 6u); // 全屏重绘: 上限 6 线程，兼顾高帧与低总 CPU 占用
     }
 }
 
@@ -3127,6 +3222,163 @@ float CpuTileRasterizer::evaluate_coverage(float d) noexcept {
 namespace {
 inline float evaluate_coverage(float d) noexcept { return CpuTileRasterizer::evaluate_coverage(d); }
 inline float erf_approx(float x) noexcept { return CpuTileRasterizer::erf_approx(x); }
+
+struct FramePrim {
+    const core::UiPrimitive* prim{nullptr};
+    float center_x{0.0f}, center_y{0.0f};
+    float half_w{0.0f}, half_h{0.0f};
+    float r_tl{0.0f}, r_tr{0.0f}, r_br{0.0f}, r_bl{0.0f};
+    float max_r{0.0f};
+    float corner_reach{0.0f};
+    bool has_shadow{false};
+    float s_min_x{0.0f}, s_min_y{0.0f}, s_max_x{0.0f}, s_max_y{0.0f};
+    float inv_sigma{0.0f};
+    bool is_glyph{false};
+    bool is_icon{false};
+    bool is_gradient{false};
+    bool is_oklab_gradient{false};
+    bool is_reveal{false};
+    bool is_rim{false};
+    bool is_acrylic{false};
+    bool is_inset{false};
+    bool apply_font_gamma{false};
+    bool has_border{false};
+    float inv_pw{0.0f}, inv_ph{0.0f};
+    float ax0{0.0f}, ay0{0.0f}, dax{0.0f}, day{0.0f};
+    const uint8_t* icon_pixels{nullptr};
+    uint32_t icon_w{0};
+    uint32_t icon_h{0};
+    float font_px{13.0f};
+    float fg_luma{0.0f};
+    math::OkLab lab0{};
+    math::OkLab lab1{};
+};
+
+inline void prepare_frame_prim(
+    FramePrim& p,
+    const core::UiPrimitive& prim,
+    const uint8_t* atlas_pixels,
+    uint32_t atlas_width,
+    uint32_t atlas_height,
+    const uint8_t* color_atlas_pixels,
+    uint32_t color_atlas_width,
+    uint32_t color_atlas_height,
+    bool enable_font_gamma,
+    std::span<const CpuTileRasterizer::DirectImageRef> direct_images = {}) noexcept
+{
+    p = FramePrim{};
+    p.prim = &prim;
+    p.center_x = (prim.min_x + prim.max_x) * 0.5f;
+    p.center_y = (prim.min_y + prim.max_y) * 0.5f;
+    p.half_w = (prim.max_x - prim.min_x) * 0.5f;
+    p.half_h = (prim.max_y - prim.min_y) * 0.5f;
+
+    const float cap_r = std::min(p.half_w, p.half_h);
+    p.r_tl = std::clamp(prim.radius_top_left, 0.0f, cap_r);
+    p.r_tr = std::clamp(prim.radius_top_right, 0.0f, cap_r);
+    p.r_br = std::clamp(prim.radius_bottom_right, 0.0f, cap_r);
+    p.r_bl = std::clamp(prim.radius_bottom_left, 0.0f, cap_r);
+    p.max_r = std::max({p.r_tl, p.r_tr, p.r_br, p.r_bl});
+    p.corner_reach = std::min(cap_r, p.max_r * 1.36f);
+    p.has_border = (prim.border_width > 0.0f);
+
+    const bool is_glyph = (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph)) != 0;
+    const bool is_icon = (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsIcon)) != 0;
+    const bool is_reveal = (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsPointerReveal)) != 0;
+    const bool is_rim = (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasDirectionalRim)) != 0;
+    const bool is_acrylic = ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasAcrylicGrain)) != 0) &&
+                            !is_glyph && !is_icon;
+    const bool is_backdrop = ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) &&
+                             !is_glyph && !is_icon;
+    const bool is_inset = ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasInsetShadow)) != 0) &&
+                          !is_glyph && !is_icon;
+    const bool is_gradient = ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasLinearGradient)) != 0) &&
+                             !is_glyph && !is_icon && !is_reveal && !is_rim &&
+                             !is_acrylic && !is_backdrop && !is_inset;
+    p.is_glyph = is_glyph;
+    p.is_icon = is_icon;
+    p.is_reveal = is_reveal;
+    p.is_rim = is_rim;
+    p.is_acrylic = is_acrylic;
+    p.is_inset = is_inset;
+    p.is_gradient = is_gradient;
+    p.is_oklab_gradient = is_gradient &&
+                          ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::OkLabGradient)) != 0);
+
+    if (p.is_oklab_gradient) {
+        const math::Color s0 = (prim.color_a > 1e-4f)
+            ? math::Color{std::clamp(prim.color_r / prim.color_a, 0.0f, 1.0f),
+                          std::clamp(prim.color_g / prim.color_a, 0.0f, 1.0f),
+                          std::clamp(prim.color_b / prim.color_a, 0.0f, 1.0f), prim.color_a}
+            : math::Color{0.0f, 0.0f, 0.0f, 0.0f};
+        const float c1r_p = static_cast<float>(prim.atlas_u0) * (1.0f / 65535.0f);
+        const float c1g_p = static_cast<float>(prim.atlas_v0) * (1.0f / 65535.0f);
+        const float c1b_p = static_cast<float>(prim.atlas_u1) * (1.0f / 65535.0f);
+        const float c1a_p = static_cast<float>(prim.atlas_v1) * (1.0f / 65535.0f);
+        const math::Color s1 = (c1a_p > 1e-4f)
+            ? math::Color{std::clamp(c1r_p / c1a_p, 0.0f, 1.0f),
+                          std::clamp(c1g_p / c1a_p, 0.0f, 1.0f),
+                          std::clamp(c1b_p / c1a_p, 0.0f, 1.0f), c1a_p}
+            : math::Color{0.0f, 0.0f, 0.0f, 0.0f};
+        const math::Color eff0 = (s0.a <= 1e-4f && s1.a > 1e-4f) ? s1 : s0;
+        const math::Color eff1 = (s1.a <= 1e-4f && s0.a > 1e-4f) ? s0 : s1;
+        p.lab0 = math::srgb_to_oklab(eff0);
+        p.lab1 = math::srgb_to_oklab(eff1);
+    }
+
+    if (!is_gradient && !is_reveal && !is_glyph && !is_icon && !is_rim &&
+        !is_acrylic && !is_backdrop && !is_inset && prim.shadow_blur > 0.0f) {
+        p.has_shadow = true;
+        p.s_min_x = prim.min_x - prim.shadow_spread + prim.shadow_offset_x;
+        p.s_min_y = prim.min_y - prim.shadow_spread + prim.shadow_offset_y;
+        p.s_max_x = prim.max_x + prim.shadow_spread + prim.shadow_offset_x;
+        p.s_max_y = prim.max_y + prim.shadow_spread + prim.shadow_offset_y;
+        p.inv_sigma = 1.0f / (prim.shadow_blur * 1.41421356f);
+    }
+
+    if (is_glyph || is_icon) {
+        if (is_glyph) {
+            p.apply_font_gamma = enable_font_gamma &&
+                ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::StemDarkening)) != 0);
+            p.font_px = (prim.border_width > 0.5f) ? prim.border_width : 13.0f;
+            const float inv_a = (prim.color_a > 1e-4f) ? (1.0f / prim.color_a) : 0.0f;
+            p.fg_luma = std::clamp(
+                (0.2126f * prim.color_r + 0.7152f * prim.color_g + 0.7152f * 0.0f + 0.0722f * prim.color_b) * inv_a,
+                0.0f, 1.0f);
+        }
+        const float pw = prim.max_x - prim.min_x;
+        const float ph = prim.max_y - prim.min_y;
+        const uint8_t* src_atlas = is_icon ? color_atlas_pixels : atlas_pixels;
+        uint32_t src_w = is_icon ? color_atlas_width : atlas_width;
+        uint32_t src_h = is_icon ? color_atlas_height : atlas_height;
+        if (is_icon && prim.shadow_spread == -2.0f) {
+            const uint32_t dir_idx = static_cast<uint32_t>(std::max(0, static_cast<int>(prim.shadow_offset_x + 0.5f)));
+            if (dir_idx < direct_images.size() && direct_images[dir_idx].rgba8_pixels) {
+                src_atlas = direct_images[dir_idx].rgba8_pixels;
+                src_w = direct_images[dir_idx].width;
+                src_h = direct_images[dir_idx].height;
+            } else {
+                src_atlas = nullptr;
+                src_w = src_h = 0u;
+            }
+        }
+        if (is_icon) {
+            p.icon_pixels = src_atlas;
+            p.icon_w = src_w;
+            p.icon_h = src_h;
+        }
+        if (pw > 0.001f && ph > 0.001f && src_atlas && src_w > 0 && src_h > 0) {
+            p.inv_pw = 1.0f / pw;
+            p.inv_ph = 1.0f / ph;
+            p.ax0 = (static_cast<float>(prim.atlas_u0) * (1.0f / 65535.0f)) * static_cast<float>(src_w);
+            p.ay0 = (static_cast<float>(prim.atlas_v0) * (1.0f / 65535.0f)) * static_cast<float>(src_h);
+            const float ax1 = (static_cast<float>(prim.atlas_u1) * (1.0f / 65535.0f)) * static_cast<float>(src_w);
+            const float ay1 = (static_cast<float>(prim.atlas_v1) * (1.0f / 65535.0f)) * static_cast<float>(src_h);
+            p.dax = ax1 - p.ax0;
+            p.day = ay1 - p.ay0;
+        }
+    }
+}
 
 void render_tile_range(
     uint32_t tile_x,
@@ -3152,9 +3404,13 @@ void render_tile_range(
     bool enable_acrylic_grain,
     uint32_t min_prim_id,
     uint32_t max_prim_id,
-    bool load_from_dst)
+    bool load_from_dst,
+    const FramePrim* frame_prims = nullptr,
+    bool output_bgra8 = false)
 {
     if (tile_id >= tile_headers.size()) return;
+    const uint32_t ch_r = output_bgra8 ? 2u : 0u;
+    const uint32_t ch_b = output_bgra8 ? 0u : 2u;
 
     const bool use_mica = mica_enabled && (mica_grid != nullptr);
     const core::TileHeader header = tile_headers[tile_id];
@@ -3204,19 +3460,19 @@ void render_tile_range(
                     const float base_r = std::clamp(rl + g_off, 0.0f, al);
                     const float base_g = std::clamp(gl + g_off, 0.0f, al);
                     const float base_b = std::clamp(bl + g_off, 0.0f, al);
-                    row_dst[0] = static_cast<uint8_t>(std::clamp(base_r + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    row_dst[1] = static_cast<uint8_t>(std::clamp(base_g + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    row_dst[2] = static_cast<uint8_t>(std::clamp(base_b + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    row_dst[3] = static_cast<uint8_t>(std::clamp(al, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    row_dst[ch_r] = static_cast<uint8_t>(std::clamp(base_r + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    row_dst[1]    = static_cast<uint8_t>(std::clamp(base_g + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    row_dst[ch_b] = static_cast<uint8_t>(std::clamp(base_b + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    row_dst[3]    = static_cast<uint8_t>(std::clamp(al, 0.0f, 1.0f) * 255.0f + 0.5f);
                     rl += dr; gl += dg; bl += db; al += da;
                     row_dst += 4;
                 }
             } else {
                 for (uint32_t lx = 0; lx < tile_w; ++lx) {
-                    row_dst[0] = static_cast<uint8_t>(std::clamp(rl * 255.0f + 0.5f, 0.0f, 255.0f));
-                    row_dst[1] = static_cast<uint8_t>(std::clamp(gl * 255.0f + 0.5f, 0.0f, 255.0f));
-                    row_dst[2] = static_cast<uint8_t>(std::clamp(bl * 255.0f + 0.5f, 0.0f, 255.0f));
-                    row_dst[3] = static_cast<uint8_t>(std::clamp(al * 255.0f + 0.5f, 0.0f, 255.0f));
+                    row_dst[ch_r] = static_cast<uint8_t>(std::clamp(rl * 255.0f + 0.5f, 0.0f, 255.0f));
+                    row_dst[1]    = static_cast<uint8_t>(std::clamp(gl * 255.0f + 0.5f, 0.0f, 255.0f));
+                    row_dst[ch_b] = static_cast<uint8_t>(std::clamp(bl * 255.0f + 0.5f, 0.0f, 255.0f));
+                    row_dst[3]    = static_cast<uint8_t>(std::clamp(al * 255.0f + 0.5f, 0.0f, 255.0f));
                     rl += dr; gl += dg; bl += db; al += da;
                     row_dst += 4;
                 }
@@ -3238,44 +3494,27 @@ void render_tile_range(
         return;
     }
 
-    // 1. 瓦片级图元预提炼与裁剪粗判 + 瓦片级不透明遮挡早出点探测
-    struct PreparedPrim {
-        const core::UiPrimitive* prim{nullptr};
-        float center_x{0.0f}, center_y{0.0f};
-        float half_w{0.0f}, half_h{0.0f};
-        float r_tl{0.0f}, r_tr{0.0f}, r_br{0.0f}, r_bl{0.0f};
-        float max_r{0.0f};
-        bool has_shadow{false};
-        float s_min_x{0.0f}, s_min_y{0.0f}, s_max_x{0.0f}, s_max_y{0.0f};
-        float inv_sigma{0.0f};
-        bool is_glyph{false};
-        bool is_icon{false};
-        bool is_gradient{false};
-        bool is_oklab_gradient{false};
-        bool is_reveal{false};
-        bool is_rim{false};
-        bool is_acrylic{false};
-        bool is_inset{false};
-        bool apply_font_gamma{false};
-        bool full_tile_cover{false}; // 内接无圆角矩形完全覆盖本 16x16 瓦片 (cov == 1.0)
-        float inv_pw{0.0f}, inv_ph{0.0f};
-        float ax0{0.0f}, ay0{0.0f}, dax{0.0f}, day{0.0f};
-        float font_px{13.0f};
-        float fg_luma{0.0f};
-        math::OkLab lab0{};
-        math::OkLab lab1{};
+    // 1. 瓦片级图元引用表 (复用帧级预计算 FramePrim + 裁剪粗判 + 空心边框剔除 + 不透明覆盖早出)
+    struct TilePrimRef {
+        const FramePrim* fp{nullptr};
         uint8_t clip_mode{0};
+        uint8_t full_tile_cover{0};
     };
 
-    PreparedPrim stack_prims[64];
-    PreparedPrim* prepared_prims = stack_prims;
+    TilePrimRef stack_refs[64];
+    TilePrimRef* tile_refs = stack_refs;
     if (prim_count > 64u) {
-        thread_local std::vector<PreparedPrim> overflow_prims;
-        if (overflow_prims.size() < prim_count) {
-            overflow_prims.resize(prim_count);
+        thread_local std::vector<TilePrimRef> overflow_refs;
+        if (overflow_refs.size() < prim_count) {
+            overflow_refs.resize(prim_count);
         }
-        prepared_prims = overflow_prims.data();
+        tile_refs = overflow_refs.data();
     }
+    thread_local std::vector<FramePrim> tl_fallback_prims;
+    if (!frame_prims && tl_fallback_prims.size() < prim_count) {
+        tl_fallback_prims.resize(prim_count);
+    }
+
     uint32_t active_prim_count = 0;
     int32_t last_opaque_cover = -1;
 
@@ -3284,6 +3523,29 @@ void render_tile_range(
         if (prim_idx < min_prim_id || prim_idx >= max_prim_id) continue;
         const auto& prim = primitives[prim_idx];
         if (load_from_dst && (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) continue;
+
+        const FramePrim* fp = nullptr;
+        if (frame_prims) {
+            fp = &frame_prims[prim_idx];
+        } else {
+            prepare_frame_prim(tl_fallback_prims[active_prim_count], prim,
+                               atlas_pixels, atlas_width, atlas_height,
+                               color_atlas_pixels, color_atlas_width, color_atlas_height,
+                               enable_font_gamma);
+            fp = &tl_fallback_prims[active_prim_count];
+        }
+
+        // 空心描边整瓦片剔除：当瓦片严格落在描边内接空心矩形内时 100% 不可见，零像素计算
+        if (fp->has_border && !fp->has_shadow && !fp->is_reveal && !fp->is_rim &&
+            !fp->is_glyph && !fp->is_icon && !fp->is_inset) {
+            const float inner_inset = prim.border_width + fp->corner_reach + 1.0f;
+            if (prim.min_x + inner_inset <= tile_f_start_x &&
+                prim.max_x - inner_inset >= tile_f_end_x &&
+                prim.min_y + inner_inset <= tile_f_start_y &&
+                prim.max_y - inner_inset >= tile_f_end_y) {
+                continue;
+            }
+        }
 
         uint8_t clip_mode = 0;
         if (prim.clip_index != core::INVALID_INDEX_U16 && prim.clip_index < clip_rects.size()) {
@@ -3299,12 +3561,37 @@ void render_tile_range(
                     culled_away = true;
                     break;
                 }
-                bool tile_fully_inside = (tile_f_start_x >= clip.min_x &&
-                                          tile_f_end_x <= clip.max_x &&
-                                          tile_f_start_y >= clip.min_y &&
-                                          tile_f_end_y <= clip.max_y &&
-                                          clip.corner_radius <= 0.0f &&
-                                          (clip.flags & 6u) == 0u);
+                bool tile_fully_inside = false;
+                if (clip.corner_radius > 0.001f) {
+                    const float ccx = (clip.min_x + clip.max_x) * 0.5f;
+                    const float ccy = (clip.min_y + clip.max_y) * 0.5f;
+                    const float chw = (clip.max_x - clip.min_x) * 0.5f;
+                    const float chh = (clip.max_y - clip.min_y) * 0.5f;
+                    const float cr_c = std::min(clip.corner_radius, std::min(chw, chh));
+                    // 凸集最近点在圆角外 -> 整瓦片 100% 剔除
+                    const float near_x = std::clamp(ccx, tile_f_start_x, tile_f_end_x);
+                    const float near_y = std::clamp(ccy, tile_f_start_y, tile_f_end_y);
+                    const float d_near = eval_squircle_box_distance(std::abs(near_x - ccx), std::abs(near_y - ccy), chw, chh, cr_c);
+                    if (d_near >= 0.5f) {
+                        culled_away = true;
+                        break;
+                    }
+                    // 凸集最远点在圆角内且距边界 >= 0.5px -> 整瓦片 100% 在圆角内 (免每像素 eval_clip_alpha)
+                    if ((clip.flags & 6u) == 0u &&
+                        tile_f_start_x >= clip.min_x && tile_f_end_x <= clip.max_x &&
+                        tile_f_start_y >= clip.min_y && tile_f_end_y <= clip.max_y) {
+                        const float far_dx = std::max(std::abs(tile_f_start_x - ccx), std::abs(tile_f_end_x - ccx));
+                        const float far_dy = std::max(std::abs(tile_f_start_y - ccy), std::abs(tile_f_end_y - ccy));
+                        const float d_far = eval_squircle_box_distance(far_dx, far_dy, chw, chh, cr_c);
+                        tile_fully_inside = (d_far <= -0.5f);
+                    }
+                } else {
+                    tile_fully_inside = (tile_f_start_x >= clip.min_x &&
+                                         tile_f_end_x <= clip.max_x &&
+                                         tile_f_start_y >= clip.min_y &&
+                                         tile_f_end_y <= clip.max_y &&
+                                         (clip.flags & 6u) == 0u);
+                }
                 if (!tile_fully_inside) {
                     clip_mode = 1;
                 }
@@ -3313,118 +3600,25 @@ void render_tile_range(
             if (culled_away) continue;
         }
 
-        const uint32_t slot_idx = active_prim_count++;
-        auto& p = prepared_prims[slot_idx];
-        p = PreparedPrim{};
-        p.prim = &prim;
-        p.clip_mode = clip_mode;
-
-        p.center_x = (prim.min_x + prim.max_x) * 0.5f;
-        p.center_y = (prim.min_y + prim.max_y) * 0.5f;
-        p.half_w = (prim.max_x - prim.min_x) * 0.5f;
-        p.half_h = (prim.max_y - prim.min_y) * 0.5f;
-
-        float cap_r = std::min(p.half_w, p.half_h);
-        p.r_tl = std::clamp(prim.radius_top_left, 0.0f, cap_r);
-        p.r_tr = std::clamp(prim.radius_top_right, 0.0f, cap_r);
-        p.r_br = std::clamp(prim.radius_bottom_right, 0.0f, cap_r);
-        p.r_bl = std::clamp(prim.radius_bottom_left, 0.0f, cap_r);
-        p.max_r = std::max({p.r_tl, p.r_tr, p.r_br, p.r_bl});
-
-        const bool is_glyph = (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph)) != 0;
-        const bool is_icon = (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsIcon)) != 0;
-        const bool is_reveal = (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsPointerReveal)) != 0;
-        const bool is_rim = (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasDirectionalRim)) != 0;
-        const bool is_acrylic = ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasAcrylicGrain)) != 0) &&
-                                !is_glyph && !is_icon;
-        const bool is_backdrop = ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) &&
-                                 !is_glyph && !is_icon;
-        const bool is_inset = ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasInsetShadow)) != 0) &&
-                              !is_glyph && !is_icon;
-        const bool is_gradient = ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasLinearGradient)) != 0) &&
-                                 !is_glyph && !is_icon && !is_reveal && !is_rim &&
-                                 !is_acrylic && !is_backdrop && !is_inset;
-        p.is_glyph = is_glyph;
-        p.is_icon = is_icon;
-        p.is_reveal = is_reveal;
-        p.is_rim = is_rim;
-        p.is_acrylic = is_acrylic;
-        p.is_inset = is_inset;
-        p.is_gradient = is_gradient;
-        p.is_oklab_gradient = is_gradient &&
-                              ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::OkLabGradient)) != 0);
-
-        if (p.is_oklab_gradient) {
-            const math::Color s0 = (prim.color_a > 1e-4f)
-                ? math::Color{std::clamp(prim.color_r / prim.color_a, 0.0f, 1.0f),
-                              std::clamp(prim.color_g / prim.color_a, 0.0f, 1.0f),
-                              std::clamp(prim.color_b / prim.color_a, 0.0f, 1.0f), prim.color_a}
-                : math::Color{0.0f, 0.0f, 0.0f, 0.0f};
-            const float c1r_p = static_cast<float>(prim.atlas_u0) * (1.0f / 65535.0f);
-            const float c1g_p = static_cast<float>(prim.atlas_v0) * (1.0f / 65535.0f);
-            const float c1b_p = static_cast<float>(prim.atlas_u1) * (1.0f / 65535.0f);
-            const float c1a_p = static_cast<float>(prim.atlas_v1) * (1.0f / 65535.0f);
-            const math::Color s1 = (c1a_p > 1e-4f)
-                ? math::Color{std::clamp(c1r_p / c1a_p, 0.0f, 1.0f),
-                              std::clamp(c1g_p / c1a_p, 0.0f, 1.0f),
-                              std::clamp(c1b_p / c1a_p, 0.0f, 1.0f), c1a_p}
-                : math::Color{0.0f, 0.0f, 0.0f, 0.0f};
-            const math::Color eff0 = (s0.a <= 1e-4f && s1.a > 1e-4f) ? s1 : s0;
-            const math::Color eff1 = (s1.a <= 1e-4f && s0.a > 1e-4f) ? s0 : s1;
-            p.lab0 = math::srgb_to_oklab(eff0);
-            p.lab1 = math::srgb_to_oklab(eff1);
-        }
-
-        if (!is_gradient && !is_reveal && !is_glyph && !is_icon && !is_rim &&
-            !is_acrylic && !is_backdrop && !is_inset && prim.shadow_blur > 0.0f) {
-            p.has_shadow = true;
-            p.s_min_x = prim.min_x - prim.shadow_spread + prim.shadow_offset_x;
-            p.s_min_y = prim.min_y - prim.shadow_spread + prim.shadow_offset_y;
-            p.s_max_x = prim.max_x + prim.shadow_spread + prim.shadow_offset_x;
-            p.s_max_y = prim.max_y + prim.shadow_spread + prim.shadow_offset_y;
-            p.inv_sigma = 1.0f / (prim.shadow_blur * 1.41421356f);
-        }
-
-        if (is_glyph || is_icon) {
-            if (is_glyph) {
-                p.apply_font_gamma = enable_font_gamma &&
-                    ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::StemDarkening)) != 0);
-                p.font_px = (prim.border_width > 0.5f) ? prim.border_width : 13.0f;
-                const float inv_a = (prim.color_a > 1e-4f) ? (1.0f / prim.color_a) : 0.0f;
-                p.fg_luma = std::clamp(
-                    (0.2126f * prim.color_r + 0.7152f * prim.color_g + 0.0722f * prim.color_b) * inv_a,
-                    0.0f, 1.0f);
-            }
-            float pw = prim.max_x - prim.min_x;
-            float ph = prim.max_y - prim.min_y;
-            const uint8_t* src_atlas = is_icon ? color_atlas_pixels : atlas_pixels;
-            uint32_t src_w = is_icon ? color_atlas_width : atlas_width;
-            uint32_t src_h = is_icon ? color_atlas_height : atlas_height;
-            if (pw > 0.001f && ph > 0.001f && src_atlas && src_w > 0 && src_h > 0) {
-                p.inv_pw = 1.0f / pw;
-                p.inv_ph = 1.0f / ph;
-                p.ax0 = (static_cast<float>(prim.atlas_u0) * (1.0f / 65535.0f)) * static_cast<float>(src_w);
-                p.ay0 = (static_cast<float>(prim.atlas_v0) * (1.0f / 65535.0f)) * static_cast<float>(src_h);
-                float ax1 = (static_cast<float>(prim.atlas_u1) * (1.0f / 65535.0f)) * static_cast<float>(src_w);
-                float ay1 = (static_cast<float>(prim.atlas_v1) * (1.0f / 65535.0f)) * static_cast<float>(src_h);
-                p.dax = ax1 - p.ax0;
-                p.day = ay1 - p.ay0;
-            }
-        } else if (!is_gradient && !is_reveal && !is_rim && !is_acrylic && !is_inset &&
-                   clip_mode == 0 && !p.has_shadow && prim.border_width <= 0.0f) {
-            // 判定是否完全覆盖本 16x16 瓦片 (内缩 max_r + 0.5px 保证所有像素 SDF <= -0.5 -> cov == 1.0)
-            const float margin = p.max_r + 0.5f;
+        uint8_t full_cover = 0;
+        if (!fp->is_glyph && !fp->is_icon && !fp->is_gradient && !fp->is_reveal && !fp->is_rim &&
+            !fp->is_acrylic && !fp->is_inset && clip_mode == 0 && !fp->has_border &&
+            (!fp->has_shadow || prim.color_a >= 0.999f)) {
+            // 判定是否完全覆盖本 16x16 瓦片 (带阴影但不透明的卡片内部同样 100% 盖住底层与自身阴影)
+            const float margin = fp->max_r + 0.5f;
             if (prim.min_x + margin <= tile_f_start_x + 0.5f &&
                 prim.max_x - margin >= tile_f_end_x - 0.5f &&
                 prim.min_y + margin <= tile_f_start_y + 0.5f &&
                 prim.max_y - margin >= tile_f_end_y - 0.5f)
             {
-                p.full_tile_cover = true;
+                full_cover = 1;
                 if (prim.color_a >= 0.999f) {
-                    last_opaque_cover = static_cast<int32_t>(slot_idx);
+                    last_opaque_cover = static_cast<int32_t>(active_prim_count);
                 }
             }
         }
+
+        tile_refs[active_prim_count++] = TilePrimRef{fp, clip_mode, full_cover};
     }
 
     if (active_prim_count == 0) {
@@ -3443,7 +3637,7 @@ void render_tile_range(
     // 1.5 若最后一个有效图元就是完全覆盖本瓦片的实心不透明矩形，直接 memset 级填充早出
     // (开启抖动时，仅当三通道均接近精确 8-bit 整数值时才走快路径，保证亚量化半色阶仍受 IGN 抖动保护)
     if (last_opaque_cover == static_cast<int32_t>(active_prim_count - 1)) {
-        const auto& prim = *prepared_prims[last_opaque_cover].prim;
+        const auto& prim = *tile_refs[last_opaque_cover].fp->prim;
         const float rf = prim.color_r * 255.0f;
         const float gf = prim.color_g * 255.0f;
         const float bf = prim.color_b * 255.0f;
@@ -3455,10 +3649,347 @@ void render_tile_range(
             uint32_t r = static_cast<uint32_t>(std::clamp(rf + 0.5f, 0.0f, 255.0f));
             uint32_t g = static_cast<uint32_t>(std::clamp(gf + 0.5f, 0.0f, 255.0f));
             uint32_t b = static_cast<uint32_t>(std::clamp(bf + 0.5f, 0.0f, 255.0f));
-            uint32_t pixel_val = r | (g << 8) | (b << 16) | (255u << 24);
+            uint32_t pixel_val = output_bgra8
+                ? (b | (g << 8) | (r << 16) | (255u << 24))
+                : (r | (g << 8) | (b << 16) | (255u << 24));
             for (uint32_t py = start_y; py < end_y; ++py) {
                 uint32_t* row_dst = reinterpret_cast<uint32_t*>(dst_framebuffer + (static_cast<size_t>(py) * width + start_x) * 4);
                 std::fill_n(row_dst, tile_w, pixel_val);
+            }
+            return;
+        }
+    }
+
+    // 1.8 Fast-8bit 整数 SIMD 瓦片快速通道 (1 KB uint32_t[256] 驻留 L1，零浮点混合、零打包，直接 memcpy 写回 BGRA8)
+    // 全面覆盖 Mica 背景、常规实色/半透明矩形、全覆盖层、1:1 清晰文字与 1:1 彩色图集/直通图表，大幅降低 CPU 占用
+    if (output_bgra8 && !load_from_dst && (!use_mica || !enable_acrylic_grain)) {
+        const uint32_t fast_start = (last_opaque_cover >= 0) ? static_cast<uint32_t>(last_opaque_cover + 1) : 0u;
+        bool can_fast8 = true;
+        for (uint32_t i = fast_start; i < active_prim_count; ++i) {
+            const auto& ref = tile_refs[i];
+            const auto& fp = *ref.fp;
+            constexpr uint16_t kFast8AllowedFlags =
+                static_cast<uint16_t>(core::PrimitiveFlags::IsIcon) |
+                static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph) |
+                static_cast<uint16_t>(core::PrimitiveFlags::StemDarkening);
+            if (ref.clip_mode != 0 || fp.is_gradient || fp.is_reveal || fp.is_rim ||
+                fp.is_acrylic || fp.is_inset || fp.has_shadow || fp.has_border ||
+                (fp.prim->flags & ~kFast8AllowedFlags) != 0u) {
+                can_fast8 = false;
+                break;
+            }
+            if (fp.is_glyph) {
+                if (!atlas_pixels || atlas_width == 0 || atlas_height == 0 || fp.inv_pw <= 0.0f) {
+                    can_fast8 = false;
+                    break;
+                }
+                const float step_x = fp.inv_pw * fp.dax;
+                const float step_y = fp.inv_ph * fp.day;
+                if (std::abs(step_x - 1.0f) >= 0.002f || std::abs(step_y - 1.0f) >= 0.002f) {
+                    can_fast8 = false;
+                    break;
+                }
+            } else if (fp.is_icon) {
+                if (!fp.icon_pixels || fp.icon_w == 0 || fp.icon_h == 0 ||
+                    fp.max_r > 0.001f || fp.inv_pw <= 0.0f) {
+                    can_fast8 = false;
+                    break;
+                }
+                const float step_x = fp.inv_pw * fp.dax;
+                const float step_y = fp.inv_ph * fp.day;
+                const auto& pr = *fp.prim;
+                if (std::abs(step_x - 1.0f) >= 0.002f || std::abs(step_y - 1.0f) >= 0.002f ||
+                    pr.color_r < 0.999f || pr.color_g < 0.999f || pr.color_b < 0.999f || pr.color_a < 0.999f) {
+                    can_fast8 = false;
+                    break;
+                }
+            } else if (!ref.full_tile_cover && fp.max_r > 0.001f) {
+                can_fast8 = false;
+                break;
+            }
+        }
+
+        if (can_fast8) {
+            alignas(16) uint32_t tile_px[256];
+            auto pack_bgra = [](float r, float g, float b, float a) noexcept -> uint32_t {
+                const uint32_t ur = static_cast<uint32_t>(std::clamp(r * 255.0f + 0.5f, 0.0f, 255.0f));
+                const uint32_t ug = static_cast<uint32_t>(std::clamp(g * 255.0f + 0.5f, 0.0f, 255.0f));
+                const uint32_t ub = static_cast<uint32_t>(std::clamp(b * 255.0f + 0.5f, 0.0f, 255.0f));
+                const uint32_t ua = static_cast<uint32_t>(std::clamp(a * 255.0f + 0.5f, 0.0f, 255.0f));
+                return ub | (ug << 8) | (ur << 16) | (ua << 24);
+            };
+            auto blend_u32_premul = [](uint32_t dst, uint32_t sr, uint32_t sg, uint32_t sb, uint32_t sa) noexcept -> uint32_t {
+                if (sa >= 255u) return sb | (sg << 8) | (sr << 16) | (255u << 24);
+                if (sa == 0u) return dst;
+                const uint32_t inv_a = 255u - sa;
+                const uint32_t db = dst & 0xFFu;
+                const uint32_t dg = (dst >> 8) & 0xFFu;
+                const uint32_t dr = (dst >> 16) & 0xFFu;
+                const uint32_t da = (dst >> 24) & 0xFFu;
+                const uint32_t ob = std::min<uint32_t>(255u, sb + ((db * inv_a + 128u) * 257u >> 16));
+                const uint32_t og = std::min<uint32_t>(255u, sg + ((dg * inv_a + 128u) * 257u >> 16));
+                const uint32_t or_ = std::min<uint32_t>(255u, sr + ((dr * inv_a + 128u) * 257u >> 16));
+                const uint32_t oa = std::min<uint32_t>(255u, sa + ((da * inv_a + 128u) * 257u >> 16));
+                return ob | (og << 8) | (or_ << 16) | (oa << 24);
+            };
+
+            const uint32_t total_px = tile_h * 16u;
+            if (last_opaque_cover >= 0) {
+                const auto& base = *tile_refs[last_opaque_cover].fp->prim;
+                const uint32_t base_px = pack_bgra(base.color_r, base.color_g, base.color_b, base.color_a);
+#if KT_CPU_HAS_SSE2
+                const __m128i vbase = _mm_set1_epi32(static_cast<int>(base_px));
+                for (uint32_t k = 0; k < total_px; k += 4u) {
+                    _mm_store_si128(reinterpret_cast<__m128i*>(tile_px + k), vbase);
+                }
+#else
+                std::fill_n(tile_px, total_px, base_px);
+#endif
+            } else if (use_mica) {
+                // 16.16 定点整数双线性 Mica 初始化 (BGRA8，免除 4KB 浮点缓冲与写回打包)
+                const float inv_w = 1.0f / std::max(1.0f, static_cast<float>(width));
+                const float inv_h = 1.0f / std::max(1.0f, static_cast<float>(height));
+                float r00, g00, b00, a00, r10, g10, b10, a10, r01, g01, b01, a01, r11, g11, b11, a11;
+                sample_mica_corner(tile_f_start_x + 0.5f, tile_f_start_y + 0.5f, inv_w, inv_h, *mica_grid, r00, g00, b00, a00);
+                sample_mica_corner(tile_f_end_x - 0.5f,   tile_f_start_y + 0.5f, inv_w, inv_h, *mica_grid, r10, g10, b10, a10);
+                sample_mica_corner(tile_f_start_x + 0.5f, tile_f_end_y - 0.5f,   inv_w, inv_h, *mica_grid, r01, g01, b01, a01);
+                sample_mica_corner(tile_f_end_x - 0.5f,   tile_f_end_y - 0.5f,   inv_w, inv_h, *mica_grid, r11, g11, b11, a11);
+                const float inv_tw = (tile_w > 1) ? (1.0f / static_cast<float>(tile_w - 1)) : 0.0f;
+                const float inv_th = (tile_h > 1) ? (1.0f / static_cast<float>(tile_h - 1)) : 0.0f;
+                for (uint32_t ly = 0; ly < tile_h; ++ly) {
+                    const float ty = static_cast<float>(ly) * inv_th;
+                    const float rl = (r00 + (r01 - r00) * ty) * 255.0f;
+                    const float rr = (r10 + (r11 - r10) * ty) * 255.0f;
+                    const float gl = (g00 + (g01 - g00) * ty) * 255.0f;
+                    const float gr = (g10 + (g11 - g10) * ty) * 255.0f;
+                    const float bl = (b00 + (b01 - b00) * ty) * 255.0f;
+                    const float br = (b10 + (b11 - b10) * ty) * 255.0f;
+                    const float al = (a00 + (a01 - a00) * ty) * 255.0f;
+                    const float ar = (a10 + (a11 - a10) * ty) * 255.0f;
+                    int32_t cr = static_cast<int32_t>(rl * 65536.0f + 32768.0f);
+                    int32_t cg = static_cast<int32_t>(gl * 65536.0f + 32768.0f);
+                    int32_t cb = static_cast<int32_t>(bl * 65536.0f + 32768.0f);
+                    int32_t ca = static_cast<int32_t>(al * 65536.0f + 32768.0f);
+                    const int32_t dr = static_cast<int32_t>((rr - rl) * inv_tw * 65536.0f);
+                    const int32_t dg = static_cast<int32_t>((gr - gl) * inv_tw * 65536.0f);
+                    const int32_t db = static_cast<int32_t>((br - bl) * inv_tw * 65536.0f);
+                    const int32_t da = static_cast<int32_t>((ar - al) * inv_tw * 65536.0f);
+                    uint32_t* row = tile_px + ly * 16u;
+                    for (uint32_t lx = 0; lx < tile_w; ++lx) {
+                        const uint32_t ub = static_cast<uint32_t>(std::clamp(cb >> 16, 0, 255));
+                        const uint32_t ug = static_cast<uint32_t>(std::clamp(cg >> 16, 0, 255));
+                        const uint32_t ur = static_cast<uint32_t>(std::clamp(cr >> 16, 0, 255));
+                        const uint32_t ua = static_cast<uint32_t>(std::clamp(ca >> 16, 0, 255));
+                        row[lx] = ub | (ug << 8) | (ur << 16) | (ua << 24);
+                        cr += dr; cg += dg; cb += db; ca += da;
+                    }
+                }
+            } else {
+                std::memset(tile_px, 0, static_cast<size_t>(total_px) * 4u);
+            }
+
+            // 预计算 256 项深/浅色字形 StemDarkening 整数 Gamma LUT (零 pow、零 sRGB/Linear 互转)
+            struct FastGlyphLuts {
+                uint8_t dark_on_light[256]{};
+                uint8_t light_on_dark[256]{};
+                FastGlyphLuts() {
+                    for (int i = 0; i < 256; ++i) {
+                        const float c = static_cast<float>(i) / 255.0f;
+                        dark_on_light[i] = static_cast<uint8_t>(std::clamp(std::pow(c, 0.78f) * 255.0f + 0.5f, 0.0f, 255.0f));
+                        light_on_dark[i] = static_cast<uint8_t>(std::clamp(std::pow(c, 1.08f) * 255.0f + 0.5f, 0.0f, 255.0f));
+                    }
+                }
+            };
+            static const FastGlyphLuts kFastGlyphLuts{};
+
+#if KT_CPU_HAS_SSE2
+            const __m128i v_zero_i = _mm_setzero_si128();
+            const __m128i v_128_i  = _mm_set1_epi16(128);
+            auto blend_span_sse2 = [&](uint32_t* dst, uint32_t count, uint32_t sr, uint32_t sg, uint32_t sb, uint32_t sa) noexcept {
+                if (sa >= 255u) {
+                    const uint32_t px = sb | (sg << 8) | (sr << 16) | (255u << 24);
+                    const __m128i vpx = _mm_set1_epi32(static_cast<int>(px));
+                    uint32_t x = 0;
+                    for (; x + 4u <= count; x += 4u) {
+                        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + x), vpx);
+                    }
+                    for (; x < count; ++x) dst[x] = px;
+                    return;
+                }
+                if (sa == 0u) return;
+                const uint32_t src_px = sb | (sg << 8) | (sr << 16) | (sa << 24);
+                const __m128i vsrc_lo = _mm_unpacklo_epi8(_mm_set1_epi32(static_cast<int>(src_px)), v_zero_i);
+                const __m128i vinv_a  = _mm_set1_epi16(static_cast<short>(255u - sa));
+                uint32_t x = 0;
+                for (; x + 2u <= count; x += 2u) {
+                    __m128i d2 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(dst + x));
+                    __m128i d16 = _mm_unpacklo_epi8(d2, v_zero_i);
+                    __m128i mul = _mm_add_epi16(_mm_mullo_epi16(d16, vinv_a), v_128_i);
+                    __m128i div = _mm_srli_epi16(_mm_add_epi16(mul, _mm_srli_epi16(mul, 8)), 8);
+                    __m128i sum = _mm_add_epi16(vsrc_lo, div);
+                    __m128i packed = _mm_packus_epi16(sum, v_zero_i);
+                    _mm_storel_epi64(reinterpret_cast<__m128i*>(dst + x), packed);
+                }
+                if (x < count) {
+                    dst[x] = blend_u32_premul(dst[x], sr, sg, sb, sa);
+                }
+            };
+#endif
+
+            for (uint32_t i = fast_start; i < active_prim_count; ++i) {
+                const auto& ref = tile_refs[i];
+                const auto& fp = *ref.fp;
+                const auto& prim = *fp.prim;
+                if (ref.full_tile_cover) {
+                    const uint32_t sr = static_cast<uint32_t>(std::clamp(prim.color_r * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t sg = static_cast<uint32_t>(std::clamp(prim.color_g * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t sb = static_cast<uint32_t>(std::clamp(prim.color_b * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t sa = static_cast<uint32_t>(std::clamp(prim.color_a * 255.0f + 0.5f, 0.0f, 255.0f));
+#if KT_CPU_HAS_SSE2
+                    if (tile_w == 16u) {
+                        blend_span_sse2(tile_px, total_px, sr, sg, sb, sa);
+                    } else {
+                        for (uint32_t ly = 0; ly < tile_h; ++ly) {
+                            blend_span_sse2(tile_px + ly * 16u, tile_w, sr, sg, sb, sa);
+                        }
+                    }
+#else
+                    for (uint32_t ly = 0; ly < tile_h; ++ly) {
+                        uint32_t* row = tile_px + ly * 16u;
+                        for (uint32_t lx = 0; lx < tile_w; ++lx) {
+                            row[lx] = blend_u32_premul(row[lx], sr, sg, sb, sa);
+                        }
+                    }
+#endif
+                    continue;
+                }
+
+                const int32_t ix0 = std::max<int32_t>(0, static_cast<int32_t>(std::floor(prim.min_x - tile_f_start_x)));
+                const int32_t iy0 = std::max<int32_t>(0, static_cast<int32_t>(std::floor(prim.min_y - tile_f_start_y)));
+                const int32_t ix1 = std::min<int32_t>(static_cast<int32_t>(tile_w), static_cast<int32_t>(std::ceil(prim.max_x - tile_f_start_x)));
+                const int32_t iy1 = std::min<int32_t>(static_cast<int32_t>(tile_h), static_cast<int32_t>(std::ceil(prim.max_y - tile_f_start_y)));
+                if (ix0 >= ix1 || iy0 >= iy1) continue;
+
+                if (fp.is_glyph) {
+                    const int32_t aw_m1 = static_cast<int32_t>(atlas_width) - 1;
+                    const int32_t ah_m1 = static_cast<int32_t>(atlas_height) - 1;
+                    const int32_t base_sx = static_cast<int32_t>(std::lround(fp.ax0 + (tile_f_start_x + static_cast<float>(ix0) + 0.5f - prim.min_x) - 0.5f));
+                    const int32_t base_sy = static_cast<int32_t>(std::lround(fp.ay0 + (tile_f_start_y + static_cast<float>(iy0) + 0.5f - prim.min_y) - 0.5f));
+                    const uint32_t fg_r = static_cast<uint32_t>(std::clamp(prim.color_r * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t fg_g = static_cast<uint32_t>(std::clamp(prim.color_g * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t fg_b = static_cast<uint32_t>(std::clamp(prim.color_b * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t fg_a = static_cast<uint32_t>(std::clamp(prim.color_a * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t solid_bgra = fg_b | (fg_g << 8) | (fg_r << 16) | (255u << 24);
+                    const uint8_t* gamma_lut = fp.apply_font_gamma
+                        ? ((fp.fg_luma >= 0.5f) ? kFastGlyphLuts.light_on_dark : kFastGlyphLuts.dark_on_light)
+                        : nullptr;
+                    for (int32_t ly = iy0; ly < iy1; ++ly) {
+                        const int32_t sy = std::clamp(base_sy + (ly - iy0), 0, ah_m1);
+                        const uint8_t* arow = atlas_pixels + static_cast<size_t>(sy) * atlas_width;
+                        uint32_t* drow = tile_px + static_cast<uint32_t>(ly) * 16u;
+                        for (int32_t lx = ix0; lx < ix1; ++lx) {
+                            const int32_t sx = std::clamp(base_sx + (lx - ix0), 0, aw_m1);
+                            uint32_t ma = arow[sx];
+                            if (ma == 0u) continue;
+                            if (ma == 255u && fg_a == 255u) {
+                                drow[lx] = solid_bgra;
+                                continue;
+                            }
+                            if (gamma_lut) ma = gamma_lut[ma];
+                            const uint32_t pr = (fg_r * ma + 128u) * 257u >> 16;
+                            const uint32_t pg = (fg_g * ma + 128u) * 257u >> 16;
+                            const uint32_t pb = (fg_b * ma + 128u) * 257u >> 16;
+                            const uint32_t pa = (fg_a * ma + 128u) * 257u >> 16;
+                            drow[lx] = blend_u32_premul(drow[lx], pr, pg, pb, pa);
+                        }
+                    }
+                    continue;
+                }
+
+                if (fp.is_icon) {
+                    const uint8_t* ipix = fp.icon_pixels;
+                    const uint32_t iw = fp.icon_w;
+                    const uint32_t ih = fp.icon_h;
+                    const int32_t aw_m1 = static_cast<int32_t>(iw) - 1;
+                    const int32_t ah_m1 = static_cast<int32_t>(ih) - 1;
+                    const int32_t base_sx = static_cast<int32_t>(std::lround(fp.ax0 + (tile_f_start_x + static_cast<float>(ix0) + 0.5f - prim.min_x) - 0.5f));
+                    const int32_t base_sy = static_cast<int32_t>(std::lround(fp.ay0 + (tile_f_start_y + static_cast<float>(iy0) + 0.5f - prim.min_y) - 0.5f));
+                    for (int32_t ly = iy0; ly < iy1; ++ly) {
+                        const int32_t sy = std::clamp(base_sy + (ly - iy0), 0, ah_m1);
+                        const uint8_t* arow = ipix + static_cast<size_t>(sy) * iw * 4u;
+                        uint32_t* drow = tile_px + static_cast<uint32_t>(ly) * 16u;
+                        for (int32_t lx = ix0; lx < ix1; ++lx) {
+                            const int32_t sx = std::clamp(base_sx + (lx - ix0), 0, aw_m1);
+                            const uint8_t* sp = arow + static_cast<size_t>(sx) * 4u;
+                            const uint32_t sa = sp[3];
+                            if (sa == 0u) continue;
+                            if (sa == 255u) {
+                                drow[lx] = static_cast<uint32_t>(sp[2]) |
+                                           (static_cast<uint32_t>(sp[1]) << 8) |
+                                           (static_cast<uint32_t>(sp[0]) << 16) |
+                                           (255u << 24);
+                            } else {
+                                // 直通 RGBA8 转换为预乘后整数混合
+                                const uint32_t pr = (static_cast<uint32_t>(sp[0]) * sa + 128u) * 257u >> 16;
+                                const uint32_t pg = (static_cast<uint32_t>(sp[1]) * sa + 128u) * 257u >> 16;
+                                const uint32_t pb = (static_cast<uint32_t>(sp[2]) * sa + 128u) * 257u >> 16;
+                                drow[lx] = blend_u32_premul(drow[lx], pr, pg, pb, sa);
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                // 轴对齐直角矩形快速 Span 填充
+                const uint32_t sr = static_cast<uint32_t>(std::clamp(prim.color_r * 255.0f + 0.5f, 0.0f, 255.0f));
+                const uint32_t sg = static_cast<uint32_t>(std::clamp(prim.color_g * 255.0f + 0.5f, 0.0f, 255.0f));
+                const uint32_t sb = static_cast<uint32_t>(std::clamp(prim.color_b * 255.0f + 0.5f, 0.0f, 255.0f));
+                const uint32_t sa = static_cast<uint32_t>(std::clamp(prim.color_a * 255.0f + 0.5f, 0.0f, 255.0f));
+                const int32_t in_x0 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(prim.min_x - tile_f_start_x)), ix0, ix1);
+                const int32_t in_x1 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(prim.max_x - tile_f_start_x)), in_x0, ix1);
+                const int32_t in_y0 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(prim.min_y - tile_f_start_y)), iy0, iy1);
+                const int32_t in_y1 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(prim.max_y - tile_f_start_y)), in_y0, iy1);
+                for (int32_t ly = iy0; ly < iy1; ++ly) {
+                    uint32_t* drow = tile_px + static_cast<uint32_t>(ly) * 16u;
+                    const bool full_y = (ly >= in_y0 && ly < in_y1);
+                    if (full_y && in_x0 < in_x1) {
+                        if (ix0 < in_x0) {
+                            const float cov_l = std::clamp(tile_f_start_x + static_cast<float>(ix0) + 1.0f - prim.min_x, 0.0f, 1.0f);
+                            const uint32_t c = static_cast<uint32_t>(cov_l * 256.0f + 0.5f);
+                            drow[ix0] = blend_u32_premul(drow[ix0], (sr * c) >> 8, (sg * c) >> 8, (sb * c) >> 8, (sa * c) >> 8);
+                        }
+#if KT_CPU_HAS_SSE2
+                        blend_span_sse2(drow + in_x0, static_cast<uint32_t>(in_x1 - in_x0), sr, sg, sb, sa);
+#else
+                        for (int32_t lx = in_x0; lx < in_x1; ++lx) {
+                            drow[lx] = blend_u32_premul(drow[lx], sr, sg, sb, sa);
+                        }
+#endif
+                        if (in_x1 < ix1) {
+                            const float cov_r = std::clamp(prim.max_x - (tile_f_start_x + static_cast<float>(in_x1)), 0.0f, 1.0f);
+                            const uint32_t c = static_cast<uint32_t>(cov_r * 256.0f + 0.5f);
+                            drow[in_x1] = blend_u32_premul(drow[in_x1], (sr * c) >> 8, (sg * c) >> 8, (sb * c) >> 8, (sa * c) >> 8);
+                        }
+                    } else {
+                        const float p_y = tile_f_start_y + static_cast<float>(ly) + 0.5f;
+                        const float dy_cov = std::clamp(0.5f - (std::abs(p_y - fp.center_y) - fp.half_h), 0.0f, 1.0f);
+                        for (int32_t lx = ix0; lx < ix1; ++lx) {
+                            const float p_x = tile_f_start_x + static_cast<float>(lx) + 0.5f;
+                            const float dx_cov = std::clamp(0.5f - (std::abs(p_x - fp.center_x) - fp.half_w), 0.0f, 1.0f);
+                            const float cov = std::min(dx_cov, dy_cov);
+                            if (cov <= 0.001f) continue;
+                            const uint32_t c = static_cast<uint32_t>(cov * 256.0f + 0.5f);
+                            drow[lx] = blend_u32_premul(drow[lx], (sr * c) >> 8, (sg * c) >> 8, (sb * c) >> 8, (sa * c) >> 8);
+                        }
+                    }
+                }
+            }
+
+            // 直接 memcpy 写回 BGRA8 帧缓冲 (零浮点转换与打包)
+            const size_t copy_bytes = static_cast<size_t>(tile_w) * 4u;
+            for (uint32_t ly = 0; ly < tile_h; ++ly) {
+                uint8_t* row_dst = dst_framebuffer + (static_cast<size_t>(start_y + ly) * width + start_x) * 4u;
+                std::memcpy(row_dst, tile_px + ly * 16u, copy_bytes);
             }
             return;
         }
@@ -3477,22 +4008,35 @@ void render_tile_range(
             const uint32_t row_off = ly * 16u;
             const uint8_t* row_src = dst_framebuffer + (static_cast<size_t>(start_y + ly) * width + start_x) * 4u;
             for (uint32_t lx = 0; lx < tile_w; ++lx) {
-                tile_r[row_off + lx] = static_cast<float>(row_src[lx * 4u + 0u]) * kInv255;
-                tile_g[row_off + lx] = static_cast<float>(row_src[lx * 4u + 1u]) * kInv255;
-                tile_b[row_off + lx] = static_cast<float>(row_src[lx * 4u + 2u]) * kInv255;
-                tile_a[row_off + lx] = static_cast<float>(row_src[lx * 4u + 3u]) * kInv255;
+                tile_r[row_off + lx] = static_cast<float>(row_src[lx * 4u + ch_r]) * kInv255;
+                tile_g[row_off + lx] = static_cast<float>(row_src[lx * 4u + 1u])   * kInv255;
+                tile_b[row_off + lx] = static_cast<float>(row_src[lx * 4u + ch_b]) * kInv255;
+                tile_a[row_off + lx] = static_cast<float>(row_src[lx * 4u + 3u])   * kInv255;
             }
         }
     } else if (last_opaque_cover >= 0) {
-        const auto& base = *prepared_prims[last_opaque_cover].prim;
+        const auto& base = *tile_refs[last_opaque_cover].fp->prim;
         const float br = base.color_r, bg = base.color_g, bb = base.color_b, ba = base.color_a;
         const uint32_t total_px = tile_h * 16u;
+#if KT_CPU_HAS_SSE2
+        const __m128 vr = _mm_set1_ps(br);
+        const __m128 vg = _mm_set1_ps(bg);
+        const __m128 vb = _mm_set1_ps(bb);
+        const __m128 va = _mm_set1_ps(ba);
+        for (uint32_t k = 0; k < total_px; k += 4u) {
+            _mm_store_ps(tile_r + k, vr);
+            _mm_store_ps(tile_g + k, vg);
+            _mm_store_ps(tile_b + k, vb);
+            _mm_store_ps(tile_a + k, va);
+        }
+#else
         for (uint32_t k = 0; k < total_px; ++k) {
             tile_r[k] = br;
             tile_g[k] = bg;
             tile_b[k] = bb;
             tile_a[k] = ba;
         }
+#endif
         first_prim_idx = static_cast<uint32_t>(last_opaque_cover + 1);
     } else if (use_mica) {
         const float inv_w = 1.0f / std::max(1.0f, static_cast<float>(width));
@@ -3513,7 +4057,36 @@ void render_tile_range(
             float dr = (rr - rl) * inv_tw, dg = (gr - gl) * inv_tw, db = (br - bl) * inv_tw, da = (ar - al) * inv_tw;
             const uint32_t row_off = ly * 16u;
             const float py_c = tile_f_start_y + static_cast<float>(ly) + 0.5f;
-            for (uint32_t lx = 0; lx < tile_w; ++lx) {
+            uint32_t lx = 0;
+#if KT_CPU_HAS_SSE2
+            if (!enable_acrylic_grain) {
+                const __m128 v_step = _mm_set_ps(3.0f, 2.0f, 1.0f, 0.0f);
+                __m128 vr = _mm_add_ps(_mm_set1_ps(rl), _mm_mul_ps(_mm_set1_ps(dr), v_step));
+                __m128 vg = _mm_add_ps(_mm_set1_ps(gl), _mm_mul_ps(_mm_set1_ps(dg), v_step));
+                __m128 vb = _mm_add_ps(_mm_set1_ps(bl), _mm_mul_ps(_mm_set1_ps(db), v_step));
+                __m128 va = _mm_add_ps(_mm_set1_ps(al), _mm_mul_ps(_mm_set1_ps(da), v_step));
+                const __m128 vdr4 = _mm_set1_ps(dr * 4.0f);
+                const __m128 vdg4 = _mm_set1_ps(dg * 4.0f);
+                const __m128 vdb4 = _mm_set1_ps(db * 4.0f);
+                const __m128 vda4 = _mm_set1_ps(da * 4.0f);
+                for (; lx + 4u <= tile_w; lx += 4u) {
+                    const uint32_t idx = row_off + lx;
+                    _mm_store_ps(tile_r + idx, vr);
+                    _mm_store_ps(tile_g + idx, vg);
+                    _mm_store_ps(tile_b + idx, vb);
+                    _mm_store_ps(tile_a + idx, va);
+                    vr = _mm_add_ps(vr, vdr4);
+                    vg = _mm_add_ps(vg, vdg4);
+                    vb = _mm_add_ps(vb, vdb4);
+                    va = _mm_add_ps(va, vda4);
+                }
+                rl += dr * static_cast<float>(lx);
+                gl += dg * static_cast<float>(lx);
+                bl += db * static_cast<float>(lx);
+                al += da * static_cast<float>(lx);
+            }
+#endif
+            for (; lx < tile_w; ++lx) {
                 float mr = rl, mg = gl, mb = bl;
                 if (enable_acrylic_grain) {
                     const float g_off = eval_acrylic_grain(tile_f_start_x + static_cast<float>(lx) + 0.5f, py_c, 1.0f) * 0.018f * al;
@@ -3530,24 +4103,70 @@ void render_tile_range(
         }
     } else {
         const uint32_t total_px = tile_h * 16u;
+#if KT_CPU_HAS_SSE2
+        const __m128 vz = _mm_setzero_ps();
+        for (uint32_t k = 0; k < total_px; k += 4u) {
+            _mm_store_ps(tile_r + k, vz);
+            _mm_store_ps(tile_g + k, vz);
+            _mm_store_ps(tile_b + k, vz);
+            _mm_store_ps(tile_a + k, vz);
+        }
+#else
         for (uint32_t k = 0; k < total_px; ++k) {
             tile_r[k] = 0.0f;
             tile_g[k] = 0.0f;
             tile_b[k] = 0.0f;
             tile_a[k] = 0.0f;
         }
+#endif
     }
 
     // 3. 图元主序 (Primitive-Major) 分特化紧致循环合成
     // 彻底消除内层像素循环中的分支预测失败、重复裁剪/元数据读取与无效包围盒外像素计算
     for (uint32_t i = first_prim_idx; i < active_prim_count; ++i) {
-        const auto& prep = prepared_prims[i];
+        const auto& ref = tile_refs[i];
+        const auto& prep = *ref.fp;
         const auto& prim = *prep.prim;
 
         // 通道 A: 全瓦片无圆角覆盖极速 SIMD 混合 (零 SDF 计算)
-        if (prep.full_tile_cover) {
+        if (ref.full_tile_cover) {
             const float sr = prim.color_r, sg = prim.color_g, sb = prim.color_b, sa = prim.color_a;
             const float one_minus_sa = 1.0f - sa;
+#if KT_CPU_HAS_SSE2
+            const __m128 vsr = _mm_set1_ps(sr);
+            const __m128 vsg = _mm_set1_ps(sg);
+            const __m128 vsb = _mm_set1_ps(sb);
+            const __m128 vsa = _mm_set1_ps(sa);
+            const __m128 vomsa = _mm_set1_ps(one_minus_sa);
+            if (tile_w == 16u) {
+                const uint32_t total_px = tile_h * 16u;
+                for (uint32_t k = 0; k < total_px; k += 4u) {
+                    _mm_store_ps(tile_r + k, _mm_add_ps(vsr, _mm_mul_ps(_mm_load_ps(tile_r + k), vomsa)));
+                    _mm_store_ps(tile_g + k, _mm_add_ps(vsg, _mm_mul_ps(_mm_load_ps(tile_g + k), vomsa)));
+                    _mm_store_ps(tile_b + k, _mm_add_ps(vsb, _mm_mul_ps(_mm_load_ps(tile_b + k), vomsa)));
+                    _mm_store_ps(tile_a + k, _mm_add_ps(vsa, _mm_mul_ps(_mm_load_ps(tile_a + k), vomsa)));
+                }
+            } else {
+                for (uint32_t ly = 0; ly < tile_h; ++ly) {
+                    const uint32_t row_off = ly * 16u;
+                    uint32_t lx = 0;
+                    for (; lx + 4u <= tile_w; lx += 4u) {
+                        const uint32_t idx = row_off + lx;
+                        _mm_store_ps(tile_r + idx, _mm_add_ps(vsr, _mm_mul_ps(_mm_load_ps(tile_r + idx), vomsa)));
+                        _mm_store_ps(tile_g + idx, _mm_add_ps(vsg, _mm_mul_ps(_mm_load_ps(tile_g + idx), vomsa)));
+                        _mm_store_ps(tile_b + idx, _mm_add_ps(vsb, _mm_mul_ps(_mm_load_ps(tile_b + idx), vomsa)));
+                        _mm_store_ps(tile_a + idx, _mm_add_ps(vsa, _mm_mul_ps(_mm_load_ps(tile_a + idx), vomsa)));
+                    }
+                    for (; lx < tile_w; ++lx) {
+                        const uint32_t idx = row_off + lx;
+                        tile_r[idx] = sr + tile_r[idx] * one_minus_sa;
+                        tile_g[idx] = sg + tile_g[idx] * one_minus_sa;
+                        tile_b[idx] = sb + tile_b[idx] * one_minus_sa;
+                        tile_a[idx] = sa + tile_a[idx] * one_minus_sa;
+                    }
+                }
+            }
+#else
             for (uint32_t ly = 0; ly < tile_h; ++ly) {
                 const uint32_t row_off = ly * 16u;
                 for (uint32_t lx = 0; lx < tile_w; ++lx) {
@@ -3558,6 +4177,7 @@ void render_tile_range(
                     tile_a[idx] = sa + tile_a[idx] * one_minus_sa;
                 }
             }
+#endif
             continue;
         }
 
@@ -3583,7 +4203,7 @@ void render_tile_range(
         const uint32_t ly0 = static_cast<uint32_t>(iy0);
         const uint32_t lx1 = static_cast<uint32_t>(ix1);
         const uint32_t ly1 = static_cast<uint32_t>(iy1);
-        const bool need_clip = (prep.clip_mode == 1);
+        const bool need_clip = (ref.clip_mode == 1);
 
         // 通道 B: 字形 R8 蒙版极速光栅化 (完全跳过 SDF 计算，外提行级 fy 与 1:1 极速采样路径)
         if (prep.is_glyph) {
@@ -3603,15 +4223,28 @@ void render_tile_range(
                                   std::abs(fx0_test - std::round(fx0_test)) < 0.03f &&
                                   std::abs(fy0_test - std::round(fy0_test)) < 0.03f);
 
+            const float inv_ca = (ca > 1e-4f) ? (1.0f / ca) : 0.0f;
+            const float fg_lr = prep.apply_font_gamma ? srgb_to_linear_fast(cr * inv_ca) : 0.0f;
+            const float fg_lg = prep.apply_font_gamma ? srgb_to_linear_fast(cg * inv_ca) : 0.0f;
+            const float fg_lb = prep.apply_font_gamma ? srgb_to_linear_fast(cb * inv_ca) : 0.0f;
+            const float size_w = prep.apply_font_gamma ? std::clamp((28.0f - prep.font_px) * (1.0f / 16.0f), 0.0f, 1.0f) : 0.0f;
+
             const auto blend_glyph_px = [&](uint32_t idx, float raw_cov, float clip_a) noexcept {
                 if (prep.apply_font_gamma) {
                     const float dst_a = std::clamp(tile_a[idx], 0.0f, 1.0f);
+                    const float inv_da = (dst_a > 1e-4f) ? (1.0f / dst_a) : 0.0f;
                     const float bg_luma = (dst_a > 1e-4f)
-                        ? std::clamp((0.2126f * tile_r[idx] + 0.7152f * tile_g[idx] + 0.0722f * tile_b[idx]) / dst_a, 0.0f, 1.0f)
+                        ? std::clamp((0.2126f * tile_r[idx] + 0.7152f * tile_g[idx] + 0.0722f * tile_b[idx]) * inv_da, 0.0f, 1.0f)
                         : 0.5f;
+                    const float polarity = std::clamp(prep.fg_luma - bg_luma, -1.0f, 1.0f) * dst_a;
                     float cov = raw_cov;
-                    if (cov > 0.0001f && cov < 0.9999f) {
-                        cov = text::StemDarkener::evaluate_irradiation_coverage(cov, prep.font_px, prep.fg_luma, bg_luma, dst_a);
+                    if (size_w > 0.001f && cov > 0.0001f && cov < 0.9999f) {
+                        const float gamma = (polarity >= 0.0f)
+                            ? (1.0f + 0.12f * size_w * polarity)
+                            : (1.0f / (1.0f + 0.48f * size_w * (-polarity)));
+                        if (std::abs(gamma - 1.0f) > 0.001f) {
+                            cov = fast_pow_unit(cov, gamma);
+                        }
                     }
                     cov *= clip_a;
                     const float sa = std::clamp(ca * cov, 0.0f, 1.0f);
@@ -3635,7 +4268,6 @@ void render_tile_range(
                     const float srgb_g = cg * cov + tile_g[idx] * one_minus_sa;
                     const float srgb_b = cb * cov + tile_b[idx] * one_minus_sa;
                     // 亮底深字 (polarity < 0) 采用 sRGB 混合以保持 Windows 原生笔画字重；深底浅字采用线性混合消除暗边光渗
-                    const float polarity = std::clamp(prep.fg_luma - bg_luma, -1.0f, 1.0f) * dst_a;
                     const float lin_w = std::clamp((polarity + 0.25f) * 4.0f, 0.0f, 1.0f);
                     if (lin_w <= 0.001f) {
                         tile_r[idx] = srgb_r;
@@ -3644,19 +4276,14 @@ void render_tile_range(
                         tile_a[idx] = out_a;
                         return;
                     }
-                    const float inv_ca = (ca > 1e-4f) ? (1.0f / ca) : 0.0f;
-                    const float inv_da = (dst_a > 1e-4f) ? (1.0f / dst_a) : 0.0f;
-                    const float fg_lr = math::srgb_to_linear(cr * inv_ca);
-                    const float fg_lg = math::srgb_to_linear(cg * inv_ca);
-                    const float fg_lb = math::srgb_to_linear(cb * inv_ca);
-                    const float bg_lr = math::srgb_to_linear(tile_r[idx] * inv_da);
-                    const float bg_lg = math::srgb_to_linear(tile_g[idx] * inv_da);
-                    const float bg_lb = math::srgb_to_linear(tile_b[idx] * inv_da);
+                    const float bg_lr = srgb_to_linear_fast(tile_r[idx] * inv_da);
+                    const float bg_lg = srgb_to_linear_fast(tile_g[idx] * inv_da);
+                    const float bg_lb = srgb_to_linear_fast(tile_b[idx] * inv_da);
                     const float inv_oa = 1.0f / out_a;
                     const float dst_w = dst_a * one_minus_sa;
-                    const float lin_r = math::linear_to_srgb((fg_lr * sa + bg_lr * dst_w) * inv_oa) * out_a;
-                    const float lin_g = math::linear_to_srgb((fg_lg * sa + bg_lg * dst_w) * inv_oa) * out_a;
-                    const float lin_b = math::linear_to_srgb((fg_lb * sa + bg_lb * dst_w) * inv_oa) * out_a;
+                    const float lin_r = linear_to_srgb_fast((fg_lr * sa + bg_lr * dst_w) * inv_oa) * out_a;
+                    const float lin_g = linear_to_srgb_fast((fg_lg * sa + bg_lg * dst_w) * inv_oa) * out_a;
+                    const float lin_b = linear_to_srgb_fast((fg_lb * sa + bg_lb * dst_w) * inv_oa) * out_a;
                     tile_r[idx] = srgb_r + (lin_r - srgb_r) * lin_w;
                     tile_g[idx] = srgb_g + (lin_g - srgb_g) * lin_w;
                     tile_b[idx] = srgb_b + (lin_b - srgb_b) * lin_w;
@@ -3720,27 +4347,78 @@ void render_tile_range(
             continue;
         }
 
-        // 通道 C: 彩色 RGBA8 位图采样 (外提行级 fy，仅当存在圆角时才计算 SDF)
+        // 通道 C: 彩色 RGBA8 位图采样 (支持直通外部图像与 color_atlas，1:1 整数对齐直读 + 透明像素早出)
         if (prep.is_icon) {
-            if (prep.inv_pw <= 0.0f || !color_atlas_pixels || color_atlas_width == 0 || color_atlas_height == 0) continue;
+            const uint8_t* icon_src = prep.icon_pixels ? prep.icon_pixels : color_atlas_pixels;
+            const uint32_t icon_src_w = prep.icon_pixels ? prep.icon_w : color_atlas_width;
+            const uint32_t icon_src_h = prep.icon_pixels ? prep.icon_h : color_atlas_height;
+            if (prep.inv_pw <= 0.0f || !icon_src || icon_src_w == 0 || icon_src_h == 0) continue;
             const float step_x = prep.inv_pw * prep.dax;
             const float step_y = prep.inv_ph * prep.day;
-            const int32_t aw_m1 = static_cast<int32_t>(color_atlas_width) - 1;
-            const int32_t ah_m1 = static_cast<int32_t>(color_atlas_height) - 1;
+            const int32_t aw_m1 = static_cast<int32_t>(icon_src_w) - 1;
+            const int32_t ah_m1 = static_cast<int32_t>(icon_src_h) - 1;
             const bool has_radius = (prep.max_r > 0.0f);
+            const float first_px = tile_f_start_x + static_cast<float>(lx0) + 0.5f;
+            const float first_py = tile_f_start_y + static_cast<float>(ly0) + 0.5f;
+            const float fx0_test = prep.ax0 + (first_px - prim.min_x) * step_x - 0.5f;
+            const float fy0_test = prep.ay0 + (first_py - prim.min_y) * step_y - 0.5f;
+            const bool is_1to1 = (std::abs(step_x - 1.0f) < 0.002f && std::abs(step_y - 1.0f) < 0.002f &&
+                                  std::abs(fx0_test - std::round(fx0_test)) < 0.03f &&
+                                  std::abs(fy0_test - std::round(fy0_test)) < 0.03f);
+            constexpr float kInv255 = 1.0f / 255.0f;
 
             for (uint32_t ly = ly0; ly < ly1; ++ly) {
                 const float p_y = tile_f_start_y + static_cast<float>(ly) + 0.5f;
                 if (p_y < prim.min_y || p_y > prim.max_y) continue;
                 const uint32_t row_off = ly * 16u;
+
+                if (is_1to1) {
+                    const int32_t sy = std::clamp(static_cast<int32_t>(std::lround(prep.ay0 + (p_y - prim.min_y) * step_y - 0.5f)), 0, ah_m1);
+                    const uint8_t* crow = icon_src + static_cast<size_t>(sy) * icon_src_w * 4u;
+                    const int32_t sx_base = static_cast<int32_t>(std::lround(prep.ax0 + (tile_f_start_x + 0.5f - prim.min_x) * step_x - 0.5f));
+                    for (uint32_t lx = lx0; lx < lx1; ++lx) {
+                        const float p_x = tile_f_start_x + static_cast<float>(lx) + 0.5f;
+                        if (p_x < prim.min_x || p_x > prim.max_x) continue;
+                        const int32_t sx = std::clamp(sx_base + static_cast<int32_t>(lx), 0, aw_m1);
+                        const uint8_t* px = crow + static_cast<size_t>(sx) * 4u;
+                        if (px[3] == 0) continue; // 透明像素直接跳过 (图表/图标 80%+ 区域)
+                        const float clip_a = need_clip ? eval_clip_alpha(p_x, p_y, prim.clip_index, clip_rects) : 1.0f;
+                        if (clip_a <= 0.0001f) continue;
+                        float geom_cov = 1.0f;
+                        if (has_radius) {
+                            float r = (p_x > prep.center_x)
+                                ? ((p_y > prep.center_y) ? prep.r_br : prep.r_tr)
+                                : ((p_y > prep.center_y) ? prep.r_bl : prep.r_tl);
+                            float dist = eval_squircle_box_distance(
+                                std::abs(p_x - prep.center_x), std::abs(p_y - prep.center_y),
+                                prep.half_w, prep.half_h, r);
+                            geom_cov = evaluate_coverage(dist);
+                            if (geom_cov <= 0.0001f) continue;
+                        }
+                        const float ta = static_cast<float>(px[3]) * kInv255;
+                        const float factor = ta * geom_cov * clip_a;
+                        const float src_r = (static_cast<float>(px[0]) * kInv255) * factor * prim.color_r;
+                        const float src_g = (static_cast<float>(px[1]) * kInv255) * factor * prim.color_g;
+                        const float src_b = (static_cast<float>(px[2]) * kInv255) * factor * prim.color_b;
+                        const float src_a = factor * prim.color_a;
+                        const float one_minus_sa = 1.0f - src_a;
+                        const uint32_t idx = row_off + lx;
+                        tile_r[idx] = src_r + tile_r[idx] * one_minus_sa;
+                        tile_g[idx] = src_g + tile_g[idx] * one_minus_sa;
+                        tile_b[idx] = src_b + tile_b[idx] * one_minus_sa;
+                        tile_a[idx] = src_a + tile_a[idx] * one_minus_sa;
+                    }
+                    continue;
+                }
+
                 const float fy = prep.ay0 + (p_y - prim.min_y) * step_y - 0.5f;
                 const int32_t ay0_i = fast_floor_i32(fy);
                 const float ty = fy - static_cast<float>(ay0_i);
                 const float omt = 1.0f - ty;
                 const int32_t sy0 = std::clamp(ay0_i, 0, ah_m1);
                 const int32_t sy1 = std::clamp(ay0_i + 1, 0, ah_m1);
-                const uint8_t* crow0 = color_atlas_pixels + static_cast<size_t>(sy0) * color_atlas_width * 4u;
-                const uint8_t* crow1 = color_atlas_pixels + static_cast<size_t>(sy1) * color_atlas_width * 4u;
+                const uint8_t* crow0 = icon_src + static_cast<size_t>(sy0) * icon_src_w * 4u;
+                const uint8_t* crow1 = icon_src + static_cast<size_t>(sy1) * icon_src_w * 4u;
                 float fx = prep.ax0 + (tile_f_start_x + static_cast<float>(lx0) + 0.5f - prim.min_x) * step_x - 0.5f;
 
                 for (uint32_t lx = lx0; lx < lx1; ++lx, fx += step_x) {
@@ -3769,8 +4447,8 @@ void render_tile_range(
                     const uint8_t* p10 = crow0 + static_cast<size_t>(sx1) * 4u;
                     const uint8_t* p01 = crow1 + static_cast<size_t>(sx0) * 4u;
                     const uint8_t* p11 = crow1 + static_cast<size_t>(sx1) * 4u;
+                    if ((p00[3] | p10[3] | p01[3] | p11[3]) == 0) continue;
 
-                    constexpr float kInv255 = 1.0f / 255.0f;
                     float tr = ((p00[0] + tx * (p10[0] - p00[0])) * omt + (p01[0] + tx * (p11[0] - p01[0])) * ty) * kInv255;
                     float tg = ((p00[1] + tx * (p10[1] - p00[1])) * omt + (p01[1] + tx * (p11[1] - p01[1])) * ty) * kInv255;
                     float tb = ((p00[2] + tx * (p10[2] - p00[2])) * omt + (p01[2] + tx * (p11[2] - p01[2])) * ty) * kInv255;
@@ -4068,12 +4746,57 @@ void render_tile_range(
         const float c1a = static_cast<float>(prim.atlas_v1) * (1.0f / 65535.0f);
 
         // 预计算列级阴影 fx (每列仅算 1 次，免除 16 行重复计算 erf)
-        float col_shadow_fx[16];
+        alignas(16) float col_shadow_fx[16]{};
         if (prep.has_shadow) {
             for (uint32_t lx = lx0; lx < lx1; ++lx) {
                 float p_x = tile_f_start_x + static_cast<float>(lx) + 0.5f;
                 col_shadow_fx[lx] = 0.5f * (erf_approx((p_x - prep.s_min_x) * prep.inv_sigma) -
                                             erf_approx((p_x - prep.s_max_x) * prep.inv_sigma));
+            }
+            // 纯阴影瓦片极速路径：若本瓦片完全在卡片本体外接框之外，跳过全部 SDF 计算，仅执行 SSE2 阴影混合
+            if (tile_f_end_x <= prim.min_x - 1.0f || tile_f_start_x >= prim.max_x + 1.0f ||
+                tile_f_end_y <= prim.min_y - 1.0f || tile_f_start_y >= prim.max_y + 1.0f)
+            {
+                for (uint32_t ly = ly0; ly < ly1; ++ly) {
+                    const float p_y = tile_f_start_y + static_cast<float>(ly) + 0.5f;
+                    const float row_sy = 0.5f * (erf_approx((p_y - prep.s_min_y) * prep.inv_sigma) -
+                                                 erf_approx((p_y - prep.s_max_y) * prep.inv_sigma));
+                    if (row_sy <= 0.0005f) continue;
+                    const uint32_t row_off = ly * 16u;
+                    const float row_scale = ca * row_sy;
+                    uint32_t lx = lx0;
+#if KT_CPU_HAS_SSE2
+                    if (!need_clip) {
+                        const __m128 v_scale = _mm_set1_ps(row_scale);
+                        const __m128 v_one = _mm_set1_ps(1.0f);
+                        for (; lx + 4u <= lx1; lx += 4u) {
+                            const uint32_t idx = row_off + lx;
+                            const __m128 v_sa = _mm_mul_ps(_mm_loadu_ps(col_shadow_fx + lx), v_scale);
+                            const __m128 v_omsa = _mm_sub_ps(v_one, v_sa);
+                            _mm_storeu_ps(tile_r + idx, _mm_mul_ps(_mm_loadu_ps(tile_r + idx), v_omsa));
+                            _mm_storeu_ps(tile_g + idx, _mm_mul_ps(_mm_loadu_ps(tile_g + idx), v_omsa));
+                            _mm_storeu_ps(tile_b + idx, _mm_mul_ps(_mm_loadu_ps(tile_b + idx), v_omsa));
+                            _mm_storeu_ps(tile_a + idx, _mm_add_ps(v_sa, _mm_mul_ps(_mm_loadu_ps(tile_a + idx), v_omsa)));
+                        }
+                    }
+#endif
+                    for (; lx < lx1; ++lx) {
+                        const float p_x = tile_f_start_x + static_cast<float>(lx) + 0.5f;
+                        const float clip_a = need_clip ? eval_clip_alpha(p_x, p_y, prim.clip_index, clip_rects) : 1.0f;
+                        if (clip_a <= 0.0001f) continue;
+                        const float shadow_intensity = col_shadow_fx[lx] * row_sy;
+                        if (shadow_intensity > 0.0005f) {
+                            const float src_a = ca * shadow_intensity * clip_a;
+                            const float one_minus_sa = 1.0f - src_a;
+                            const uint32_t idx = row_off + lx;
+                            tile_r[idx] *= one_minus_sa;
+                            tile_g[idx] *= one_minus_sa;
+                            tile_b[idx] *= one_minus_sa;
+                            tile_a[idx] = src_a + tile_a[idx] * one_minus_sa;
+                        }
+                    }
+                }
+                continue;
             }
         }
 
@@ -4089,11 +4812,73 @@ void render_tile_range(
             const float r_right = y_gt ? prep.r_br : prep.r_tr;
             const float abs_dy = std::abs(p_y - prep.center_y);
 
-            // 圆角矩形中部直边带极速路径：留足 1.36x 超椭圆延伸过渡带，远离上下圆角区时直接退化为 1D 水平覆盖率
+            // 圆角矩形中部直边带极速路径：留足 1.36x 超椭圆延伸过渡带，远离上下圆角区时直接退化为 1D 水平覆盖率 + SSE2 内段批量混合
             const float corner_reach = std::min(std::min(prep.half_w, prep.half_h), prep.max_r * 1.36f);
             if (!prep.is_gradient && !prep.is_acrylic && !prep.has_shadow && !has_border &&
                 p_y >= prim.min_y + corner_reach + 0.5f && p_y <= prim.max_y - corner_reach - 0.5f)
             {
+#if KT_CPU_HAS_SSE2
+                if (!need_clip) {
+                    const uint32_t in_x0 = static_cast<uint32_t>(std::clamp<int32_t>(
+                        static_cast<int32_t>(std::ceil(prim.min_x - tile_f_start_x)), static_cast<int32_t>(lx0), static_cast<int32_t>(lx1)));
+                    const uint32_t in_x1 = static_cast<uint32_t>(std::clamp<int32_t>(
+                        static_cast<int32_t>(std::floor(prim.max_x - tile_f_start_x)), static_cast<int32_t>(in_x0), static_cast<int32_t>(lx1)));
+                    auto blend_edge = [&](uint32_t lx) noexcept {
+                        const float p_x = tile_f_start_x + static_cast<float>(lx) + 0.5f;
+                        const float geom_cov = std::clamp(0.5f - (std::abs(p_x - prep.center_x) - prep.half_w), 0.0f, 1.0f);
+                        if (geom_cov <= 0.0001f) return;
+                        const float sa = ca * geom_cov;
+                        const float one_minus_sa = 1.0f - sa;
+                        const uint32_t idx = row_off + lx;
+                        tile_r[idx] = cr * geom_cov + tile_r[idx] * one_minus_sa;
+                        tile_g[idx] = cg * geom_cov + tile_g[idx] * one_minus_sa;
+                        tile_b[idx] = cb * geom_cov + tile_b[idx] * one_minus_sa;
+                        tile_a[idx] = sa + tile_a[idx] * one_minus_sa;
+                    };
+                    for (uint32_t lx = lx0; lx < in_x0; ++lx) blend_edge(lx);
+                    uint32_t lx = in_x0;
+                    if (ca >= 0.9999f) {
+                        const __m128 vcr = _mm_set1_ps(cr);
+                        const __m128 vcg = _mm_set1_ps(cg);
+                        const __m128 vcb = _mm_set1_ps(cb);
+                        const __m128 vca = _mm_set1_ps(ca);
+                        for (; lx + 4u <= in_x1; lx += 4u) {
+                            const uint32_t idx = row_off + lx;
+                            _mm_storeu_ps(tile_r + idx, vcr);
+                            _mm_storeu_ps(tile_g + idx, vcg);
+                            _mm_storeu_ps(tile_b + idx, vcb);
+                            _mm_storeu_ps(tile_a + idx, vca);
+                        }
+                        for (; lx < in_x1; ++lx) {
+                            const uint32_t idx = row_off + lx;
+                            tile_r[idx] = cr; tile_g[idx] = cg; tile_b[idx] = cb; tile_a[idx] = ca;
+                        }
+                    } else {
+                        const float one_minus_ca = 1.0f - ca;
+                        const __m128 vcr = _mm_set1_ps(cr);
+                        const __m128 vcg = _mm_set1_ps(cg);
+                        const __m128 vcb = _mm_set1_ps(cb);
+                        const __m128 vca = _mm_set1_ps(ca);
+                        const __m128 vomsa = _mm_set1_ps(one_minus_ca);
+                        for (; lx + 4u <= in_x1; lx += 4u) {
+                            const uint32_t idx = row_off + lx;
+                            _mm_storeu_ps(tile_r + idx, _mm_add_ps(vcr, _mm_mul_ps(_mm_loadu_ps(tile_r + idx), vomsa)));
+                            _mm_storeu_ps(tile_g + idx, _mm_add_ps(vcg, _mm_mul_ps(_mm_loadu_ps(tile_g + idx), vomsa)));
+                            _mm_storeu_ps(tile_b + idx, _mm_add_ps(vcb, _mm_mul_ps(_mm_loadu_ps(tile_b + idx), vomsa)));
+                            _mm_storeu_ps(tile_a + idx, _mm_add_ps(vca, _mm_mul_ps(_mm_loadu_ps(tile_a + idx), vomsa)));
+                        }
+                        for (; lx < in_x1; ++lx) {
+                            const uint32_t idx = row_off + lx;
+                            tile_r[idx] = cr + tile_r[idx] * one_minus_ca;
+                            tile_g[idx] = cg + tile_g[idx] * one_minus_ca;
+                            tile_b[idx] = cb + tile_b[idx] * one_minus_ca;
+                            tile_a[idx] = ca + tile_a[idx] * one_minus_ca;
+                        }
+                    }
+                    for (uint32_t rx = in_x1; rx < lx1; ++rx) blend_edge(rx);
+                    continue;
+                }
+#endif
                 for (uint32_t lx = lx0; lx < lx1; ++lx) {
                     const float p_x = tile_f_start_x + static_cast<float>(lx) + 0.5f;
                     const float clip_a = need_clip ? eval_clip_alpha(p_x, p_y, prim.clip_index, clip_rects) : 1.0f;
@@ -4189,53 +4974,126 @@ void render_tile_range(
         }
     }
 
-    // 4. 紧凑单遍 32-bit 打包写回目标 RGBA8 帧缓冲 (相比 4 次逐字节写入减少 4x 访存指令)
+    // 4. 紧凑单遍 32-bit 打包写回目标 RGBA8 帧缓冲 (SSE2 4 像素向量化打包)
+#if KT_CPU_HAS_SSE2
+    const __m128 v_zero = _mm_setzero_ps();
+    const __m128 v_one = _mm_set1_ps(1.0f);
+    const __m128 v_255 = _mm_set1_ps(255.0f);
+    auto store_4px_sse2 = [&](uint32_t* dst4, __m128 vr, __m128 vg, __m128 vb, __m128 va) noexcept {
+        __m128i ir = _mm_cvtps_epi32(_mm_mul_ps(_mm_min_ps(_mm_max_ps(vr, v_zero), v_one), v_255));
+        __m128i ig = _mm_cvtps_epi32(_mm_mul_ps(_mm_min_ps(_mm_max_ps(vg, v_zero), v_one), v_255));
+        __m128i ib = _mm_cvtps_epi32(_mm_mul_ps(_mm_min_ps(_mm_max_ps(vb, v_zero), v_one), v_255));
+        __m128i ia = _mm_cvtps_epi32(_mm_mul_ps(_mm_min_ps(_mm_max_ps(va, v_zero), v_one), v_255));
+        __m128i packed = output_bgra8
+            ? _mm_or_si128(_mm_or_si128(ib, _mm_slli_epi32(ig, 8)),
+                           _mm_or_si128(_mm_slli_epi32(ir, 16), _mm_slli_epi32(ia, 24)))
+            : _mm_or_si128(_mm_or_si128(ir, _mm_slli_epi32(ig, 8)),
+                           _mm_or_si128(_mm_slli_epi32(ib, 16), _mm_slli_epi32(ia, 24)));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst4), packed);
+    };
+#endif
     if (enable_dithering) {
         constexpr float kInv255 = 1.0f / 255.0f;
         for (uint32_t ly = 0; ly < tile_h; ++ly) {
             const uint32_t row_off = ly * 16u;
             const uint32_t py = start_y + ly;
             uint32_t* row_dst = reinterpret_cast<uint32_t*>(dst_framebuffer + (static_cast<size_t>(py) * width + start_x) * 4);
-            for (uint32_t lx = 0; lx < tile_w; ++lx) {
+            uint32_t lx = 0;
+#if KT_CPU_HAS_SSE2
+            for (; lx + 4u <= tile_w; lx += 4u) {
+                const uint32_t idx = row_off + lx;
+                const __m128 va = _mm_load_ps(tile_a + idx);
+                const __m128 d0 = _mm_set_ps(
+                    (tile_a[idx + 3u] > 0.0f) ? ((eval_ign(start_x + lx + 3u, py) - 0.5f) * kInv255) : 0.0f,
+                    (tile_a[idx + 2u] > 0.0f) ? ((eval_ign(start_x + lx + 2u, py) - 0.5f) * kInv255) : 0.0f,
+                    (tile_a[idx + 1u] > 0.0f) ? ((eval_ign(start_x + lx + 1u, py) - 0.5f) * kInv255) : 0.0f,
+                    (tile_a[idx + 0u] > 0.0f) ? ((eval_ign(start_x + lx + 0u, py) - 0.5f) * kInv255) : 0.0f);
+                store_4px_sse2(row_dst + lx,
+                               _mm_add_ps(_mm_load_ps(tile_r + idx), d0),
+                               _mm_add_ps(_mm_load_ps(tile_g + idx), d0),
+                               _mm_add_ps(_mm_load_ps(tile_b + idx), d0),
+                               va);
+            }
+#endif
+            for (; lx < tile_w; ++lx) {
                 const uint32_t idx = row_off + lx;
                 const float dither = (tile_a[idx] > 0.0f) ? ((eval_ign(start_x + lx, py) - 0.5f) * kInv255) : 0.0f;
                 uint32_t r = static_cast<uint32_t>(std::clamp(tile_r[idx] + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
                 uint32_t g = static_cast<uint32_t>(std::clamp(tile_g[idx] + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
                 uint32_t b = static_cast<uint32_t>(std::clamp(tile_b[idx] + dither, 0.0f, 1.0f) * 255.0f + 0.5f);
                 uint32_t a = static_cast<uint32_t>(std::clamp(tile_a[idx], 0.0f, 1.0f) * 255.0f + 0.5f);
-                row_dst[lx] = r | (g << 8) | (b << 16) | (a << 24);
+                row_dst[lx] = output_bgra8
+                    ? (b | (g << 8) | (r << 16) | (a << 24))
+                    : (r | (g << 8) | (b << 16) | (a << 24));
             }
         }
     } else {
         for (uint32_t ly = 0; ly < tile_h; ++ly) {
             const uint32_t row_off = ly * 16u;
             uint32_t* row_dst = reinterpret_cast<uint32_t*>(dst_framebuffer + (static_cast<size_t>(start_y + ly) * width + start_x) * 4);
-            for (uint32_t lx = 0; lx < tile_w; ++lx) {
+            uint32_t lx = 0;
+#if KT_CPU_HAS_SSE2
+            for (; lx + 4u <= tile_w; lx += 4u) {
+                const uint32_t idx = row_off + lx;
+                store_4px_sse2(row_dst + lx,
+                               _mm_load_ps(tile_r + idx),
+                               _mm_load_ps(tile_g + idx),
+                               _mm_load_ps(tile_b + idx),
+                               _mm_load_ps(tile_a + idx));
+            }
+#endif
+            for (; lx < tile_w; ++lx) {
                 const uint32_t idx = row_off + lx;
                 uint32_t r = static_cast<uint32_t>(std::clamp(tile_r[idx], 0.0f, 1.0f) * 255.0f + 0.5f);
                 uint32_t g = static_cast<uint32_t>(std::clamp(tile_g[idx], 0.0f, 1.0f) * 255.0f + 0.5f);
                 uint32_t b = static_cast<uint32_t>(std::clamp(tile_b[idx], 0.0f, 1.0f) * 255.0f + 0.5f);
                 uint32_t a = static_cast<uint32_t>(std::clamp(tile_a[idx], 0.0f, 1.0f) * 255.0f + 0.5f);
-                row_dst[lx] = r | (g << 8) | (b << 16) | (a << 24);
+                row_dst[lx] = output_bgra8
+                    ? (b | (g << 8) | (r << 16) | (a << 24))
+                    : (r | (g << 8) | (b << 16) | (a << 24));
             }
         }
     }
 }
+
+inline uint32_t avg2_rgba8(uint32_t a, uint32_t b) noexcept {
+    return (a & b) + (((a ^ b) & 0xFEFEFEFEu) >> 1);
+}
+
+inline uint64_t unpack_rgba64_fast(const uint8_t* p) noexcept {
+    uint32_t v;
+    std::memcpy(&v, p, 4u);
+    uint64_t v64 = static_cast<uint64_t>(v);
+    v64 = (v64 | (v64 << 16)) & 0x0000FFFF0000FFFFULL;
+    return (v64 | (v64 << 8)) & 0x00FF00FF00FF00FFULL;
+}
+
+struct BackdropCompX {
+    int32_t x0;
+    int32_t x1;
+    uint32_t fx;
+    uint32_t inv_fx;
+};
 
 void apply_backdrop_blur_prim(
     const core::UiPrimitive& prim,
     std::span<const core::ClipRect> clip_rects,
     uint32_t width,
     uint32_t height,
-    uint8_t* dst_framebuffer)
+    uint8_t* dst_framebuffer,
+    bool enable_acrylic_grain,
+    uint32_t thread_count,
+    bool output_bgra8 = false)
 {
+    const uint32_t ch_r = output_bgra8 ? 2u : 0u;
+    const uint32_t ch_b = output_bgra8 ? 0u : 2u;
     const int bx0 = std::clamp(static_cast<int>(std::floor(prim.min_x)), 0, static_cast<int>(width));
     const int by0 = std::clamp(static_cast<int>(std::floor(prim.min_y)), 0, static_cast<int>(height));
     const int bx1 = std::clamp(static_cast<int>(std::ceil(prim.max_x)), 0, static_cast<int>(width));
     const int by1 = std::clamp(static_cast<int>(std::ceil(prim.max_y)), 0, static_cast<int>(height));
     if (bx1 <= bx0 || by1 <= by0) return;
 
-    const int pad = std::clamp(static_cast<int>(std::ceil(prim.shadow_blur * 1.25f)), 24, 72);
+    const int pad = std::clamp(static_cast<int>(std::ceil(prim.shadow_blur * 1.0f)), 24, 56);
     const int rx0 = std::max(0, bx0 - pad);
     const int ry0 = std::max(0, by0 - pad);
     const int rx1 = std::min(static_cast<int>(width), bx1 + pad);
@@ -4244,71 +5102,122 @@ void apply_backdrop_blur_prim(
     const uint32_t rh = static_cast<uint32_t>(ry1 - ry0);
     if (rw == 0 || rh == 0) return;
 
+    // 对重度背景毛玻璃 (>=32x32) 直接以 2x2 SWAR 盒滤波降采样到半分辨率进行哈希、缓存与 3 层 Kawase 模糊：
+    // 1. 等效 4 层金字塔扩散半径，视觉无损
+    // 2. 拷贝、哈希、模糊与缓存内存均降至 1/4，彻底消除全分辨率最后一级 8-tap Upsample 瓶颈
+    const bool half_res = (rw >= 32u && rh >= 32u);
+    const uint32_t sw = half_res ? ((rw + 1u) >> 1) : rw;
+    const uint32_t sh = half_res ? ((rh + 1u) >> 1) : rh;
+
     thread_local std::vector<uint8_t> tl_crop;
-    const size_t crop_bytes = static_cast<size_t>(rw) * rh * 4u;
+    const size_t crop_bytes = static_cast<size_t>(sw) * sh * 4u;
     tl_crop.resize(crop_bytes);
 
     uint64_t crop_hash = 0xcbf29ce484222325ULL;
     auto fnv_step = [](uint64_t h, uint64_t v) noexcept -> uint64_t {
         return (h ^ v) * 0x100000001b3ULL;
     };
-    crop_hash = fnv_step(crop_hash, (static_cast<uint64_t>(rw) << 32u) | rh);
+    crop_hash = fnv_step(crop_hash, (static_cast<uint64_t>(sw) << 32u) | sh);
 
-    const size_t row_bytes = static_cast<size_t>(rw) * 4u;
-    const size_t row_qwords = row_bytes / 8u;
-    for (uint32_t y = 0; y < rh; ++y) {
-        const uint8_t* src = dst_framebuffer + (static_cast<size_t>(ry0 + y) * width + rx0) * 4u;
-        uint8_t* dst = tl_crop.data() + static_cast<size_t>(y) * row_bytes;
-        std::memcpy(dst, src, row_bytes);
-        for (size_t q = 0; q < row_qwords; ++q) {
-            uint64_t w;
-            std::memcpy(&w, src + q * 8u, 8u);
-            crop_hash = fnv_step(crop_hash, w);
+    if (half_res) {
+        const size_t fb_stride = static_cast<size_t>(width) * 4u;
+        const size_t dst_stride = static_cast<size_t>(sw) * 4u;
+        for (uint32_t sy = 0; sy < sh; ++sy) {
+            const uint32_t y0 = sy * 2u;
+            const uint32_t y1 = std::min(y0 + 1u, rh - 1u);
+            const uint8_t* src0 = dst_framebuffer + (static_cast<size_t>(ry0 + y0) * width + rx0) * 4u;
+            const uint8_t* src1 = dst_framebuffer + (static_cast<size_t>(ry0 + y1) * width + rx0) * 4u;
+            uint8_t* dst_row = tl_crop.data() + static_cast<size_t>(sy) * dst_stride;
+            (void)fb_stride;
+
+            uint32_t sx = 0;
+            const uint32_t full_pairs = rw >> 1;
+            for (; sx < full_pairs; ++sx) {
+                const size_t off = static_cast<size_t>(sx) * 8u;
+                uint32_t p00, p10, p01, p11;
+                std::memcpy(&p00, src0 + off, 4u);
+                std::memcpy(&p10, src0 + off + 4u, 4u);
+                std::memcpy(&p01, src1 + off, 4u);
+                std::memcpy(&p11, src1 + off + 4u, 4u);
+                const uint32_t avg = avg2_rgba8(avg2_rgba8(p00, p10), avg2_rgba8(p01, p11));
+                std::memcpy(dst_row + static_cast<size_t>(sx) * 4u, &avg, 4u);
+                crop_hash = fnv_step(crop_hash, avg);
+            }
+            if (sx < sw) {
+                const size_t off = static_cast<size_t>(rw - 1u) * 4u;
+                uint32_t p0, p1;
+                std::memcpy(&p0, src0 + off, 4u);
+                std::memcpy(&p1, src1 + off, 4u);
+                const uint32_t avg = avg2_rgba8(p0, p1);
+                std::memcpy(dst_row + static_cast<size_t>(sx) * 4u, &avg, 4u);
+                crop_hash = fnv_step(crop_hash, avg);
+            }
         }
-        if ((row_bytes & 4u) != 0u) {
-            uint32_t tail = 0;
-            std::memcpy(&tail, src + row_qwords * 8u, 4u);
-            crop_hash = fnv_step(crop_hash, tail);
+    } else {
+        const size_t row_bytes = static_cast<size_t>(rw) * 4u;
+        const size_t row_qwords = row_bytes / 8u;
+        for (uint32_t y = 0; y < rh; ++y) {
+            const uint8_t* src = dst_framebuffer + (static_cast<size_t>(ry0 + y) * width + rx0) * 4u;
+            uint8_t* dst = tl_crop.data() + static_cast<size_t>(y) * row_bytes;
+            std::memcpy(dst, src, row_bytes);
+            for (size_t q = 0; q < row_qwords; ++q) {
+                uint64_t w;
+                std::memcpy(&w, src + q * 8u, 8u);
+                crop_hash = fnv_step(crop_hash, w);
+            }
+            if ((row_bytes & 4u) != 0u) {
+                uint32_t tail = 0;
+                std::memcpy(&tail, src + row_qwords * 8u, 4u);
+                crop_hash = fnv_step(crop_hash, tail);
+            }
         }
     }
 
     struct BackdropCacheSlot {
-        uint32_t rw{0};
-        uint32_t rh{0};
+        uint32_t sw{0};
+        uint32_t sh{0};
         float radius{0.0f};
         uint64_t hash{0};
+        uint64_t last_used{0};
         std::vector<uint8_t> blurred;
     };
-    thread_local std::array<BackdropCacheSlot, 4> tl_blur_cache{};
-    thread_local uint32_t tl_cache_next{0};
+    static constexpr size_t kBlurCacheSlots = 16u;
+    thread_local std::array<BackdropCacheSlot, kBlurCacheSlots> tl_blur_cache{};
+    thread_local uint64_t tl_cache_tick{0};
+    const uint64_t now_tick = ++tl_cache_tick;
 
     const float blur_radius = std::max(28.0f, prim.shadow_blur);
     BackdropCacheSlot* hit = nullptr;
+    BackdropCacheSlot* lru_slot = &tl_blur_cache[0];
     for (auto& slot : tl_blur_cache) {
-        if (slot.rw == rw && slot.rh == rh && slot.radius == blur_radius &&
+        if (slot.sw == sw && slot.sh == sh && slot.radius == blur_radius &&
             slot.hash == crop_hash && slot.blurred.size() == crop_bytes) {
             hit = &slot;
+            slot.last_used = now_tick;
             break;
+        }
+        if (slot.last_used < lru_slot->last_used) {
+            lru_slot = &slot;
         }
     }
 
     if (!hit) {
-        hit = &tl_blur_cache[tl_cache_next];
-        tl_cache_next = (tl_cache_next + 1u) & 3u;
-        hit->rw = rw;
-        hit->rh = rh;
+        hit = lru_slot;
+        hit->sw = sw;
+        hit->sh = sh;
         hit->radius = blur_radius;
         hit->hash = crop_hash;
+        hit->last_used = now_tick;
         hit->blurred.resize(crop_bytes);
 
         fx::BlurParams bp{};
         bp.quality = fx::BlurQuality::High;
         bp.radius = blur_radius;
         bp.offset_scale = 1.6f;
-        bp.custom_levels = 4u;
-        fx::DualKawaseBlur::blur_cpu(tl_crop.data(), rw, rh, hit->blurred.data(), bp);
+        bp.custom_levels = half_res ? 3u : 4u;
+        fx::DualKawaseBlur::blur_cpu(tl_crop.data(), sw, sh, hit->blurred.data(), bp);
     }
-    const std::vector<uint8_t>& blurred = hit->blurred;
+    const uint8_t* blurred_data = hit->blurred.data();
 
     const float cx = (prim.min_x + prim.max_x) * 0.5f;
     const float cy = (prim.min_y + prim.max_y) * 0.5f;
@@ -4319,55 +5228,167 @@ void apply_backdrop_blur_prim(
     const float rtr = std::clamp(prim.radius_top_right, 0.0f, cap_r);
     const float rbr = std::clamp(prim.radius_bottom_right, 0.0f, cap_r);
     const float rbl = std::clamp(prim.radius_bottom_left, 0.0f, cap_r);
+    const float max_r = std::max({rtl, rtr, rbr, rbl});
     const float inv_tint_a = 1.0f - prim.color_a;
     const float inv_ta_safe = (prim.color_a > 0.001f) ? (1.0f / prim.color_a) : 0.0f;
     const float tint_luma = (prim.color_r * 0.299f + prim.color_g * 0.587f + prim.color_b * 0.114f) * inv_ta_safe;
     constexpr float kInv255 = 1.0f / 255.0f;
     const bool need_clip = (prim.clip_index != core::INVALID_INDEX_U16 && !clip_rects.empty());
 
-    for (int py = by0; py < by1; ++py) {
+    // 无圆角裁切影响的内区包围盒：内部像素 cov 恒等于 1.0，跳过 squircle SDF 与 dst 读取混合
+    const int ix0 = need_clip ? bx1 : std::clamp(static_cast<int>(std::ceil(prim.min_x + max_r + 1.0f)), bx0, bx1);
+    const int ix1 = need_clip ? bx0 : std::clamp(static_cast<int>(std::floor(prim.max_x - max_r - 1.0f)), bx0, bx1);
+    const int iy0 = need_clip ? by1 : std::clamp(static_cast<int>(std::ceil(prim.min_y + max_r + 1.0f)), by0, by1);
+    const int iy1 = need_clip ? by0 : std::clamp(static_cast<int>(std::floor(prim.max_y - max_r - 1.0f)), by0, by1);
+
+    const uint32_t box_w = static_cast<uint32_t>(bx1 - bx0);
+    const uint32_t box_h = static_cast<uint32_t>(by1 - by0);
+    const int32_t max_sx = static_cast<int32_t>(sw) - 1;
+    const int32_t max_sy = static_cast<int32_t>(sh) - 1;
+
+    thread_local std::vector<BackdropCompX> tl_comp_x;
+    if (half_res) {
+        tl_comp_x.resize(box_w);
+        for (uint32_t i = 0; i < box_w; ++i) {
+            const float sx_f = (static_cast<float>((bx0 + static_cast<int>(i)) - rx0) + 0.5f) * 0.5f - 0.5f;
+            const int32_t sx0 = static_cast<int32_t>(std::floor(sx_f));
+            const uint32_t fx = static_cast<uint32_t>(std::clamp(static_cast<int32_t>((sx_f - static_cast<float>(sx0)) * 256.0f + 0.5f), 0, 256));
+            tl_comp_x[i] = BackdropCompX{
+                std::clamp(sx0, 0, max_sx),
+                std::clamp(sx0 + 1, 0, max_sx),
+                fx,
+                256u - fx
+            };
+        }
+    }
+    const BackdropCompX* comp_x_ptr = half_res ? tl_comp_x.data() : nullptr;
+
+    auto composite_row = [&](uint32_t row_idx) {
+        const int py = by0 + static_cast<int>(row_idx);
         const float py_c = static_cast<float>(py) + 0.5f;
         const float dy = py_c - cy;
         const float ady = std::abs(dy);
         uint8_t* dst_row = dst_framebuffer + (static_cast<size_t>(py) * width + bx0) * 4u;
-        const uint8_t* blur_row = blurred.data() + (static_cast<size_t>(py - ry0) * rw + (bx0 - rx0)) * 4u;
-        for (int px = bx0; px < bx1; ++px) {
-            const float px_c = static_cast<float>(px) + 0.5f;
-            const float dx = px_c - cx;
-            const float raw_r = (dx >= 0.0f) ? ((dy >= 0.0f) ? rbr : rtr) : ((dy >= 0.0f) ? rbl : rtl);
-            float cov = std::clamp(0.5f - eval_squircle_box_distance(std::abs(dx), ady, hw, hh, raw_r), 0.0f, 1.0f);
-            if (need_clip && cov > 0.001f) {
-                cov *= eval_clip_alpha(px_c, py_c, prim.clip_index, clip_rects);
-            }
-            if (cov > 0.001f) {
-                const float br = static_cast<float>(blur_row[0]) * kInv255;
-                const float bg = static_cast<float>(blur_row[1]) * kInv255;
-                const float bb = static_cast<float>(blur_row[2]) * kInv255;
-                const float ba = static_cast<float>(blur_row[3]) * kInv255;
-                const float bg_luma = (ba > 0.001f) ? ((br * 0.299f + bg * 0.587f + bb * 0.114f) / ba) : 0.0f;
-                const float lshift = (tint_luma - bg_luma) * 0.55f * ba;
-                const float lr = std::clamp(br + lshift, 0.0f, ba);
-                const float lg = std::clamp(bg + lshift, 0.0f, ba);
-                const float lb = std::clamp(bb + lshift, 0.0f, ba);
-                const float fa = std::clamp(prim.color_a + ba * inv_tint_a, 0.0f, 1.0f);
-                const float grain = eval_acrylic_grain(px_c, py_c, 1.0f) * 0.015f * fa;
-                const float fr = std::clamp(prim.color_r + lr * inv_tint_a + grain, 0.0f, fa);
-                const float fg = std::clamp(prim.color_g + lg * inv_tint_a + grain, 0.0f, fa);
-                const float fb = std::clamp(prim.color_b + lb * inv_tint_a + grain, 0.0f, fa);
-                const float inv_c = 1.0f - cov;
-                const float dr = static_cast<float>(dst_row[0]) * kInv255;
-                const float dg = static_cast<float>(dst_row[1]) * kInv255;
-                const float db = static_cast<float>(dst_row[2]) * kInv255;
-                const float da = static_cast<float>(dst_row[3]) * kInv255;
-                dst_row[0] = static_cast<uint8_t>(std::clamp(fr * cov + dr * inv_c, 0.0f, 1.0f) * 255.0f + 0.5f);
-                dst_row[1] = static_cast<uint8_t>(std::clamp(fg * cov + dg * inv_c, 0.0f, 1.0f) * 255.0f + 0.5f);
-                dst_row[2] = static_cast<uint8_t>(std::clamp(fb * cov + db * inv_c, 0.0f, 1.0f) * 255.0f + 0.5f);
-                dst_row[3] = static_cast<uint8_t>(std::clamp(fa * cov + da * inv_c, 0.0f, 1.0f) * 255.0f + 0.5f);
-            }
-            dst_row += 4;
-            blur_row += 4;
+        const bool row_interior_y = (py >= iy0 && py < iy1 && ix0 < ix1);
+
+        const uint8_t* b_row0 = nullptr;
+        const uint8_t* b_row1 = nullptr;
+        uint32_t fy = 0u, inv_fy = 256u;
+        if (half_res) {
+            const float sy_f = (static_cast<float>(py - ry0) + 0.5f) * 0.5f - 0.5f;
+            const int32_t sy0 = static_cast<int32_t>(std::floor(sy_f));
+            fy = static_cast<uint32_t>(std::clamp(static_cast<int32_t>((sy_f - static_cast<float>(sy0)) * 256.0f + 0.5f), 0, 256));
+            inv_fy = 256u - fy;
+            const int32_t csy0 = std::clamp(sy0, 0, max_sy);
+            const int32_t csy1 = std::clamp(sy0 + 1, 0, max_sy);
+            b_row0 = blurred_data + static_cast<size_t>(csy0) * sw * 4u;
+            b_row1 = blurred_data + static_cast<size_t>(csy1) * sw * 4u;
+        } else {
+            b_row0 = blurred_data + (static_cast<size_t>(py - ry0) * sw + (bx0 - rx0)) * 4u;
         }
+
+        auto sample_blurred = [&](uint32_t xi, float& br, float& bg, float& bb, float& ba) noexcept {
+            if (half_res) {
+                constexpr uint64_t kRound8 = 0x0080008000800080ULL;
+                constexpr uint64_t kMask8  = 0x00FF00FF00FF00FFULL;
+                const auto& cx_s = comp_x_ptr[xi];
+                const uint64_t p00 = unpack_rgba64_fast(b_row0 + static_cast<size_t>(cx_s.x0) * 4u);
+                const uint64_t p10 = unpack_rgba64_fast(b_row0 + static_cast<size_t>(cx_s.x1) * 4u);
+                const uint64_t p01 = unpack_rgba64_fast(b_row1 + static_cast<size_t>(cx_s.x0) * 4u);
+                const uint64_t p11 = unpack_rgba64_fast(b_row1 + static_cast<size_t>(cx_s.x1) * 4u);
+                const uint64_t h0 = ((p00 * cx_s.inv_fx + p10 * cx_s.fx + kRound8) >> 8) & kMask8;
+                const uint64_t h1 = ((p01 * cx_s.inv_fx + p11 * cx_s.fx + kRound8) >> 8) & kMask8;
+                const uint64_t b = ((h0 * inv_fy + h1 * fy + kRound8) >> 8) & kMask8;
+                const float c0 = static_cast<float>(b & 0xFFu) * kInv255;
+                const float c1 = static_cast<float>((b >> 16) & 0xFFu) * kInv255;
+                const float c2 = static_cast<float>((b >> 32) & 0xFFu) * kInv255;
+                br = output_bgra8 ? c2 : c0;
+                bg = c1;
+                bb = output_bgra8 ? c0 : c2;
+                ba = static_cast<float>((b >> 48) & 0xFFu) * kInv255;
+            } else {
+                const uint8_t* p = b_row0 + static_cast<size_t>(xi) * 4u;
+                br = static_cast<float>(p[ch_r]) * kInv255;
+                bg = static_cast<float>(p[1])    * kInv255;
+                bb = static_cast<float>(p[ch_b]) * kInv255;
+                ba = static_cast<float>(p[3])    * kInv255;
+            }
+        };
+
+        auto shade_pixel = [&](uint32_t xi, float px_c, float cov, uint8_t* out_px) noexcept {
+            float br, bg, bb, ba;
+            sample_blurred(xi, br, bg, bb, ba);
+            const float bg_luma = (ba > 0.001f) ? ((br * 0.299f + bg * 0.587f + bb * 0.114f) / ba) : 0.0f;
+            const float lshift = (tint_luma - bg_luma) * 0.55f * ba;
+            const float lr = std::clamp(br + lshift, 0.0f, ba);
+            const float lg = std::clamp(bg + lshift, 0.0f, ba);
+            const float lb = std::clamp(bb + lshift, 0.0f, ba);
+            const float fa = std::clamp(prim.color_a + ba * inv_tint_a, 0.0f, 1.0f);
+            const float grain = enable_acrylic_grain ? (eval_acrylic_grain(px_c, py_c, 1.0f) * 0.015f * fa) : 0.0f;
+            const float fr = std::clamp(prim.color_r + lr * inv_tint_a + grain, 0.0f, fa);
+            const float fg = std::clamp(prim.color_g + lg * inv_tint_a + grain, 0.0f, fa);
+            const float fb = std::clamp(prim.color_b + lb * inv_tint_a + grain, 0.0f, fa);
+            if (cov >= 0.999f) {
+                out_px[ch_r] = static_cast<uint8_t>(fr * 255.0f + 0.5f);
+                out_px[1]    = static_cast<uint8_t>(fg * 255.0f + 0.5f);
+                out_px[ch_b] = static_cast<uint8_t>(fb * 255.0f + 0.5f);
+                out_px[3]    = static_cast<uint8_t>(fa * 255.0f + 0.5f);
+            } else {
+                const float inv_c = 1.0f - cov;
+                const float dr = static_cast<float>(out_px[ch_r]) * kInv255;
+                const float dg = static_cast<float>(out_px[1])    * kInv255;
+                const float db = static_cast<float>(out_px[ch_b]) * kInv255;
+                const float da = static_cast<float>(out_px[3])    * kInv255;
+                out_px[ch_r] = static_cast<uint8_t>(std::clamp(fr * cov + dr * inv_c, 0.0f, 1.0f) * 255.0f + 0.5f);
+                out_px[1]    = static_cast<uint8_t>(std::clamp(fg * cov + dg * inv_c, 0.0f, 1.0f) * 255.0f + 0.5f);
+                out_px[ch_b] = static_cast<uint8_t>(std::clamp(fb * cov + db * inv_c, 0.0f, 1.0f) * 255.0f + 0.5f);
+                out_px[3]    = static_cast<uint8_t>(std::clamp(fa * cov + da * inv_c, 0.0f, 1.0f) * 255.0f + 0.5f);
+            }
+        };
+
+        auto run_edge_span = [&](int x_start, int x_end) {
+            uint8_t* p_dst = dst_row + static_cast<size_t>(x_start - bx0) * 4u;
+            for (int px = x_start; px < x_end; ++px, p_dst += 4) {
+                const float px_c = static_cast<float>(px) + 0.5f;
+                const float dx = px_c - cx;
+                const float raw_r = (dx >= 0.0f) ? ((dy >= 0.0f) ? rbr : rtr) : ((dy >= 0.0f) ? rbl : rtl);
+                float cov = std::clamp(0.5f - eval_squircle_box_distance(std::abs(dx), ady, hw, hh, raw_r), 0.0f, 1.0f);
+                if (need_clip && cov > 0.001f) {
+                    cov *= eval_clip_alpha(px_c, py_c, prim.clip_index, clip_rects);
+                }
+                if (cov > 0.001f) {
+                    shade_pixel(static_cast<uint32_t>(px - bx0), px_c, cov, p_dst);
+                }
+            }
+        };
+
+        if (!row_interior_y) {
+            run_edge_span(bx0, bx1);
+        } else {
+            run_edge_span(bx0, ix0);
+            uint8_t* p_dst = dst_row + static_cast<size_t>(ix0 - bx0) * 4u;
+            for (int px = ix0; px < ix1; ++px, p_dst += 4) {
+                shade_pixel(static_cast<uint32_t>(px - bx0), static_cast<float>(px) + 0.5f, 1.0f, p_dst);
+            }
+            run_edge_span(ix1, bx1);
+        }
+    };
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    for (uint32_t r = 0; r < box_h; ++r) {
+        composite_row(r);
     }
+#else
+    const uint32_t cpu_cores = std::thread::hardware_concurrency();
+    const uint32_t threads = (thread_count > 0) ? thread_count : std::clamp(cpu_cores, 1u, 8u);
+    if (threads <= 1u || box_h < 32u || static_cast<uint64_t>(box_w) * box_h < 16384u) {
+        for (uint32_t r = 0; r < box_h; ++r) {
+            composite_row(r);
+        }
+    } else {
+        CpuTileThreadPool::instance().parallel_for_tiles(box_h, threads, composite_row);
+    }
+#endif
 }
 } // namespace
 
@@ -4414,17 +5435,31 @@ void CpuTileRasterizer::render(
 
     const uint32_t tiles_x = (params.width + 15) / 16;
 
-    uint32_t first_backdrop_id = UINT32_MAX;
-    for (uint32_t i = 0; i < static_cast<uint32_t>(params.primitives.size()); ++i) {
-        if ((params.primitives[i].flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) {
-            first_backdrop_id = i;
-            break;
-        }
+    // 帧级一次性图元预处理缓存：消除跨数千瓦片的重复预处理 (center/radii/flags/OkLab/atlas UV)
+    const uint32_t total_prim_count = static_cast<uint32_t>(params.primitives.size());
+    thread_local std::vector<FramePrim> tl_frame_prims;
+    if (tl_frame_prims.size() < total_prim_count) {
+        tl_frame_prims.resize(total_prim_count);
     }
+    uint32_t first_backdrop_id = UINT32_MAX;
+    for (uint32_t i = 0; i < total_prim_count; ++i) {
+        const auto& prim = params.primitives[i];
+        if (first_backdrop_id == UINT32_MAX &&
+            (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) {
+            first_backdrop_id = i;
+        }
+        prepare_frame_prim(tl_frame_prims[i], prim,
+                           params.atlas_pixels, params.atlas_width, params.atlas_height,
+                           params.color_atlas_pixels, params.color_atlas_width, params.color_atlas_height,
+                           params.enable_font_gamma, params.direct_images);
+    }
+    const FramePrim* frame_prims_ptr = (total_prim_count > 0u) ? tl_frame_prims.data() : nullptr;
 
-    auto dispatch_tiles = [&](uint32_t min_p, uint32_t max_p, bool load_dst) {
+    auto dispatch_tile_list = [&](std::span<const uint32_t> tile_list, uint32_t min_p, uint32_t max_p, bool load_dst) {
+        const uint32_t list_count = static_cast<uint32_t>(tile_list.size());
+        if (list_count == 0u) return;
         auto run_tile = [&](uint32_t i) {
-            const uint32_t tile_id = params.dirty_tiles[i];
+            const uint32_t tile_id = tile_list[i];
             const uint32_t tx = tile_id % tiles_x;
             const uint32_t ty = tile_id / tiles_x;
             render_tile_range(tx, ty, tile_id, params.width, params.height,
@@ -4435,54 +5470,107 @@ void CpuTileRasterizer::render(
                               params.mica_enabled, &params.mica_grid,
                               params.color_atlas_pixels, params.color_atlas_width, params.color_atlas_height,
                               params.enable_dithering, params.enable_font_gamma, params.enable_acrylic_grain,
-                              min_p, max_p, load_dst);
+                              min_p, max_p, load_dst, frame_prims_ptr, params.output_bgra8);
         };
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-        for (uint32_t i = 0; i < dirty_count; ++i) {
+        for (uint32_t i = 0; i < list_count; ++i) {
             run_tile(i);
         }
 #else
         const uint32_t cpu_cores = std::thread::hardware_concurrency();
         const uint32_t threads = (params.thread_count > 0)
             ? params.thread_count
-            : calculate_worker_threads(dirty_count, cpu_cores);
-        if (threads <= 1u || dirty_count <= 8u) {
-            for (uint32_t i = 0; i < dirty_count; ++i) {
+            : calculate_worker_threads(list_count, cpu_cores);
+        if (threads <= 1u || list_count <= 8u) {
+            for (uint32_t i = 0; i < list_count; ++i) {
                 run_tile(i);
             }
             return;
         }
-        CpuTileThreadPool::instance().parallel_for_tiles(dirty_count, threads, run_tile);
+        CpuTileThreadPool::instance().parallel_for_tiles(list_count, threads, run_tile);
 #endif
     };
 
     if (first_backdrop_id == UINT32_MAX) {
-        dispatch_tiles(0u, UINT32_MAX, false);
+        dispatch_tile_list(params.dirty_tiles, 0u, UINT32_MAX, false);
         return;
     }
 
-    // 多层背景模糊依次分段合成：在每个 IsBackdropFilter 图元前落盘先序背景，再执行局部模糊并继续后续层
+    // 预筛与当前脏瓦片集合相交的 IsBackdropFilter，未触碰脏区的静止弹窗跳过模糊计算
+    const uint32_t tiles_y = (params.height + 15u) / 16u;
+    const uint32_t total_tiles = tiles_x * tiles_y;
+    thread_local std::vector<uint8_t> tl_dirty_mask;
+    tl_dirty_mask.assign(total_tiles, 0u);
+    for (uint32_t tid : params.dirty_tiles) {
+        if (tid < total_tiles) tl_dirty_mask[tid] = 1u;
+    }
+
+    auto backdrop_touches_dirty = [&](const core::UiPrimitive& prim) noexcept -> bool {
+        const int bx0 = std::clamp(static_cast<int>(std::floor(prim.min_x)), 0, static_cast<int>(params.width));
+        const int by0 = std::clamp(static_cast<int>(std::floor(prim.min_y)), 0, static_cast<int>(params.height));
+        const int bx1 = std::clamp(static_cast<int>(std::ceil(prim.max_x)), 0, static_cast<int>(params.width));
+        const int by1 = std::clamp(static_cast<int>(std::ceil(prim.max_y)), 0, static_cast<int>(params.height));
+        if (bx1 <= bx0 || by1 <= by0 || tiles_x == 0 || tiles_y == 0) return false;
+        const uint32_t tx0 = static_cast<uint32_t>(bx0) / 16u;
+        const uint32_t ty0 = static_cast<uint32_t>(by0) / 16u;
+        const uint32_t tx1 = std::min(tiles_x - 1u, static_cast<uint32_t>(bx1 - 1) / 16u);
+        const uint32_t ty1 = std::min(tiles_y - 1u, static_cast<uint32_t>(by1 - 1) / 16u);
+        for (uint32_t ty = ty0; ty <= ty1; ++ty) {
+            const uint32_t row_base = ty * tiles_x;
+            for (uint32_t tx = tx0; tx <= tx1; ++tx) {
+                if (tl_dirty_mask[row_base + tx] != 0u) return true;
+            }
+        }
+        return false;
+    };
+
+    thread_local std::vector<uint32_t> tl_seg_tiles;
+    auto dispatch_segment = [&](uint32_t min_p, uint32_t max_p, bool load_dst) {
+        if (!load_dst) {
+            dispatch_tile_list(params.dirty_tiles, min_p, max_p, false);
+            return;
+        }
+        // tile_indices 在每个瓦片内按 prim_idx 严格递增，O(1) 边界判断即可滤除该段无图元的瓦片
+        tl_seg_tiles.clear();
+        for (uint32_t tid : params.dirty_tiles) {
+            if (tid >= params.tile_headers.size()) continue;
+            const auto& hdr = params.tile_headers[tid];
+            if (hdr.primitive_count == 0u) continue;
+            const uint32_t first_p = params.tile_indices[hdr.primitive_offset];
+            const uint32_t last_p = params.tile_indices[hdr.primitive_offset + hdr.primitive_count - 1u];
+            if (last_p < min_p || first_p >= max_p) continue;
+            tl_seg_tiles.push_back(tid);
+        }
+        dispatch_tile_list(tl_seg_tiles, min_p, max_p, true);
+    };
+
+    // 多层背景模糊依次分段合成：在每个活跃 IsBackdropFilter 图元前落盘先序背景，再执行局部模糊并继续后续层
     uint32_t seg_start = 0u;
     bool load_dst = false;
     const uint32_t prim_count = static_cast<uint32_t>(params.primitives.size());
     for (uint32_t i = first_backdrop_id; i < prim_count; ++i) {
         if ((params.primitives[i].flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) {
+            if (!backdrop_touches_dirty(params.primitives[i])) {
+                continue;
+            }
             if (i > seg_start) {
-                dispatch_tiles(seg_start, i, load_dst);
+                dispatch_segment(seg_start, i, load_dst);
                 load_dst = true;
             }
-            apply_backdrop_blur_prim(params.primitives[i], params.clip_rects, params.width, params.height, dst_framebuffer);
+            apply_backdrop_blur_prim(
+                params.primitives[i], params.clip_rects, params.width, params.height,
+                dst_framebuffer, params.enable_acrylic_grain, params.thread_count, params.output_bgra8);
             load_dst = true;
             seg_start = i + 1u;
         }
     }
     if (seg_start < prim_count) {
-        dispatch_tiles(seg_start, UINT32_MAX, load_dst);
+        dispatch_segment(seg_start, UINT32_MAX, load_dst);
     }
 }
 
 } // namespace kernetile::cpu
-// ===== END KerneTile-Core/src/cpu/cpu_rasterizer.cpp =====
+// ===== END core/src/cpu/cpu_rasterizer.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -4554,13 +5642,13 @@ void CpuTileRasterizer::render(
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/renderer.cpp =====
+// ===== BEGIN core/src/renderer.cpp =====
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute.hpp =====
+// ===== BEGIN core/src/compute/ui_compute.hpp =====
 
 #include <array>
 #include <cstdint>
@@ -4645,7 +5733,7 @@ std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target& target
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target& target);
 
 } // namespace kernetile::compute
-// ===== END KerneTile-Core/src/compute/ui_compute.hpp =====
+// ===== END core/src/compute/ui_compute.hpp =====
 
 
 namespace kernetile {
@@ -4707,6 +5795,7 @@ public:
                 }
             }
             m_mask_cache.clear();
+            m_text_run_cache.clear();
             m_dirty_tracker.reset();
             m_gpu_full_frame = true;
         }
@@ -4720,6 +5809,7 @@ public:
                 m_color_atlas->reset();
             }
             m_image_cache.clear();
+            m_text_run_cache.clear();
             if (m_text_streamer) {
                 m_text_streamer->clear_color_cache();
             }
@@ -4727,6 +5817,7 @@ public:
             m_gpu_full_frame = true;
         }
         m_primitives.clear();
+        m_direct_images.clear();
         m_dirty_tile_ids.clear();
         m_clip_stack.clear();
 #if !defined(NDEBUG)
@@ -4862,10 +5953,95 @@ public:
                           math::Color color, float scale, uint16_t font_weight = 400,
                           bool italic = false, std::string_view font_family = "",
                           bool tabular_nums = false, bool font_gamma = true) override {
-        if (!m_text_streamer) return;
+        if (!m_text_streamer || text.empty()) return;
         uint16_t clip_idx = (m_clip_stack.depth() > 0) 
             ? static_cast<uint16_t>(m_clip_stack.current_clip_index()) 
             : core::INVALID_INDEX_U16;
+
+        // 帧间文本字形图元切片缓存：静态文字（导航栏/标题/坐标轴/说明）免除 UTF-8 解码与字形图集查表
+        if (text.size() <= 160u) {
+            uint64_t h = 14695981039346656037ULL;
+            auto mix_bytes = [&](const void* data, size_t len) noexcept {
+                const auto* p = static_cast<const uint8_t*>(data);
+                for (size_t i = 0; i < len; ++i) {
+                    h ^= p[i];
+                    h *= 1099511628211ULL;
+                }
+            };
+            mix_bytes(text.data(), text.size());
+            const uint32_t fs_bits = static_cast<uint32_t>(std::lround(font_size * 16.0f));
+            const uint32_t sc_bits = static_cast<uint32_t>(std::lround(scale * 64.0f));
+            const uint32_t meta = (static_cast<uint32_t>(font_weight) << 4) |
+                                  (italic ? 1u : 0u) | (tabular_nums ? 2u : 0u) | (font_gamma ? 4u : 0u);
+            mix_bytes(&fs_bits, sizeof(fs_bits));
+            mix_bytes(&sc_bits, sizeof(sc_bits));
+            mix_bytes(&meta, sizeof(meta));
+            if (!font_family.empty()) mix_bytes(font_family.data(), font_family.size());
+
+            const float px_x = x * scale;
+            const float px_y = y * scale;
+            const float fx = px_x - std::floor(px_x);
+            const float fy = px_y - std::floor(px_y);
+            auto it = m_text_run_cache.find(h);
+            if (it != m_text_run_cache.end()) {
+                const auto& entry = it->second;
+                if (entry.text == text && entry.font_family == font_family &&
+                    entry.fs_bits == fs_bits && entry.sc_bits == sc_bits && entry.meta == meta &&
+                    std::abs(fx - entry.frac_x) < 0.01f && std::abs(fy - entry.frac_y) < 0.01f) {
+                    const float dx = std::round(px_x - entry.orig_px_x);
+                    const float dy = std::round(px_y - entry.orig_px_y);
+                    const float pr = color.r * color.a;
+                    const float pg = color.g * color.a;
+                    const float pb = color.b * color.a;
+                    const float pa = color.a;
+                    m_primitives.reserve(m_primitives.size() + entry.prims.size());
+                    for (core::UiPrimitive p : entry.prims) {
+                        p.min_x += dx;
+                        p.max_x += dx;
+                        p.min_y += dy;
+                        p.max_y += dy;
+                        p.clip_index = clip_idx;
+                        if ((p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsIcon)) == 0u) {
+                            p.color_r = pr;
+                            p.color_g = pg;
+                            p.color_b = pb;
+                            p.color_a = pa;
+                        } else {
+                            p.color_r = pa;
+                            p.color_g = pa;
+                            p.color_b = pa;
+                            p.color_a = pa;
+                        }
+                        m_primitives.push_back(p);
+                    }
+                    return;
+                }
+            }
+
+            const size_t before = m_primitives.size();
+            m_text_streamer->stream_text(
+                text, x, y, font_size, color,
+                m_primitives, clip_idx, scale, font_weight, italic, font_family, tabular_nums, font_gamma);
+            const size_t count = m_primitives.size() - before;
+            if (count > 0u && count <= 128u && !m_atlas.has_overflowed()) {
+                if (m_text_run_cache.size() >= 512u) {
+                    m_text_run_cache.clear();
+                }
+                TextRunCacheEntry entry{};
+                entry.text.assign(text.data(), text.size());
+                entry.font_family.assign(font_family.data(), font_family.size());
+                entry.fs_bits = fs_bits;
+                entry.sc_bits = sc_bits;
+                entry.meta = meta;
+                entry.orig_px_x = px_x;
+                entry.orig_px_y = px_y;
+                entry.frac_x = fx;
+                entry.frac_y = fy;
+                entry.prims.assign(m_primitives.begin() + static_cast<std::ptrdiff_t>(before), m_primitives.end());
+                m_text_run_cache[h] = std::move(entry);
+            }
+            return;
+        }
 
         m_text_streamer->stream_text(
             text, x, y, font_size, color,
@@ -5310,6 +6486,7 @@ public:
                     m_color_atlas->reset();
                 }
                 m_image_cache.clear();
+                m_text_run_cache.clear();
                 if (m_text_streamer) {
                     m_text_streamer->clear_color_cache();
                 }
@@ -5362,6 +6539,63 @@ public:
         prim.flags = static_cast<uint16_t>(core::PrimitiveFlags::IsIcon);
         // 动图切帧时把 frame_revision 写入未用的 shadow_offset_y，使 DirtyTracker 仅标脏该图像覆盖的瓦片
         prim.shadow_offset_y = static_cast<float>(entry.revision & 0xFFFFu);
+
+        push_primitive(prim);
+    }
+
+    void draw_direct_image(
+        uint64_t cache_key,
+        math::Rect dst_rect_px,
+        uint32_t img_width,
+        uint32_t img_height,
+        const uint8_t* rgba8_pixels,
+        float corner_radius,
+        math::Color tint,
+        math::Rect uv_rect,
+        uint32_t frame_revision) override
+    {
+        if (m_gpu_active || m_external_mode != ExternalOverlayMode::None || !rgba8_pixels) {
+            draw_image(cache_key, dst_rect_px, img_width, img_height, rgba8_pixels,
+                       corner_radius, tint, uv_rect, frame_revision);
+            return;
+        }
+        if (tint.a <= 0.001f || img_width == 0 || img_height == 0) return;
+
+        const uint32_t dir_idx = static_cast<uint32_t>(m_direct_images.size());
+        m_direct_images.push_back(cpu::CpuTileRasterizer::DirectImageRef{
+            rgba8_pixels, img_width, img_height, frame_revision
+        });
+
+        const float sub_u0 = std::clamp(uv_rect.min_x, 0.0f, 1.0f);
+        const float sub_v0 = std::clamp(uv_rect.min_y, 0.0f, 1.0f);
+        const float sub_u1 = std::clamp(uv_rect.max_x, 0.0f, 1.0f);
+        const float sub_v1 = std::clamp(uv_rect.max_y, 0.0f, 1.0f);
+
+        core::UiPrimitive prim{};
+        prim.min_x = dst_rect_px.min_x;
+        prim.min_y = dst_rect_px.min_y;
+        prim.max_x = dst_rect_px.max_x;
+        prim.max_y = dst_rect_px.max_y;
+
+        prim.radius_top_left = corner_radius;
+        prim.radius_top_right = corner_radius;
+        prim.radius_bottom_right = corner_radius;
+        prim.radius_bottom_left = corner_radius;
+
+        prim.color_r = tint.r * tint.a;
+        prim.color_g = tint.g * tint.a;
+        prim.color_b = tint.b * tint.a;
+        prim.color_a = tint.a;
+
+        prim.atlas_u0 = atlas::AtlasRegion::to_fixed_uv(sub_u0);
+        prim.atlas_v0 = atlas::AtlasRegion::to_fixed_uv(sub_v0);
+        prim.atlas_u1 = atlas::AtlasRegion::to_fixed_uv(sub_u1);
+        prim.atlas_v1 = atlas::AtlasRegion::to_fixed_uv(sub_v1);
+        prim.flags = static_cast<uint16_t>(core::PrimitiveFlags::IsIcon);
+        // shadow_spread == -2.0f 标识纯 CPU 直通外部图像 (免 DynamicAtlas 1MB 拷贝)
+        prim.shadow_spread = -2.0f;
+        prim.shadow_offset_x = static_cast<float>(dir_idx);
+        prim.shadow_offset_y = static_cast<float>(frame_revision & 0xFFFFu);
 
         push_primitive(prim);
     }
@@ -5666,6 +6900,183 @@ public:
     }
 
     void render_to_rgba8(uint8_t* dst_buffer) override {
+        render_cpu_internal(dst_buffer, false);
+    }
+
+    void render_to_bgra8(uint8_t* dst_buffer) override {
+        render_cpu_internal(dst_buffer, true);
+    }
+
+    void render_region_to_bgra8(
+        uint8_t* dst_buffer,
+        uint32_t dirty_x, uint32_t dirty_y,
+        uint32_t dirty_w, uint32_t dirty_h) override
+    {
+        if (!dst_buffer || dirty_w == 0u || dirty_h == 0u) return;
+        if (dirty_x >= m_config.width || dirty_y >= m_config.height) return;
+        dirty_w = std::min(dirty_w, m_config.width - dirty_x);
+        dirty_h = std::min(dirty_h, m_config.height - dirty_y);
+
+        const uint32_t tiles_x = m_grid.get_num_tiles_x();
+        const uint32_t tiles_y = m_grid.get_num_tiles_y();
+        if (tiles_x == 0u || tiles_y == 0u) return;
+
+        const uint32_t tx0 = dirty_x / 16u;
+        const uint32_t ty0 = dirty_y / 16u;
+        const uint32_t tx1 = std::min(tiles_x - 1u, (dirty_x + dirty_w - 1u) / 16u);
+        const uint32_t ty1 = std::min(tiles_y - 1u, (dirty_y + dirty_h - 1u) / 16u);
+        const uint32_t local_tx = tx1 - tx0 + 1u;
+        const uint32_t local_ty = ty1 - ty0 + 1u;
+        const uint32_t local_tile_count = local_tx * local_ty;
+
+        // 仅对落入 [tx0..tx1] x [ty0..ty1] 的局部瓦片建立轻量级紧凑分箱，彻底跳过全屏 4000 瓦片分箱与 Hash！
+        const uint32_t total_tiles = tiles_x * tiles_y;
+        m_region_headers.assign(total_tiles, core::TileHeader{});
+        m_region_counts.assign(local_tile_count, 0u);
+        m_region_dirty_ids.clear();
+        m_region_dirty_ids.reserve(local_tile_count);
+
+        const uint32_t prim_count = static_cast<uint32_t>(m_primitives.size());
+        const auto clips = m_clip_stack.get_clips();
+        for (uint32_t pi = 0; pi < prim_count; ++pi) {
+            const auto& p = m_primitives[pi];
+            float pad = 1.0f;
+            if (p.shadow_blur > 0.0f &&
+                (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon)) == 0u) {
+                pad = p.shadow_blur * 3.0f + std::max(std::abs(p.shadow_offset_x), std::abs(p.shadow_offset_y)) +
+                      std::max(0.0f, p.shadow_spread) + 2.0f;
+            }
+            const int px0 = std::max<int>(static_cast<int>(tx0 * 16u), static_cast<int>(std::floor(p.min_x - pad)));
+            const int py0 = std::max<int>(static_cast<int>(ty0 * 16u), static_cast<int>(std::floor(p.min_y - pad)));
+            const int px1 = std::min<int>(static_cast<int>((tx1 + 1u) * 16u), static_cast<int>(std::ceil(p.max_x + pad)));
+            const int py1 = std::min<int>(static_cast<int>((ty1 + 1u) * 16u), static_cast<int>(std::ceil(p.max_y + pad)));
+            if (px1 <= px0 || py1 <= py0) continue;
+            const uint32_t ptx0 = static_cast<uint32_t>(px0) / 16u;
+            const uint32_t pty0 = static_cast<uint32_t>(py0) / 16u;
+            const uint32_t ptx1 = std::min(tx1, static_cast<uint32_t>(px1 - 1) / 16u);
+            const uint32_t pty1 = std::min(ty1, static_cast<uint32_t>(py1 - 1) / 16u);
+            for (uint32_t ty = pty0; ty <= pty1; ++ty) {
+                const uint32_t row = (ty - ty0) * local_tx;
+                for (uint32_t tx = ptx0; tx <= ptx1; ++tx) {
+                    m_region_counts[row + (tx - tx0)]++;
+                }
+            }
+        }
+
+        uint32_t total_refs = 0u;
+        for (uint32_t ly = 0; ly < local_ty; ++ly) {
+            for (uint32_t lx = 0; lx < local_tx; ++lx) {
+                const uint32_t li = ly * local_tx + lx;
+                const uint32_t tid = (ty0 + ly) * tiles_x + (tx0 + lx);
+                m_region_headers[tid].primitive_offset = total_refs;
+                m_region_headers[tid].primitive_count = m_region_counts[li];
+                total_refs += m_region_counts[li];
+                m_region_dirty_ids.push_back(tid);
+            }
+        }
+        m_region_indices.resize(total_refs);
+        std::vector<uint32_t> write_pos(local_tile_count, 0u);
+        for (uint32_t ly = 0; ly < local_ty; ++ly) {
+            for (uint32_t lx = 0; lx < local_tx; ++lx) {
+                const uint32_t li = ly * local_tx + lx;
+                const uint32_t tid = (ty0 + ly) * tiles_x + (tx0 + lx);
+                write_pos[li] = m_region_headers[tid].primitive_offset;
+            }
+        }
+        for (uint32_t pi = 0; pi < prim_count; ++pi) {
+            const auto& p = m_primitives[pi];
+            float pad = 1.0f;
+            if (p.shadow_blur > 0.0f &&
+                (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon)) == 0u) {
+                pad = p.shadow_blur * 3.0f + std::max(std::abs(p.shadow_offset_x), std::abs(p.shadow_offset_y)) +
+                      std::max(0.0f, p.shadow_spread) + 2.0f;
+            }
+            const int px0 = std::max<int>(static_cast<int>(tx0 * 16u), static_cast<int>(std::floor(p.min_x - pad)));
+            const int py0 = std::max<int>(static_cast<int>(ty0 * 16u), static_cast<int>(std::floor(p.min_y - pad)));
+            const int px1 = std::min<int>(static_cast<int>((tx1 + 1u) * 16u), static_cast<int>(std::ceil(p.max_x + pad)));
+            const int py1 = std::min<int>(static_cast<int>((ty1 + 1u) * 16u), static_cast<int>(std::ceil(p.max_y + pad)));
+            if (px1 <= px0 || py1 <= py0) continue;
+            const uint32_t ptx0 = static_cast<uint32_t>(px0) / 16u;
+            const uint32_t pty0 = static_cast<uint32_t>(py0) / 16u;
+            const uint32_t ptx1 = std::min(tx1, static_cast<uint32_t>(px1 - 1) / 16u);
+            const uint32_t pty1 = std::min(ty1, static_cast<uint32_t>(py1 - 1) / 16u);
+            for (uint32_t ty = pty0; ty <= pty1; ++ty) {
+                const uint32_t row = (ty - ty0) * local_tx;
+                for (uint32_t tx = ptx0; tx <= ptx1; ++tx) {
+                    const uint32_t li = row + (tx - tx0);
+                    m_region_indices[write_pos[li]++] = pi;
+                }
+            }
+        }
+
+        cpu::CpuTileRasterizer::RenderParams params{};
+        params.width = m_config.width;
+        params.height = m_config.height;
+        params.primitives = m_primitives;
+        params.tile_indices = m_region_indices;
+        params.tile_headers = m_region_headers;
+        params.dirty_tiles = m_region_dirty_ids;
+        params.clip_rects = clips;
+        params.atlas_pixels = m_atlas.get_pixels();
+        params.atlas_width = m_atlas.get_width();
+        params.atlas_height = m_atlas.get_height();
+        params.color_atlas_pixels = m_color_atlas ? m_color_atlas->get_pixels() : nullptr;
+        params.color_atlas_width = m_color_atlas ? m_color_atlas->get_width() : 0u;
+        params.color_atlas_height = m_color_atlas ? m_color_atlas->get_height() : 0u;
+        params.direct_images = m_direct_images;
+        params.mica_enabled = m_mica_enabled;
+        params.mica_grid = m_mica_grid;
+        params.enable_dithering = m_config.enable_dithering;
+        params.enable_font_gamma = m_config.enable_font_gamma;
+        params.enable_acrylic_grain = m_config.enable_acrylic_grain;
+        params.output_bgra8 = true;
+
+        cpu::CpuTileRasterizer::render(params, dst_buffer);
+        m_atlas.clear_dirty_rects();
+        if (m_color_atlas) m_color_atlas->clear_dirty_rects();
+    }
+
+    [[nodiscard]] size_t recorded_primitive_count() const noexcept override {
+        return m_primitives.size();
+    }
+
+    void capture_backdrop_primitives(
+        math::Rect region_px, size_t max_prim_index, std::vector<core::UiPrimitive>& out) const override
+    {
+        out.clear();
+        const size_t lim = std::min(max_prim_index, m_primitives.size());
+        for (size_t i = 0; i < lim && out.size() < 8u; ++i) {
+            core::UiPrimitive p = m_primitives[i];
+            if ((p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon | core::PrimitiveFlags::IsBackdropFilter)) != 0u) continue;
+            if (p.border_width > 0.0f) continue;
+            if (p.min_x <= region_px.min_x + 1.0f && p.max_x >= region_px.max_x - 1.0f &&
+                p.min_y <= region_px.min_y + 1.0f && p.max_y >= region_px.max_y - 1.0f) {
+                // 输出已严格限制在滚动视口内部，清除外层容器裁剪索引以免引用失效
+                p.clip_index = core::INVALID_INDEX_U16;
+                out.push_back(p);
+            }
+        }
+    }
+
+    void push_raw_primitives(std::span<const core::UiPrimitive> prims) override {
+        m_primitives.insert(m_primitives.end(), prims.begin(), prims.end());
+    }
+
+    void set_scroll_blit_skip_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) override {
+        m_skip_x = x;
+        m_skip_y = y;
+        m_skip_w = w;
+        m_skip_h = h;
+    }
+
+    void render_cpu_internal(uint8_t* dst_buffer, bool output_bgra8) {
+        const uint32_t skip_x0 = m_skip_x;
+        const uint32_t skip_y0 = m_skip_y;
+        const uint32_t skip_x1 = m_skip_x + m_skip_w;
+        const uint32_t skip_y1 = m_skip_y + m_skip_h;
+        const bool has_skip_rect = (m_skip_w > 0u && m_skip_h > 0u);
+        m_skip_x = m_skip_y = m_skip_w = m_skip_h = 0u;
+
         if (!dst_buffer) return;
         if (m_last_dirty_result.dirty_count == 0) return; // 零脏瓦片直接跳过，零开销！
 
@@ -5682,10 +7093,23 @@ public:
                 break;
             }
         }
+        const uint32_t grid_tiles_x = m_grid.get_num_tiles_x();
+        auto is_tile_skipped = [&](uint32_t tid) noexcept -> bool {
+            if (!has_skip_rect || grid_tiles_x == 0u) return false;
+            const uint32_t tx = tid % grid_tiles_x;
+            const uint32_t ty = tid / grid_tiles_x;
+            const uint32_t px0 = tx * 16u;
+            const uint32_t py0 = ty * 16u;
+            const uint32_t px1 = std::min(px0 + 16u, m_config.width);
+            const uint32_t py1 = std::min(py0 + 16u, m_config.height);
+            return (px0 >= skip_x0 && py0 >= skip_y0 && px1 <= skip_x1 && py1 <= skip_y1);
+        };
         if (!has_backdrop_filter) {
             m_dirty_tile_ids.reserve(m_last_dirty_result.dirty_count);
             for (const auto& dt : m_last_dirty_result.dirty_tiles) {
-                m_dirty_tile_ids.push_back(dt.tile_id);
+                if (!is_tile_skipped(dt.tile_id)) {
+                    m_dirty_tile_ids.push_back(dt.tile_id);
+                }
             }
         } else {
             const uint32_t total_tiles = m_grid.get_total_tiles();
@@ -5697,6 +7121,11 @@ public:
                     m_backdrop_tile_marks[dt.tile_id] = 1u;
                 }
             }
+            struct BackdropTileBox {
+                uint32_t tx0, ty0, tx1, ty1;
+                bool active{false};
+            };
+            std::vector<BackdropTileBox> bd_boxes;
             for (const auto& p : m_primitives) {
                 if ((p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) == 0) continue;
                 const int bx0 = std::clamp(static_cast<int>(std::floor(p.min_x)), 0, static_cast<int>(m_config.width));
@@ -5704,20 +7133,45 @@ public:
                 const int bx1 = std::clamp(static_cast<int>(std::ceil(p.max_x)), 0, static_cast<int>(m_config.width));
                 const int by1 = std::clamp(static_cast<int>(std::ceil(p.max_y)), 0, static_cast<int>(m_config.height));
                 if (bx1 <= bx0 || by1 <= by0) continue;
-                const int pad = std::clamp(static_cast<int>(std::ceil(p.shadow_blur * 1.25f)), 24, 72);
+                const int pad = std::clamp(static_cast<int>(std::ceil(p.shadow_blur * 1.0f)), 24, 56);
                 const uint32_t rx0 = static_cast<uint32_t>(std::max(0, bx0 - pad));
                 const uint32_t ry0 = static_cast<uint32_t>(std::max(0, by0 - pad));
                 const uint32_t rx1 = static_cast<uint32_t>(std::min(static_cast<int>(m_config.width), bx1 + pad));
                 const uint32_t ry1 = static_cast<uint32_t>(std::min(static_cast<int>(m_config.height), by1 + pad));
                 if (rx1 <= rx0 || ry1 <= ry0 || tiles_x == 0 || tiles_y == 0) continue;
-                const uint32_t tx0 = rx0 / 16u;
-                const uint32_t ty0 = ry0 / 16u;
-                const uint32_t tx1 = std::min(tiles_x - 1u, (rx1 - 1u) / 16u);
-                const uint32_t ty1 = std::min(tiles_y - 1u, (ry1 - 1u) / 16u);
-                for (uint32_t ty = ty0; ty <= ty1; ++ty) {
-                    const uint32_t row_base = ty * tiles_x;
-                    for (uint32_t tx = tx0; tx <= tx1; ++tx) {
-                        m_backdrop_tile_marks[row_base + tx] = 1u;
+                bd_boxes.push_back(BackdropTileBox{
+                    rx0 / 16u,
+                    ry0 / 16u,
+                    std::min(tiles_x - 1u, (rx1 - 1u) / 16u),
+                    std::min(tiles_y - 1u, (ry1 - 1u) / 16u),
+                    false
+                });
+            }
+            // 按需不动点扩散：仅当某个 IsBackdropFilter 的采样区域与当前脏瓦片相交时，才将其扩边区域标脏，
+            // 避免屏幕另一角完全静止的 Toast/弹窗被迫全量重绘并拉大 GDI 提交外接矩形
+            bool expanded = true;
+            while (expanded) {
+                expanded = false;
+                for (auto& b : bd_boxes) {
+                    if (b.active) continue;
+                    bool hit_dirty = false;
+                    for (uint32_t ty = b.ty0; ty <= b.ty1 && !hit_dirty; ++ty) {
+                        const uint32_t row_base = ty * tiles_x;
+                        for (uint32_t tx = b.tx0; tx <= b.tx1; ++tx) {
+                            if (m_backdrop_tile_marks[row_base + tx] != 0u) {
+                                hit_dirty = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hit_dirty) continue;
+                    b.active = true;
+                    expanded = true;
+                    for (uint32_t ty = b.ty0; ty <= b.ty1; ++ty) {
+                        const uint32_t row_base = ty * tiles_x;
+                        for (uint32_t tx = b.tx0; tx <= b.tx1; ++tx) {
+                            m_backdrop_tile_marks[row_base + tx] = 1u;
+                        }
                     }
                 }
             }
@@ -5743,11 +7197,13 @@ public:
         params.color_atlas_pixels = m_color_atlas ? m_color_atlas->get_pixels() : nullptr;
         params.color_atlas_width = m_color_atlas ? m_color_atlas->get_width() : 0u;
         params.color_atlas_height = m_color_atlas ? m_color_atlas->get_height() : 0u;
+        params.direct_images = m_direct_images;
         params.mica_enabled = m_mica_enabled;
         params.mica_grid = m_mica_grid;
         params.enable_dithering = m_config.enable_dithering;
         params.enable_font_gamma = m_config.enable_font_gamma;
         params.enable_acrylic_grain = m_config.enable_acrylic_grain;
+        params.output_bgra8 = output_bgra8;
 
         cpu::CpuTileRasterizer::render(params, dst_buffer);
 
@@ -5897,6 +7353,20 @@ private:
     };
     std::unordered_map<uint64_t, atlas::AtlasRegion> m_mask_cache{};
     std::unordered_map<uint64_t, CachedImageEntry> m_image_cache{};
+    struct TextRunCacheEntry {
+        std::string text;
+        std::string font_family;
+        uint32_t fs_bits{0};
+        uint32_t sc_bits{0};
+        uint32_t meta{0};
+        float orig_px_x{0.0f};
+        float orig_px_y{0.0f};
+        float frac_x{0.0f};
+        float frac_y{0.0f};
+        std::vector<core::UiPrimitive> prims;
+    };
+    std::unordered_map<uint64_t, TextRunCacheEntry> m_text_run_cache{};
+    std::vector<cpu::CpuTileRasterizer::DirectImageRef> m_direct_images{};
 
     std::unique_ptr<text::TextStreamer> m_text_streamer{};
     mutable std::unique_ptr<hal::GraphicsDevice> m_device;
@@ -5917,6 +7387,11 @@ private:
     std::vector<core::UiPrimitive> m_primitives{};
     std::vector<uint32_t> m_dirty_tile_ids{};
     std::vector<uint8_t> m_backdrop_tile_marks{};
+    std::vector<core::TileHeader> m_region_headers{};
+    std::vector<uint32_t> m_region_counts{};
+    std::vector<uint32_t> m_region_indices{};
+    std::vector<uint32_t> m_region_dirty_ids{};
+    uint32_t m_skip_x{0}, m_skip_y{0}, m_skip_w{0}, m_skip_h{0};
     tile::BinningResult m_last_binning{};
     tile::DirtyTrackingResult m_last_dirty_result{};
 #if !defined(NDEBUG)
@@ -5942,7 +7417,7 @@ void KerneTileRenderer::prewarm_gpu_async(void* native_handle, bool prefer_warp)
 }
 
 } // namespace kernetile
-// ===== END KerneTile-Core/src/renderer.cpp =====
+// ===== END core/src/renderer.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -6655,6 +8130,10 @@ public:
     void present_rgba8_region(const uint8_t* rgba, uint32_t width, uint32_t height,
                               uint32_t dirty_x, uint32_t dirty_y,
                               uint32_t dirty_w, uint32_t dirty_h) override;
+    uint8_t* acquire_native_bgra8_surface(uint32_t width, uint32_t height, bool& out_reallocated) override;
+    void present_native_bgra8_region(uint32_t width, uint32_t height,
+                                     uint32_t dirty_x, uint32_t dirty_y,
+                                     uint32_t dirty_w, uint32_t dirty_h) override;
     void invalidate() override;
     void on_paint_requested(Fn<void()> handler) override { m_on_paint = std::move(handler); }
 
@@ -6715,6 +8194,7 @@ private:
     bool m_resizable = true;
     bool m_decorated = true;
     bool m_is_popup = false;
+    bool m_transparent = false;
     float m_opacity = 1.0f;
     float m_dpi_scale = 1.0f;
     uint32_t m_refresh_rate = 60;
@@ -16220,8 +17700,12 @@ int Application::run() {
 
         if (has_pending_render) {
             if (elapsed_since_render + kFrameJitterTolerance >= frame_interval) {
-                // 到达显示器原生刷新周期，准时推进并呈现新帧
-                last_render_time = now;
+                // 到达显示器原生刷新周期，按固定相位步进推进（防止 MsgWait 毫秒截断引入累积帧间隔抖动）
+                if (elapsed_since_render > frame_interval * 2) {
+                    last_render_time = now;
+                } else {
+                    last_render_time += frame_interval;
+                }
                 AnimationManager::instance().tick_all(FrameClock::global().dt());
                 auto wins = m_windows;
                 for (auto& win : wins) {
@@ -16753,13 +18237,15 @@ std::unique_ptr<Window> Window::open_os_popup(Rect local_rect, std::shared_ptr<R
     auto& backend = Application::instance().backend();
     if (!backend.supports_os_popup()) return nullptr;
 
+    // 逐像素透明 OS 浮窗向四周扩展 24dp 透明留白，使 32dp 高斯软阴影完整投射到桌面且不被窗口边界裁切
+    const float pad = transparent ? 24.0f : 0.0f;
     const Vec2 screen_origin = m_platform_window->client_to_screen_pos(
-        Vec2{local_rect.min_x * m_ui_scale, local_rect.min_y * m_ui_scale});
+        Vec2{(local_rect.min_x - pad) * m_ui_scale, (local_rect.min_y - pad) * m_ui_scale});
     const Rect screen_rect = Rect::from_xywh(
         screen_origin.x,
         screen_origin.y,
-        std::max(1.0f, local_rect.width() * m_ui_scale),
-        std::max(1.0f, local_rect.height() * m_ui_scale));
+        std::max(1.0f, (local_rect.width() + pad * 2.0f) * m_ui_scale),
+        std::max(1.0f, (local_rect.height() + pad * 2.0f) * m_ui_scale));
 
     auto plat_popup = backend.create_popup_window(owner_handle, screen_rect, transparent);
     if (!plat_popup) return nullptr;
@@ -16769,6 +18255,8 @@ std::unique_ptr<Window> Window::open_os_popup(Rect local_rect, std::shared_ptr<R
     popup->m_owner_window = this;
     popup->m_ui_scale = m_ui_scale;
     popup->m_backdrop = WindowBackdrop::None;
+    popup->m_transparent_background = transparent;
+    popup->m_popup_content_pad = pad;
     popup->set_dithering_enabled(m_dithering_enabled);
     popup->set_pixel_snapping_enabled(m_pixel_snapping_enabled);
     popup->set_font_gamma_enabled(m_font_gamma_enabled);
@@ -16793,7 +18281,12 @@ uint64_t Window::show_overlay(OverlayEntry entry) {
 
     if (want_os_popup) {
         const Rect local_rect = Rect::from_xywh(entry.global_pos.x, entry.global_pos.y, entry.size.x, entry.size.y);
-        if (auto popup = open_os_popup(local_rect, entry.content, false)) {
+#if defined(_WIN32)
+        constexpr bool kUseTransparentOsPopup = true;
+#else
+        constexpr bool kUseTransparentOsPopup = false;
+#endif
+        if (auto popup = open_os_popup(local_rect, entry.content, kUseTransparentOsPopup)) {
             const uint64_t id = (entry.id != 0) ? entry.id : m_next_os_popup_id++;
             m_os_popups.push_back(ManagedOsPopup{
                 id,
@@ -16832,8 +18325,9 @@ void Window::set_overlay_position(uint64_t id, Vec2 global_pos) {
     for (auto& p : m_os_popups) {
         if (p.id == id && p.popup_window && !p.popup_window->m_pending_close && m_platform_window) {
             p.host_local_pos = global_pos;
+            const float pad = p.popup_window->m_popup_content_pad;
             const Vec2 screen_origin = m_platform_window->client_to_screen_pos(
-                Vec2{global_pos.x * m_ui_scale, global_pos.y * m_ui_scale});
+                Vec2{(global_pos.x - pad) * m_ui_scale, (global_pos.y - pad) * m_ui_scale});
             p.popup_window->set_position(screen_origin);
             return;
         }
@@ -16846,7 +18340,8 @@ void Window::set_overlay_size(uint64_t id, Vec2 new_size) {
     Vec2 clamped{std::max(1.0f, std::round(new_size.x)), std::max(1.0f, std::round(new_size.y))};
     for (auto& p : m_os_popups) {
         if (p.id == id && p.popup_window && !p.popup_window->m_pending_close) {
-            p.popup_window->set_size(clamped);
+            const float pad = p.popup_window->m_popup_content_pad;
+            p.popup_window->set_size(Vec2{clamped.x + pad * 2.0f, clamped.y + pad * 2.0f});
             p.popup_window->request_redraw();
             if (p.popup_window->platform_window()) {
                 p.popup_window->platform_window()->invalidate();
@@ -16971,6 +18466,9 @@ void Window::on_render_box_destroyed(RenderBox* box) noexcept {
             w->m_overlay_manager.forget_node(box);
             w->m_a11y_tree.forget_node(box);
             w->m_a11y_dirty = true;
+            if (w->m_direct_repaint_box == box) {
+                w->m_direct_repaint_box = nullptr;
+            }
 #if KTUI_INSPECTOR_ACTIVE
             UiInspector::forget_node(w->m_inspector, box);
 #endif
@@ -16979,6 +18477,11 @@ void Window::on_render_box_destroyed(RenderBox* box) noexcept {
 }
 
 void Window::start_theme_ripple(const Theme& old_theme, const Theme& new_theme, Vec2 origin) {
+    m_ripple_old_fb.clear();
+    m_ripple_new_fb.clear();
+    m_ripple_snap_w = 0;
+    m_ripple_snap_h = 0;
+    m_ripple_prev_radius_px = 0.0f;
     m_transition_ctrl.start_theme_ripple(old_theme, new_theme, origin, size());
     request_redraw();
     if (m_platform_window) m_platform_window->invalidate();
@@ -17106,11 +18609,18 @@ void Window::ensure_renderer() {
     cfg.enable_pixel_snapping = m_pixel_snapping_enabled;
     cfg.enable_font_gamma = m_font_gamma_enabled;
     cfg.enable_acrylic_grain = m_acrylic_grain_enabled;
+    const bool is_transparent_os_popup = (m_owner_window != nullptr && m_transparent_background);
+    if (is_transparent_os_popup) {
+        // 逐像素透明 OS 浮窗统一走轻量 CPU 路径 + UpdateLayeredWindow，既兼容 D3D12 又免除每浮窗独立交换链显存开销
+        cfg.force_cpu_fallback = true;
+    }
     m_renderer = kernetile::KerneTileRenderer::create(cfg);
-    if (!m_external_d3d12_mode) {
+    if (!m_external_d3d12_mode && !is_transparent_os_popup) {
         m_last_native_handle = m_platform_window->get_native_handle();
         m_renderer->set_compute_target(m_last_native_handle,
                                        m_platform_window->get_compute_display());
+    } else if (is_transparent_os_popup) {
+        m_last_native_handle = m_platform_window->get_native_handle();
     }
     m_renderer_w = w;
     m_renderer_h = h;
@@ -17189,6 +18699,9 @@ void Window::trigger_haptic_global(HapticFeedbackKind kind) noexcept {
 }
 
 void Window::paint_scene(PaintContext& ctx, Vec2 sz, Vec2 client_sz, float tb_h, bool mica_flag) {
+    if (m_owner_window != nullptr && m_transparent_background) {
+        ctx.set_os_popup_surface(true);
+    }
     if (!mica_flag && !m_transparent_background) {
         const Theme& t = ThemeContext::current();
         const Color base_bg = m_owner_window
@@ -17222,6 +18735,9 @@ void Window::paint_scene(PaintContext& ctx, Vec2 sz, Vec2 client_sz, float tb_h,
                 m_titlebar_center_box->paint(ctx);
             }
         }
+    } else if (m_popup_content_pad > 0.0f) {
+        PaintContext::OffsetScope popup_pad_scope(ctx, Vec2{m_popup_content_pad, m_popup_content_pad});
+        m_root_render_box->paint(ctx);
     } else {
         m_root_render_box->paint(ctx);
     }
@@ -17289,13 +18805,18 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
     const auto t_frame_start = std::chrono::steady_clock::now();
     // 1. 布局
     const float tb_h = titlebar_height();
-    const Vec2 client_sz{sz.x, std::max(0.0f, sz.y - tb_h)};
+    const float pad = m_popup_content_pad;
+    const Vec2 client_sz{
+        std::max(1.0f, sz.x - pad * 2.0f),
+        std::max(1.0f, sz.y - tb_h - pad * 2.0f)
+    };
     m_root_render_box->layout(BoxConstraints::tight(client_sz));
     if (m_owner_window && m_platform_window && !m_pending_close && !m_is_closed) {
         const Vec2 content_sz = m_root_render_box->size();
+        const Vec2 target_win_sz{content_sz.x + pad * 2.0f, content_sz.y + pad * 2.0f};
         if (content_sz.x >= 1.0f && content_sz.y >= 1.0f &&
-            (std::abs(content_sz.x - sz.x) > 0.5f || std::abs(content_sz.y - sz.y) > 0.5f)) {
-            m_platform_window->set_size(content_sz);
+            (std::abs(target_win_sz.x - sz.x) > 0.5f || std::abs(target_win_sz.y - sz.y) > 0.5f)) {
+            m_platform_window->set_size(target_win_sz);
             request_redraw();
         }
     }
@@ -17334,6 +18855,9 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
     std::array<uint32_t, 16> mica_grid{};
     const float focus_progress = m_transition_ctrl.mica_focus_progress();
     const Rect monitor_uv = m_platform_window->monitor_uv_rect();
+    m_last_scroll_blit = {};
+    m_last_scroll_blit_safe_bg = false;
+    m_direct_repaint_box = nullptr;
 
     if (m_transition_ctrl.is_ripple_active() && !m_transparent_background) {
         const float radius = m_transition_ctrl.ripple_radius();
@@ -17417,6 +18941,42 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
         PaintContext ctx(m_renderer.get(), scale, m_pixel_snapping_enabled);
         paint_scene(ctx, sz, client_sz, tb_h, mica_active);
         m_renderer->end_frame();
+        m_last_scroll_blit = ctx.scroll_blit_hint();
+        if (m_last_scroll_blit.valid && !m_transparent_background && !m_overlay_manager.has_active_overlay()) {
+            if (!mica_active) {
+                m_last_scroll_blit_safe_bg = true;
+            } else {
+                // 检查 4x4 Mica 色场垂直梯度是否足够平缓 (最大通道差 <= 12 时滚动搬移误差 < 0.25 LSB，肉眼不可辨)
+                int max_v_diff = 0;
+                for (int col = 0; col < 4; ++col) {
+                    const uint32_t top_c = mica_grid[static_cast<size_t>(col)];
+                    const uint32_t bot_c = mica_grid[static_cast<size_t>(12 + col)];
+                    const int d_r = std::abs(static_cast<int>(top_c & 255u) - static_cast<int>(bot_c & 255u));
+                    const int d_g = std::abs(static_cast<int>((top_c >> 8u) & 255u) - static_cast<int>((bot_c >> 8u) & 255u));
+                    const int d_b = std::abs(static_cast<int>((top_c >> 16u) & 255u) - static_cast<int>((bot_c >> 16u) & 255u));
+                    max_v_diff = std::max({max_v_diff, d_r, d_g, d_b});
+                }
+                m_last_scroll_blit_safe_bg = (max_v_diff <= 12);
+            }
+        }
+        const auto& dr = ctx.direct_repaint_candidate();
+        if (dr.valid && !dr.multiple && dr.box_ptr) {
+            if (!dr.is_scroll_view || m_last_scroll_blit_safe_bg) {
+                m_direct_repaint_box = static_cast<RenderBox*>(dr.box_ptr);
+                m_direct_repaint_rect_px = dr.screen_rect_px;
+                m_direct_repaint_clip_px = dr.clip_rect_px;
+                m_direct_repaint_origin_log = dr.world_origin_logical;
+                m_direct_repaint_is_scroll = dr.is_scroll_view;
+                if (dr.is_scroll_view) {
+                    m_renderer->capture_backdrop_primitives(
+                        kernetile::math::Rect{dr.clip_rect_px.min_x, dr.clip_rect_px.min_y,
+                                              dr.clip_rect_px.max_x, dr.clip_rect_px.max_y},
+                        dr.pre_prim_count, m_direct_backdrop_prims);
+                } else {
+                    m_direct_backdrop_prims.clear();
+                }
+            }
+        }
     }
 
     // 若本帧发生字形图集溢出，立即预约下一帧触发自动扩容与完整补绘，杜绝静止画面残留丢字
@@ -17546,8 +19106,9 @@ void Window::render_frame(bool force_full_present) {
 
     ensure_renderer();
     if (!m_renderer) return;
+    const bool is_transparent_os_popup = (m_owner_window != nullptr && m_transparent_background);
     void* cur_native_handle = m_platform_window->get_native_handle();
-    if (!m_external_d3d12_mode && cur_native_handle != m_last_native_handle) {
+    if (!m_external_d3d12_mode && !is_transparent_os_popup && cur_native_handle != m_last_native_handle) {
         m_last_native_handle = cur_native_handle;
         m_renderer->set_compute_target(cur_native_handle, m_platform_window->get_compute_display());
         force_full_present = true;
@@ -17565,6 +19126,11 @@ void Window::render_frame(bool force_full_present) {
         if (m_compute_was_ready) {
             return;
         }
+        bool dib_realloc = false;
+        if (m_platform_window->acquire_native_bgra8_surface(w, h, dib_realloc) != nullptr && !dib_realloc) {
+            m_platform_window->present_native_bgra8_region(w, h, 0, 0, w, h);
+            return;
+        }
         if (m_framebuffer.size() == static_cast<size_t>(w) * h * 4) {
             m_platform_window->present_rgba8(m_framebuffer.data(), w, h);
             return;
@@ -17579,7 +19145,281 @@ void Window::render_frame(bool force_full_present) {
         m_renderer->resize(w, h);
         m_renderer_w = w;
         m_renderer_h = h;
+        m_direct_repaint_box = nullptr;
         force_full_present = true;
+    }
+
+    // 路线 1-A / 1-B: 高频控件或滚动视图纯 CPU/GDI 直通局部刷新 (彻底绕过全树 paint_scene / TileBinner / DirtyTracker!)
+    // 同时强制校验 target 仍挂载于当前存活的渲染树中，杜绝页面切换销毁旧节点后的悬空指针解引用
+    auto is_only_dirty_repaint_boundary = [](RenderBox* root, const RenderBox* target) noexcept -> bool {
+        if (!root || !target) return false;
+        bool found_target = false;
+        auto dfs = [&](auto&& self, RenderBox* node) noexcept -> bool {
+            if (node == target) found_target = true;
+            if (node->needs_paint() && node != target) return false;
+            if (!node->child_needs_paint()) return true;
+            for (RenderNode* ch = node->first_child(); ch != nullptr; ch = ch->next_sibling()) {
+                if (auto* cb = ch->as_render_box()) {
+                    if (!self(self, cb)) return false;
+                }
+            }
+            return true;
+        };
+        return dfs(dfs, root) && found_target;
+    };
+
+    if (!m_compute_was_ready && !force_full_present && !m_transparent_background &&
+        m_direct_repaint_box != nullptr &&
+        !m_needs_redraw && !m_overlay_manager.needs_redraw() && !m_overlay_manager.has_active_overlay() &&
+        !m_transition_ctrl.is_ripple_active() && !m_transition_ctrl.is_crossfade_active() &&
+        (!m_titlebar_center_box || (!m_titlebar_center_box->needs_paint() && !m_titlebar_center_box->needs_layout())) &&
+        !m_root_render_box->needs_paint() && !m_root_render_box->needs_layout() && !m_root_render_box->child_needs_layout() &&
+        m_root_render_box->child_needs_paint() &&
+        is_only_dirty_repaint_boundary(m_root_render_box.get(), m_direct_repaint_box)) {
+        bool dib_realloc = false;
+        if (uint8_t* native_bgra = m_platform_window->acquire_native_bgra8_surface(w, h, dib_realloc)) {
+            if (!dib_realloc) {
+                uint32_t dx = 0, dy = 0, dw = 0, dh = 0;
+                const bool handled = m_direct_repaint_is_scroll
+                    ? m_direct_repaint_box->try_direct_cpu_scroll_repaint(
+                        m_renderer.get(), native_bgra, w, h, scale, m_pixel_snapping_enabled,
+                        m_direct_repaint_origin_log, m_direct_repaint_clip_px,
+                        m_direct_backdrop_prims, dx, dy, dw, dh)
+                    : m_direct_repaint_box->try_direct_cpu_repaint(
+                        native_bgra, w, h, scale,
+                        m_direct_repaint_rect_px, m_direct_repaint_clip_px,
+                        dx, dy, dw, dh);
+                // 若直通期间未触发外部其他控件标脏（如文本读数更新或页面滚动），直接局部 BitBlt 早退！
+                if (handled && !m_needs_redraw && !m_root_render_box->needs_paint() &&
+                    !m_root_render_box->needs_layout() && !m_root_render_box->child_needs_layout() &&
+                    is_only_dirty_repaint_boundary(m_root_render_box.get(), m_direct_repaint_box)) {
+                    if (!m_direct_repaint_box->needs_paint() && !m_direct_repaint_box->child_needs_paint()) {
+                        for (RenderNode* p = m_direct_repaint_box->parent(); p != nullptr; p = p->parent()) {
+                            bool any_dirty = false;
+                            for (RenderNode* ch = p->first_child(); ch != nullptr; ch = ch->next_sibling()) {
+                                if (ch->needs_paint() || ch->child_needs_paint()) {
+                                    any_dirty = true;
+                                    break;
+                                }
+                            }
+                            if (any_dirty) break;
+                            p->clear_child_needs_paint();
+                        }
+                    }
+                    if (dw > 0u && dh > 0u) {
+                        m_platform_window->present_native_bgra8_region(w, h, dx, dy, dw, dh);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    // CPU/GDI 模式下主题全屏涟漪极速离屏快照路径：
+    // 动画期间旧/新主题画面静态不变，首帧仅渲染 1 次新主题快照，后续帧只对 r_prev..r_curr 增量圆环做高速拷贝与 2px 边缘抗锯齿 (< 0.3 ms/帧)
+    if (!m_compute_was_ready && m_transition_ctrl.is_ripple_active() && !m_transparent_background) {
+        clear_redraw_flag();
+        m_transition_ctrl.tick(m_window_focused);
+
+        const size_t fb_bytes = static_cast<size_t>(w) * h * 4u;
+        const float tb_h = titlebar_height();
+        const Vec2 client_sz{sz.x, std::max(0.0f, sz.y - tb_h)};
+        const float focus_progress = m_transition_ctrl.mica_focus_progress();
+        const Rect monitor_uv = m_platform_window->monitor_uv_rect();
+        bool dib_realloc = false;
+        uint8_t* native_bgra = m_platform_window->acquire_native_bgra8_surface(w, h, dib_realloc);
+        if (dib_realloc) force_full_present = true;
+        uint8_t* target_fb = native_bgra;
+        if (!target_fb) {
+            if (m_framebuffer.size() != fb_bytes) m_framebuffer.resize(fb_bytes);
+            target_fb = m_framebuffer.data();
+        } else if (!m_framebuffer.empty()) {
+            std::vector<uint8_t>().swap(m_framebuffer);
+        }
+
+        if (m_ripple_snap_w != w || m_ripple_snap_h != h ||
+            m_ripple_old_fb.size() != fb_bytes || m_ripple_new_fb.size() != fb_bytes) {
+            m_root_render_box->layout(BoxConstraints::tight(client_sz));
+            m_root_render_box->clear_dirty_recursive();
+            if (m_titlebar_center_box) m_titlebar_center_box->clear_dirty_recursive();
+            const Theme& old_theme = m_transition_ctrl.ripple_old_theme();
+            const Theme& new_theme = m_transition_ctrl.ripple_new_theme();
+
+            if (!dib_realloc && (native_bgra != nullptr || m_framebuffer.size() == fb_bytes)) {
+                m_ripple_old_fb.assign(target_fb, target_fb + fb_bytes);
+            } else {
+                m_ripple_old_fb.assign(fb_bytes, 0);
+                std::array<uint32_t, 16> old_mica_grid{};
+                const bool old_mica = MaterialPainter::sample_window_backdrop(
+                    m_backdrop, old_theme.is_dark, focus_progress, monitor_uv, false, old_mica_grid);
+                m_renderer->resize(w, h);
+                m_renderer->set_mica_backdrop(old_mica, old_mica_grid);
+                m_renderer->begin_frame();
+                {
+                    PaintContext ctx(m_renderer.get(), scale, m_pixel_snapping_enabled);
+                    ThemeScopeGuard old_scope(old_theme);
+                    paint_scene(ctx, sz, client_sz, tb_h, old_mica);
+                }
+                m_renderer->end_frame();
+                if (native_bgra) m_renderer->render_to_bgra8(m_ripple_old_fb.data());
+                else m_renderer->render_to_rgba8(m_ripple_old_fb.data());
+            }
+
+            m_ripple_new_fb.assign(fb_bytes, 0);
+            std::array<uint32_t, 16> new_mica_grid{};
+            const bool new_mica = MaterialPainter::sample_window_backdrop(
+                m_backdrop, new_theme.is_dark, focus_progress, monitor_uv, false, new_mica_grid);
+            m_renderer->resize(w, h);
+            m_renderer->set_mica_backdrop(new_mica, new_mica_grid);
+            m_renderer->begin_frame();
+            {
+                PaintContext ctx(m_renderer.get(), scale, m_pixel_snapping_enabled);
+                ThemeScopeGuard new_scope(new_theme);
+                paint_scene(ctx, sz, client_sz, tb_h, new_mica);
+            }
+            m_renderer->end_frame();
+            if (native_bgra) m_renderer->render_to_bgra8(m_ripple_new_fb.data());
+            else m_renderer->render_to_rgba8(m_ripple_new_fb.data());
+
+            std::memcpy(target_fb, m_ripple_old_fb.data(), fb_bytes);
+            m_ripple_snap_w = w;
+            m_ripple_snap_h = h;
+            m_ripple_prev_radius_px = 0.0f;
+            force_full_present = true;
+        }
+
+        const float r_curr = m_transition_ctrl.ripple_radius() * scale;
+        const Vec2 origin = m_transition_ctrl.ripple_origin();
+        const float cx = origin.x * scale;
+        const float cy = origin.y * scale;
+        const float r_prev_inner = std::max(0.0f, m_ripple_prev_radius_px - 1.5f);
+        const float r_curr_inner = std::max(0.0f, r_curr - 1.0f);
+        const float r_curr_outer = r_curr + 1.0f;
+
+        const int32_t y0 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(cy - r_curr_outer)), 0, static_cast<int32_t>(h));
+        const int32_t y1 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cy + r_curr_outer)), 0, static_cast<int32_t>(h));
+        const int32_t x0_all = std::clamp<int32_t>(static_cast<int32_t>(std::floor(cx - r_curr_outer)), 0, static_cast<int32_t>(w));
+        const int32_t x1_all = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cx + r_curr_outer)), 0, static_cast<int32_t>(w));
+
+        auto blend_edge_px = [&](uint8_t* dst, const uint8_t* old_p, const uint8_t* new_p, float cov) noexcept {
+            const uint32_t a = static_cast<uint32_t>(std::clamp(cov, 0.0f, 1.0f) * 256.0f + 0.5f);
+            const uint32_t ia = 256u - a;
+            dst[0] = static_cast<uint8_t>((old_p[0] * ia + new_p[0] * a) >> 8);
+            dst[1] = static_cast<uint8_t>((old_p[1] * ia + new_p[1] * a) >> 8);
+            dst[2] = static_cast<uint8_t>((old_p[2] * ia + new_p[2] * a) >> 8);
+            dst[3] = static_cast<uint8_t>((old_p[3] * ia + new_p[3] * a) >> 8);
+        };
+
+        for (int32_t y = y0; y < y1; ++y) {
+            const float dy = (static_cast<float>(y) + 0.5f) - cy;
+            const float dy2 = dy * dy;
+            const float outer_sq = r_curr_outer * r_curr_outer - dy2;
+            if (outer_sq <= 0.0f) continue;
+            const float half_out = std::sqrt(outer_sq);
+            const int32_t rx0 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(cx - half_out)), 0, static_cast<int32_t>(w));
+            const int32_t rx1 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cx + half_out)), 0, static_cast<int32_t>(w));
+
+            const float curr_in_sq = r_curr_inner * r_curr_inner - dy2;
+            int32_t c_in0 = rx1, c_in1 = rx0;
+            if (curr_in_sq > 0.0f) {
+                const float half_cin = std::sqrt(curr_in_sq);
+                c_in0 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cx - half_cin)), rx0, rx1);
+                c_in1 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(cx + half_cin)), c_in0, rx1);
+            }
+
+            const float prev_in_sq = r_prev_inner * r_prev_inner - dy2;
+            int32_t p_in0 = c_in1, p_in1 = c_in0;
+            if (prev_in_sq > 0.0f) {
+                const float half_pin = std::sqrt(prev_in_sq);
+                p_in0 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cx - half_pin)), c_in0, c_in1);
+                p_in1 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(cx + half_pin)), p_in0, c_in1);
+            }
+
+            const size_t row_byte = static_cast<size_t>(y) * w * 4u;
+            uint8_t* dst_row = target_fb + row_byte;
+            const uint8_t* old_row = m_ripple_old_fb.data() + row_byte;
+            const uint8_t* new_row = m_ripple_new_fb.data() + row_byte;
+
+            auto process_edge_span = [&](int32_t sx0, int32_t sx1) {
+                for (int32_t x = sx0; x < sx1; ++x) {
+                    const float dx = (static_cast<float>(x) + 0.5f) - cx;
+                    const float dist = std::sqrt(dx * dx + dy2);
+                    const float cov = std::clamp(0.5f + (r_curr - dist), 0.0f, 1.0f);
+                    const size_t off = static_cast<size_t>(x) * 4u;
+                    if (cov >= 0.999f) {
+                        std::memcpy(dst_row + off, new_row + off, 4u);
+                    } else if (cov > 0.001f) {
+                        blend_edge_px(dst_row + off, old_row + off, new_row + off, cov);
+                    }
+                }
+            };
+
+            if (c_in0 < c_in1) {
+                process_edge_span(rx0, c_in0);
+                if (p_in0 < p_in1) {
+                    if (p_in0 > c_in0) {
+                        std::memcpy(dst_row + static_cast<size_t>(c_in0) * 4u,
+                                    new_row + static_cast<size_t>(c_in0) * 4u,
+                                    static_cast<size_t>(p_in0 - c_in0) * 4u);
+                    }
+                    if (c_in1 > p_in1) {
+                        std::memcpy(dst_row + static_cast<size_t>(p_in1) * 4u,
+                                    new_row + static_cast<size_t>(p_in1) * 4u,
+                                    static_cast<size_t>(c_in1 - p_in1) * 4u);
+                    }
+                } else {
+                    std::memcpy(dst_row + static_cast<size_t>(c_in0) * 4u,
+                                new_row + static_cast<size_t>(c_in0) * 4u,
+                                static_cast<size_t>(c_in1 - c_in0) * 4u);
+                }
+                process_edge_span(c_in1, rx1);
+            } else {
+                process_edge_span(rx0, rx1);
+            }
+        }
+
+        m_ripple_prev_radius_px = r_curr;
+        m_transition_ctrl.settle_completed_transitions();
+
+        if (!m_transition_ctrl.is_ripple_active()) {
+            if (native_bgra) {
+                std::memcpy(native_bgra, m_ripple_new_fb.data(), fb_bytes);
+                m_platform_window->present_native_bgra8_region(w, h, 0, 0, w, h);
+            } else {
+                m_framebuffer = std::move(m_ripple_new_fb);
+                m_platform_window->present_rgba8(m_framebuffer.data(), w, h);
+            }
+            std::vector<uint8_t>().swap(m_ripple_old_fb);
+            std::vector<uint8_t>().swap(m_ripple_new_fb);
+            m_ripple_snap_w = 0;
+            m_ripple_snap_h = 0;
+            m_ripple_prev_radius_px = 0.0f;
+        } else {
+            if (force_full_present) {
+                if (native_bgra) m_platform_window->present_native_bgra8_region(w, h, 0, 0, w, h);
+                else m_platform_window->present_rgba8(m_framebuffer.data(), w, h);
+            } else if (x1_all > x0_all && y1 > y0) {
+                if (native_bgra) {
+                    m_platform_window->present_native_bgra8_region(
+                        w, h,
+                        static_cast<uint32_t>(x0_all), static_cast<uint32_t>(y0),
+                        static_cast<uint32_t>(x1_all - x0_all), static_cast<uint32_t>(y1 - y0));
+                } else {
+                    m_platform_window->present_rgba8_region(
+                        m_framebuffer.data(), w, h,
+                        static_cast<uint32_t>(x0_all), static_cast<uint32_t>(y0),
+                        static_cast<uint32_t>(x1_all - x0_all), static_cast<uint32_t>(y1 - y0));
+                }
+            }
+            request_redraw();
+        }
+        return;
+    } else if (!m_ripple_old_fb.empty() || !m_ripple_new_fb.empty()) {
+        std::vector<uint8_t>().swap(m_ripple_old_fb);
+        std::vector<uint8_t>().swap(m_ripple_new_fb);
+        m_ripple_snap_w = 0;
+        m_ripple_snap_h = 0;
+        m_ripple_prev_radius_px = 0.0f;
     }
 
     record_scene_primitives(sz, scale);
@@ -17592,19 +19432,98 @@ void Window::render_frame(bool force_full_present) {
         m_framebuffer.clear();
         return;
     }
-    if (m_framebuffer.empty()) force_full_present = true;
-    m_framebuffer.resize(static_cast<size_t>(w) * h * 4);
-    m_renderer->render_to_rgba8(m_framebuffer.data());
+
+    // 优先使用平台原生 BGRA8 零拷贝表面 (Win32 GDI CreateDIBSection 直写，免双缓冲与 RGBA->BGRA 转换)
+    bool dib_reallocated = false;
+    uint8_t* native_bgra = m_platform_window->acquire_native_bgra8_surface(w, h, dib_reallocated);
+    if (native_bgra) {
+        if (dib_reallocated) force_full_present = true;
+        if (!m_framebuffer.empty()) {
+            std::vector<uint8_t>().swap(m_framebuffer);
+        }
+    } else {
+        if (m_framebuffer.empty()) force_full_present = true;
+        m_framebuffer.resize(static_cast<size_t>(w) * h * 4);
+    }
+    uint8_t* target_fb = native_bgra ? native_bgra : m_framebuffer.data();
+
+    // 视口级 Scroll-Blit 增量搬移：仅 memmove 滚动视口像素，跳过已安全搬移的内部整瓦片 (省 90%~97% 光栅开销)
+    bool did_scroll_blit = false;
+    uint32_t sb_x = 0, sb_y = 0, sb_w = 0, sb_h = 0;
+    if (!force_full_present && m_last_scroll_blit_safe_bg &&
+        m_last_scroll_blit.valid && !m_last_scroll_blit.blocked && m_last_scroll_blit.dy_px != 0) {
+        const int32_t vx0 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.min_x), 0, static_cast<int32_t>(w));
+        const int32_t vy0 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.min_y), 0, static_cast<int32_t>(h));
+        const int32_t vx1 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.max_x), vx0, static_cast<int32_t>(w));
+        const int32_t vy1 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.max_y), vy0, static_cast<int32_t>(h));
+        const int32_t vw = vx1 - vx0;
+        const int32_t vh = vy1 - vy0;
+        const int32_t dy = m_last_scroll_blit.dy_px;
+        const int32_t shift = std::abs(dy);
+        if (vw >= 64 && vh >= 64 && shift > 0 && shift < (vh / 2)) {
+            const size_t row_bytes = static_cast<size_t>(vw) * 4u;
+            const size_t stride_bytes = static_cast<size_t>(w) * 4u;
+            const size_t x_off_bytes = static_cast<size_t>(vx0) * 4u;
+            if (dy < 0) {
+                // 内容向上滚动 shift 行
+                for (int32_t y = vy0; y < vy1 - shift; ++y) {
+                    std::memcpy(target_fb + static_cast<size_t>(y) * stride_bytes + x_off_bytes,
+                                target_fb + static_cast<size_t>(y + shift) * stride_bytes + x_off_bytes,
+                                row_bytes);
+                }
+                m_renderer->set_scroll_blit_skip_rect(
+                    static_cast<uint32_t>(vx0), static_cast<uint32_t>(vy0),
+                    static_cast<uint32_t>(vw), static_cast<uint32_t>(vh - shift));
+            } else {
+                // 内容向下滚动 shift 行
+                for (int32_t y = vy1 - 1; y >= vy0 + shift; --y) {
+                    std::memcpy(target_fb + static_cast<size_t>(y) * stride_bytes + x_off_bytes,
+                                target_fb + static_cast<size_t>(y - shift) * stride_bytes + x_off_bytes,
+                                row_bytes);
+                }
+                m_renderer->set_scroll_blit_skip_rect(
+                    static_cast<uint32_t>(vx0), static_cast<uint32_t>(vy0 + shift),
+                    static_cast<uint32_t>(vw), static_cast<uint32_t>(vh - shift));
+            }
+            did_scroll_blit = true;
+            sb_x = static_cast<uint32_t>(vx0);
+            sb_y = static_cast<uint32_t>(vy0);
+            sb_w = static_cast<uint32_t>(vw);
+            sb_h = static_cast<uint32_t>(vh);
+        }
+    }
+
+    if (native_bgra) {
+        m_renderer->render_to_bgra8(native_bgra);
+    } else {
+        m_renderer->render_to_rgba8(m_framebuffer.data());
+    }
 
     const auto& stats = m_renderer->get_last_frame_stats();
-    if (force_full_present) {
-        m_platform_window->present_rgba8(m_framebuffer.data(), w, h);
-    } else if (stats.dirty_tiles > 0) {
-        uint32_t dirty_x = 0, dirty_y = 0, dirty_w = w, dirty_h = h;
-        if (m_renderer->get_last_dirty_bounds(dirty_x, dirty_y, dirty_w, dirty_h)) {
-            m_platform_window->present_rgba8_region(m_framebuffer.data(), w, h, dirty_x, dirty_y, dirty_w, dirty_h);
+    auto present_region = [&](uint32_t px, uint32_t py, uint32_t pw, uint32_t ph) {
+        if (native_bgra) {
+            m_platform_window->present_native_bgra8_region(w, h, px, py, pw, ph);
         } else {
-            m_platform_window->present_rgba8(m_framebuffer.data(), w, h);
+            m_platform_window->present_rgba8_region(m_framebuffer.data(), w, h, px, py, pw, ph);
+        }
+    };
+    if (force_full_present) {
+        present_region(0, 0, w, h);
+    } else if (stats.dirty_tiles > 0 || did_scroll_blit) {
+        uint32_t dirty_x = 0, dirty_y = 0, dirty_w = w, dirty_h = h;
+        const bool has_dirty = m_renderer->get_last_dirty_bounds(dirty_x, dirty_y, dirty_w, dirty_h);
+        if (has_dirty && did_scroll_blit) {
+            const uint32_t x0 = std::min(dirty_x, sb_x);
+            const uint32_t y0 = std::min(dirty_y, sb_y);
+            const uint32_t x1 = std::max(dirty_x + dirty_w, sb_x + sb_w);
+            const uint32_t y1 = std::max(dirty_y + dirty_h, sb_y + sb_h);
+            present_region(x0, y0, x1 - x0, y1 - y0);
+        } else if (did_scroll_blit) {
+            present_region(sb_x, sb_y, sb_w, sb_h);
+        } else if (has_dirty) {
+            present_region(dirty_x, dirty_y, dirty_w, dirty_h);
+        } else {
+            present_region(0, 0, w, h);
         }
     }
 }
@@ -17788,7 +19707,7 @@ void Window::handle_platform_event(const PlatformEvent& pe_in) {
         if (route_titlebar_event(pe, tb_h)) return;
     }
 
-    const Vec2 client_pos{pe.position.x, pe.position.y - tb_h};
+    const Vec2 client_pos{pe.position.x - m_popup_content_pad, pe.position.y - tb_h - m_popup_content_pad};
 
     auto make_pointer_ev = [&](PlatformEventType t) {
         PointerEvent ev(t, client_pos, pe.button, pe.modifiers, pe.delta);
@@ -22609,6 +24528,7 @@ namespace ktui {
 
 RenderChart::RenderChart() noexcept
     : m_style(StyleRegistry::create<IChartStyle, FluentChartStyle>()) {
+    set_repaint_boundary(true); // 独立重绘边界：实时图表刷新不污染祖先 m_needs_paint，支持路线 1-A 直通刷新
     on_pointer_enter = [this](PointerEvent& ev) {
         m_hovered = true;
         m_hover_pos = ev.local_position;
@@ -22621,10 +24541,60 @@ RenderChart::RenderChart() noexcept
     };
     on_pointer_exit = [this](PointerEvent&) {
         m_hovered = false;
+        m_panning = false;
         if (m_style) {
             m_style->on_hover_exit(*this);
         }
         mark_needs_paint();
+    };
+    on_pointer_scroll = [this](PointerEvent& ev) {
+        if (!m_data.interactive_zoom || size().x <= 1.0f) return;
+        const float span = m_view_x_max - m_view_x_min;
+        const float factor = (ev.delta.y > 0.0f) ? 0.82f : 1.22f;
+        const float new_span = std::clamp(span * factor, 0.002f, 1.0f);
+        const float anchor = std::clamp(ev.local_position.x / size().x, 0.0f, 1.0f);
+        const float center = m_view_x_min + anchor * span;
+        float nmin = center - anchor * new_span;
+        float nmax = nmin + new_span;
+        if (nmin < 0.0f) { nmax -= nmin; nmin = 0.0f; }
+        if (nmax > 1.0f) { nmin -= (nmax - 1.0f); nmax = 1.0f; }
+        m_view_x_min = std::clamp(nmin, 0.0f, 1.0f);
+        m_view_x_max = std::clamp(nmax, m_view_x_min + 0.002f, 1.0f);
+        if (m_style) m_style->on_plot_invalidated();
+        mark_needs_paint();
+        ev.stop_propagation();
+    };
+    on_pointer_down = [this](PointerEvent& ev) {
+        if (!m_data.interactive_zoom) return;
+        if (ev.button == PointerButton::Secondary) {
+            reset_zoom();
+            ev.stop_propagation();
+            return;
+        }
+        if (ev.button == PointerButton::Primary && (m_view_x_max - m_view_x_min) < 0.999f) {
+            m_panning = true;
+            m_pan_start_x = ev.local_position.x;
+            m_pan_start_vmin = m_view_x_min;
+            m_pan_start_vmax = m_view_x_max;
+            ev.stop_propagation();
+        }
+    };
+    on_pointer_move = [this](PointerEvent& ev) {
+        if (!m_panning || size().x <= 1.0f) return;
+        const float span = m_pan_start_vmax - m_pan_start_vmin;
+        const float dx_norm = (ev.local_position.x - m_pan_start_x) / size().x;
+        float nmin = m_pan_start_vmin - dx_norm * span;
+        float nmax = nmin + span;
+        if (nmin < 0.0f) { nmax -= nmin; nmin = 0.0f; }
+        if (nmax > 1.0f) { nmin -= (nmax - 1.0f); nmax = 1.0f; }
+        m_view_x_min = std::clamp(nmin, 0.0f, 1.0f);
+        m_view_x_max = std::clamp(nmax, m_view_x_min + 0.002f, 1.0f);
+        if (m_style) m_style->on_plot_invalidated();
+        mark_needs_paint();
+        ev.stop_propagation();
+    };
+    on_pointer_up = [this](PointerEvent&) {
+        m_panning = false;
     };
 }
 
@@ -22713,9 +24683,18 @@ void RenderChart::perform_layout() {
 void RenderChart::push_stream_sample(size_t series_idx, float value, size_t max_points) {
     if (series_idx >= m_data.series.size()) return;
     auto& vals = m_data.series[series_idx].values();
-    vals.push_back(value);
-    if (max_points >= 2 && vals.size() > max_points) {
-        vals.erase(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(vals.size() - max_points));
+    if (max_points >= 2 && vals.size() >= max_points) {
+        const size_t shift = vals.size() - max_points + 1u;
+        if (shift < vals.size()) {
+            std::memmove(vals.data(), vals.data() + shift, (vals.size() - shift) * sizeof(float));
+        }
+        vals.resize(max_points);
+        vals.back() = value;
+    } else {
+        vals.push_back(value);
+    }
+    if (series_idx == 0u) {
+        ++m_stream_seq;
     }
     if (m_style) {
         m_style->on_series_will_change(m_data, false);
@@ -22726,13 +24705,16 @@ void RenderChart::push_stream_sample(size_t series_idx, float value, size_t max_
 void RenderChart::paint(PaintContext& ctx) {
     if (m_data.live && m_data.on_tick && !ctx.is_invisible()) {
         const auto now = std::chrono::steady_clock::now();
-        float dt = 1.0f / 60.0f;
-        if (m_has_live_tick) {
-            dt = std::clamp(std::chrono::duration<float>(now - m_last_live_tick).count(), 0.0005f, 0.25f);
+        // 若本帧已先由 try_direct_cpu_repaint 推进过 on_tick（例如文本读数标脏回退全帧），跳过重复推进避免双 tick 抖动
+        const float elapsed = m_has_live_tick
+            ? std::chrono::duration<float>(now - m_last_live_tick).count()
+            : (1.0f / 60.0f);
+        if (!m_has_live_tick || elapsed >= 0.0005f) {
+            const float dt = std::clamp(elapsed, 0.0005f, 0.25f);
+            m_last_live_tick = now;
+            m_has_live_tick = true;
+            m_data.on_tick(*this, dt);
         }
-        m_last_live_tick = now;
-        m_has_live_tick = true;
-        m_data.on_tick(*this, dt);
         mark_needs_paint();
     } else {
         m_has_live_tick = false;
@@ -22747,9 +24729,63 @@ void RenderChart::paint(PaintContext& ctx) {
     st.hover_pos = m_hover_pos;
     st.stream_scroll_active = m_stream_scroll_active;
     st.stream_scroll_phase = m_stream_scroll_phase;
+    st.stream_seq = m_stream_seq;
+    st.view_x_min = m_view_x_min;
+    st.view_x_max = m_view_x_max;
 
     const Theme& theme = ThemeContext::current();
     m_style->paint(ctx, size(), m_data, st, theme, *this);
+
+    Rect direct_rect{};
+    const bool direct_streaming = (m_data.live && m_data.on_tick) || m_stream_scroll_active;
+    if (direct_streaming && !m_hovered && m_style->direct_plot_rect(direct_rect)) {
+        ctx.register_direct_repaint_candidate(this, direct_rect);
+    }
+}
+
+bool RenderChart::try_direct_cpu_repaint(
+    uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+    float render_scale,
+    const Rect& screen_plot_px,
+    const Rect& clip_px,
+    uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+    uint32_t& out_dirty_w, uint32_t& out_dirty_h)
+{
+    const bool live_tick = (m_data.live && m_data.on_tick);
+    const bool external_stream = m_stream_scroll_active;
+    if (!m_style || (!live_tick && !external_stream) || m_hovered) return false;
+    if (live_tick) {
+        const auto now = std::chrono::steady_clock::now();
+        float dt = 1.0f / 60.0f;
+        if (m_has_live_tick) {
+            dt = std::clamp(std::chrono::duration<float>(now - m_last_live_tick).count(), 0.0005f, 0.25f);
+        }
+        m_last_live_tick = now;
+        m_has_live_tick = true;
+        m_data.on_tick(*this, dt);
+    }
+
+    ChartInteractiveState st{};
+    st.is_hovered = m_hovered;
+    st.hover_pos = m_hover_pos;
+    st.stream_scroll_active = m_stream_scroll_active;
+    st.stream_scroll_phase = m_stream_scroll_phase;
+    st.stream_seq = m_stream_seq;
+    st.view_x_min = m_view_x_min;
+    st.view_x_max = m_view_x_max;
+
+    const Theme& theme = ThemeContext::current();
+    const bool ok = m_style->direct_repaint_plot_bgra8(
+        dst_bgra, fb_w, fb_h, render_scale, screen_plot_px, clip_px,
+        m_data, st, theme, out_dirty_x, out_dirty_y, out_dirty_w, out_dirty_h);
+    if (ok) {
+        if (live_tick) {
+            mark_needs_paint(); // 预约下一帧继续直通推进
+        } else {
+            clear_needs_paint(); // 外部节拍驱动：消费本次脏标，等待下一次 phase 更新
+        }
+    }
+    return ok;
 }
 
 } // namespace ktui
@@ -22874,10 +24910,11 @@ Path build_smooth_spline(const std::vector<PointF>& pts, bool close_to_base = fa
 void blend_chart_mask(std::vector<uint8_t>& rgba, uint32_t stride_w, uint32_t clip_w, uint32_t clip_h,
                       const kernetile::fx::PathRasterMask& mask, Color color) {
     if (mask.width == 0 || mask.height == 0 || mask.r8_alpha.empty() || color.a <= 0.001f) return;
-    const uint8_t sr = static_cast<uint8_t>(std::clamp(std::lround(color.r * 255.0f), 0L, 255L));
-    const uint8_t sg = static_cast<uint8_t>(std::clamp(std::lround(color.g * 255.0f), 0L, 255L));
-    const uint8_t sb = static_cast<uint8_t>(std::clamp(std::lround(color.b * 255.0f), 0L, 255L));
-    const float src_a_base = std::clamp(color.a, 0.0f, 1.0f);
+    const uint32_t sr = static_cast<uint32_t>(std::clamp(std::lround(color.r * 255.0f), 0L, 255L));
+    const uint32_t sg = static_cast<uint32_t>(std::clamp(std::lround(color.g * 255.0f), 0L, 255L));
+    const uint32_t sb = static_cast<uint32_t>(std::clamp(std::lround(color.b * 255.0f), 0L, 255L));
+    const uint32_t sa_base = static_cast<uint32_t>(std::clamp(std::lround(color.a * 256.0f), 0L, 256L));
+    if (sa_base == 0u) return;
 
     const int32_t x_start = std::max<int32_t>(0, -mask.offset_x);
     const int32_t y_start = std::max<int32_t>(0, -mask.offset_y);
@@ -22889,19 +24926,602 @@ void blend_chart_mask(std::vector<uint8_t>& rgba, uint32_t stride_w, uint32_t cl
         const uint8_t* mrow = mask.r8_alpha.data() + static_cast<size_t>(my) * mask.width;
         uint8_t* drow = rgba.data() + (static_cast<size_t>(my + mask.offset_y) * stride_w) * 4u;
         for (int32_t mx = x_start; mx < x_end; ++mx) {
-            const uint8_t ma = mrow[mx];
-            if (ma == 0) continue;
+            const uint32_t ma = mrow[mx];
+            if (ma == 0u) continue;
+            const uint32_t sa = (ma * sa_base + 128u) >> 8; // 0..255
+            if (sa == 0u) continue;
             uint8_t* dst = drow + static_cast<size_t>(mx + mask.offset_x) * 4u;
-            const float sa = (static_cast<float>(ma) / 255.0f) * src_a_base;
-            const float da = static_cast<float>(dst[3]) / 255.0f;
-            const float out_a = sa + da * (1.0f - sa);
-            if (out_a > 1e-4f) {
-                const float inv_oa = 1.0f / out_a;
-                const float w_dst = da * (1.0f - sa);
-                dst[0] = static_cast<uint8_t>(std::clamp(std::lround((sr * sa + dst[0] * w_dst) * inv_oa), 0L, 255L));
-                dst[1] = static_cast<uint8_t>(std::clamp(std::lround((sg * sa + dst[1] * w_dst) * inv_oa), 0L, 255L));
-                dst[2] = static_cast<uint8_t>(std::clamp(std::lround((sb * sa + dst[2] * w_dst) * inv_oa), 0L, 255L));
-                dst[3] = static_cast<uint8_t>(std::clamp(std::lround(out_a * 255.0f), 0L, 255L));
+            const uint32_t da = dst[3];
+            if (da == 0u || sa == 255u) {
+                // 空白背景首次写入或完全不透明覆盖：零除法直接赋值
+                dst[0] = static_cast<uint8_t>(sr);
+                dst[1] = static_cast<uint8_t>(sg);
+                dst[2] = static_cast<uint8_t>(sb);
+                dst[3] = static_cast<uint8_t>(sa);
+                continue;
+            }
+            const uint32_t inv_sa = 255u - sa;
+            const uint32_t w_dst = (da * inv_sa + 127u) / 255u;
+            const uint32_t out_a = sa + w_dst;
+            if (out_a > 0u) {
+                const uint32_t half_oa = out_a >> 1;
+                dst[0] = static_cast<uint8_t>((sr * sa + dst[0] * w_dst + half_oa) / out_a);
+                dst[1] = static_cast<uint8_t>((sg * sa + dst[1] * w_dst + half_oa) / out_a);
+                dst[2] = static_cast<uint8_t>((sb * sa + dst[2] * w_dst + half_oa) / out_a);
+                dst[3] = static_cast<uint8_t>(std::min<uint32_t>(255u, out_a));
+            }
+        }
+    }
+}
+
+// 1D 按列垂直扫描填充单值曲线面积 (免通用多边形扫描线光栅，速度提升 ~20x)
+void fill_spline_area_1d(std::vector<uint8_t>& rgba, uint32_t stride_w, uint32_t pw, uint32_t ph,
+                         const std::vector<PointF>& local_pts, float local_base_y, float rs, Color color) {
+    const size_t n = local_pts.size();
+    if (n < 2 || pw == 0 || ph == 0 || color.a <= 0.001f) return;
+    const uint32_t sr = static_cast<uint32_t>(std::clamp(std::lround(color.r * 255.0f), 0L, 255L));
+    const uint32_t sg = static_cast<uint32_t>(std::clamp(std::lround(color.g * 255.0f), 0L, 255L));
+    const uint32_t sb = static_cast<uint32_t>(std::clamp(std::lround(color.b * 255.0f), 0L, 255L));
+    const uint32_t sa_full = static_cast<uint32_t>(std::clamp(std::lround(color.a * 255.0f), 0L, 255L));
+    if (sa_full == 0u) return;
+
+    const float inv_rs = 1.0f / std::max(0.01f, rs);
+    const float base_px = std::clamp(local_base_y * rs, 0.0f, static_cast<float>(ph));
+    const float x_first = local_pts.front().x;
+    const float x_last = local_pts.back().x;
+    const float span_x = x_last - x_first;
+    if (span_x <= 1e-4f) return;
+
+    const uint32_t x0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(x_first * rs)), 0, static_cast<int32_t>(pw)));
+    const uint32_t x1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(x_last * rs)), 0, static_cast<int32_t>(pw)));
+    if (x0 >= x1) return;
+
+    const float step_x = span_x / static_cast<float>(n - 1);
+    const float inv_step = (step_x > 1e-4f) ? (1.0f / step_x) : 0.0f;
+
+    auto blend_px = [&](uint8_t* dst, uint32_t sa) noexcept {
+        if (sa == 0u) return;
+        const uint32_t da = dst[3];
+        if (da == 0u) {
+            dst[0] = static_cast<uint8_t>(sr);
+            dst[1] = static_cast<uint8_t>(sg);
+            dst[2] = static_cast<uint8_t>(sb);
+            dst[3] = static_cast<uint8_t>(sa);
+            return;
+        }
+        const uint32_t w_dst = (da * (255u - sa) + 127u) / 255u;
+        const uint32_t out_a = sa + w_dst;
+        if (out_a > 0u) {
+            const uint32_t half_oa = out_a >> 1;
+            dst[0] = static_cast<uint8_t>((sr * sa + dst[0] * w_dst + half_oa) / out_a);
+            dst[1] = static_cast<uint8_t>((sg * sa + dst[1] * w_dst + half_oa) / out_a);
+            dst[2] = static_cast<uint8_t>((sb * sa + dst[2] * w_dst + half_oa) / out_a);
+            dst[3] = static_cast<uint8_t>(std::min<uint32_t>(255u, out_a));
+        }
+    };
+
+    for (uint32_t px = x0; px < x1; ++px) {
+        const float lx = (static_cast<float>(px) + 0.5f) * inv_rs;
+        const float fidx = std::clamp((lx - x_first) * inv_step, 0.0f, static_cast<float>(n - 1));
+        const size_t i1 = std::min(n - 1, static_cast<size_t>(std::floor(fidx)));
+        const size_t i2 = std::min(n - 1, i1 + 1);
+        const size_t i0 = (i1 > 0) ? (i1 - 1) : i1;
+        const size_t i3 = std::min(n - 1, i2 + 1);
+        const float t = fidx - static_cast<float>(i1);
+        const float t2 = t * t;
+        const float t3 = t2 * t;
+        const float y0 = local_pts[i0].y, y1 = local_pts[i1].y, y2 = local_pts[i2].y, y3 = local_pts[i3].y;
+        float ly = 0.5f * ((2.0f * y1) + (-y0 + y2) * t + (2.0f * y0 - 5.0f * y1 + 4.0f * y2 - y3) * t2 + (-y0 + 3.0f * y1 - 3.0f * y2 + y3) * t3);
+        ly = std::clamp(ly, std::min(y1, y2), std::max(y1, y2));
+        const float y_px = std::clamp(ly * rs, 0.0f, static_cast<float>(ph));
+
+        const float top_f = std::min(y_px, base_px);
+        const float bot_f = std::max(y_px, base_px);
+        if (bot_f - top_f <= 0.25f) continue;
+
+        const uint32_t py_start = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(top_f)), 0, static_cast<int32_t>(ph)));
+        const uint32_t py_end = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(bot_f)), 0, static_cast<int32_t>(ph)));
+        for (uint32_t py = py_start; py < py_end; ++py) {
+            const float cov = std::clamp(std::min(static_cast<float>(py + 1u), bot_f) - std::max(static_cast<float>(py), top_f), 0.0f, 1.0f);
+            const uint32_t sa = (cov >= 0.999f) ? sa_full : static_cast<uint32_t>(sa_full * cov + 0.5f);
+            blend_px(rgba.data() + (static_cast<size_t>(py) * stride_w + px) * 4u, sa);
+        }
+    }
+}
+
+// 新一代微秒级 1D 像素列归约 + 解析垂直距离 AA 图表光栅内核
+// 抛弃通用 VectorPath / 几百个 UI 图元，复杂度锁定在屏幕渲染列数 (增量滚动时仅重绘最右侧 Δx 列)
+void blend_straight_rgba_px(uint8_t* dst, uint32_t sr, uint32_t sg, uint32_t sb, uint32_t sa) noexcept {
+    if (sa == 0u) return;
+    const uint32_t da = dst[3];
+    if (da == 0u || sa == 255u) {
+        dst[0] = static_cast<uint8_t>(sr);
+        dst[1] = static_cast<uint8_t>(sg);
+        dst[2] = static_cast<uint8_t>(sb);
+        dst[3] = static_cast<uint8_t>(sa);
+        return;
+    }
+    const uint32_t inv_sa = 255u - sa;
+    const uint32_t w_dst = (da * inv_sa + 127u) / 255u;
+    const uint32_t out_a = sa + w_dst;
+    if (out_a > 0u) {
+        const uint32_t half_oa = out_a >> 1;
+        dst[0] = static_cast<uint8_t>((sr * sa + dst[0] * w_dst + half_oa) / out_a);
+        dst[1] = static_cast<uint8_t>((sg * sa + dst[1] * w_dst + half_oa) / out_a);
+        dst[2] = static_cast<uint8_t>((sb * sa + dst[2] * w_dst + half_oa) / out_a);
+        dst[3] = static_cast<uint8_t>(std::min<uint32_t>(255u, out_a));
+    }
+}
+
+inline void blend_opaque_bgra_px(uint8_t* dst, uint32_t sr, uint32_t sg, uint32_t sb, uint32_t sa) noexcept {
+    if (sa == 0u) return;
+    if (sa == 255u) {
+        dst[0] = static_cast<uint8_t>(sb);
+        dst[1] = static_cast<uint8_t>(sg);
+        dst[2] = static_cast<uint8_t>(sr);
+        dst[3] = 255u;
+        return;
+    }
+    const uint32_t inv_sa = 255u - sa;
+    dst[0] = static_cast<uint8_t>(((sb * sa + static_cast<uint32_t>(dst[0]) * inv_sa + 128u) * 257u) >> 16);
+    dst[1] = static_cast<uint8_t>(((sg * sa + static_cast<uint32_t>(dst[1]) * inv_sa + 128u) * 257u) >> 16);
+    dst[2] = static_cast<uint8_t>(((sr * sa + static_cast<uint32_t>(dst[2]) * inv_sa + 128u) * 257u) >> 16);
+    dst[3] = 255u;
+}
+
+// Fritsch-Carlson (PCHIP) 保形单调三次 Hermite 样条切线预计算：
+// 极值点切线平滑归零、C1 连续、单调区间绝不过冲、彻底消除硬 clamp 产生的拐角折痕
+void compute_monotone_slopes(const std::vector<float>& vals, std::vector<float>& slopes) {
+    const size_t n = vals.size();
+    slopes.resize(n);
+    if (n < 2) {
+        if (n == 1) slopes[0] = 0.0f;
+        return;
+    }
+    auto safe_v = [&](size_t idx) noexcept -> float {
+        const float v = vals[idx];
+        return std::isfinite(v) ? v : 0.0f;
+    };
+    if (n == 2) {
+        const float d = safe_v(1) - safe_v(0);
+        slopes[0] = d;
+        slopes[1] = d;
+        return;
+    }
+    float d_prev = safe_v(1) - safe_v(0);
+    slopes[0] = d_prev;
+    for (size_t i = 1; i + 1 < n; ++i) {
+        const float d_next = safe_v(i + 1) - safe_v(i);
+        if (d_prev * d_next <= 0.0f) {
+            slopes[i] = 0.0f;
+        } else {
+            // 调和平均保证单调性与 C1 柔顺过渡
+            slopes[i] = (2.0f * d_prev * d_next) / (d_prev + d_next);
+        }
+        d_prev = d_next;
+    }
+    slopes[n - 1] = d_prev;
+}
+
+inline float eval_hermite(float v1, float v2, float m1, float m2, float t) noexcept {
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    const float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+    const float h10 = t3 - 2.0f * t2 + t;
+    const float h01 = -2.0f * t3 + 3.0f * t2;
+    const float h11 = t3 - t2;
+    return h00 * v1 + h10 * m1 + h01 * v2 + h11 * m2;
+}
+
+// 统一高精度混合光栅内核：
+// - 1D 垂直列面积填充 (带 1px 顶部抗锯齿)
+// - 2D Max-Coverage Capsule SDF 描边 (任意斜率/线宽绝对等宽、零断裂、自带完美 Round-Join、零接头双倍叠亮)
+// 同时支持直写 RGBA8 离屏缓冲 (dst_is_bgra=false) 与直写 BGRA8 原生帧缓冲 (dst_is_bgra=true)
+void rasterize_series_hybrid(
+    uint8_t* dst_buf,
+    uint32_t dst_stride_px,
+    int32_t dst_off_x,
+    int32_t dst_off_y,
+    bool dst_is_bgra,
+    uint32_t pw,
+    uint32_t ph,
+    uint32_t clip_x0,
+    uint32_t clip_y0,
+    uint32_t clip_x1,
+    uint32_t clip_y1,
+    const ChartSeries& s,
+    ChartType chart_type,
+    bool compact,
+    bool is_dark,
+    bool streaming_scroll,
+    float stream_phase,
+    float view_x_min,
+    float view_x_max,
+    float y_lo,
+    float y_span,
+    float base_px,
+    float rs,
+    Color col,
+    std::vector<uint8_t>& stroke_cov,
+    std::vector<float>& mono_slopes,
+    std::vector<PointF>& poly_pts)
+{
+    const auto& vals = s.values();
+    const size_t n = vals.size();
+    if (!dst_buf || n < 2 || pw == 0 || ph == 0) return;
+    clip_x1 = std::min(clip_x1, pw);
+    clip_y1 = std::min(clip_y1, ph);
+    if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) return;
+
+    const ChartSeriesKind resolved_kind = [&]() noexcept -> ChartSeriesKind {
+        if (s.kind() != ChartSeriesKind::Auto) return s.kind();
+        if (chart_type == ChartType::Scatter) return ChartSeriesKind::Scatter;
+        if (chart_type == ChartType::Step) return ChartSeriesKind::Step;
+        return (s.fill_area() || compact) ? ChartSeriesKind::Area : ChartSeriesKind::Line;
+    }();
+
+    const uint32_t sr = static_cast<uint32_t>(std::clamp(std::lround(col.r * 255.0f), 0L, 255L));
+    const uint32_t sg = static_cast<uint32_t>(std::clamp(std::lround(col.g * 255.0f), 0L, 255L));
+    const uint32_t sb = static_cast<uint32_t>(std::clamp(std::lround(col.b * 255.0f), 0L, 255L));
+    const uint32_t sa_stroke = static_cast<uint32_t>(std::clamp(std::lround(col.a * 255.0f), 0L, 255L));
+    const float fill_alpha = is_dark ? 0.17f : 0.14f;
+    const uint32_t sa_fill = static_cast<uint32_t>(std::clamp(std::lround(col.a * fill_alpha * 255.0f), 0L, 255L));
+    const float inv_y_span = 1.0f / std::max(1e-4f, y_span);
+    const float ph_f = static_cast<float>(ph);
+    const float pw_f = static_cast<float>(pw);
+    const float stroke_px = std::max(1.0f, (compact ? 1.15f : std::max(0.85f, s.stroke_width())) * rs);
+
+    auto blend_at = [&](uint32_t lx, uint32_t ly, uint32_t a) noexcept {
+        uint8_t* p = dst_buf + (static_cast<size_t>(static_cast<int32_t>(ly) + dst_off_y) * dst_stride_px +
+                                static_cast<size_t>(static_cast<int32_t>(lx) + dst_off_x)) * 4u;
+        if (dst_is_bgra) {
+            blend_opaque_bgra_px(p, sr, sg, sb, a);
+        } else {
+            blend_straight_rgba_px(p, sr, sg, sb, a);
+        }
+    };
+
+    auto map_val_y = [&](float v) noexcept -> float {
+        if (!std::isfinite(v)) v = y_lo;
+        const float norm = (v - y_lo) * inv_y_span;
+        return std::clamp(ph_f - norm * ph_f, 0.0f, ph_f);
+    };
+
+    // 水平参考警戒线图层
+    if (resolved_kind == ChartSeriesKind::ReferenceLine) {
+        const float y_ref = map_val_y(vals[0]);
+        const float half_w = 0.5f * stroke_px;
+        const uint32_t y0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(y_ref - half_w - 1.0f)), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+        const uint32_t y1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(y_ref + half_w + 1.0f)), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+        const float dash_on = std::max(2.0f, s.dash_length() * rs);
+        const float dash_off = std::max(2.0f, s.dash_gap() * rs);
+        const float dash_period = dash_on + dash_off;
+        for (uint32_t px = clip_x0; px < clip_x1; ++px) {
+            if (s.dashed() && std::fmod(static_cast<float>(px), dash_period) >= dash_on) continue;
+            for (uint32_t py = y0; py < y1; ++py) {
+                const float d = std::abs((static_cast<float>(py) + 0.5f) - y_ref);
+                const float cov = std::clamp(half_w + 0.5f - d, 0.0f, 1.0f);
+                if (cov <= 0.004f) continue;
+                const uint32_t a = (sa_stroke * static_cast<uint32_t>(cov * 256.0f + 0.5f)) >> 8;
+                blend_at(px, py, a);
+            }
+        }
+        return;
+    }
+
+    const float v_span = std::max(0.001f, view_x_max - view_x_min);
+    // 流式滚动在右边界外多保留 1 个预读采样点 (n-3)，确保滑入屏幕的最右区间 Fritsch-Carlson 切线已完全锁定，绝不因新点压入而抖动
+    const float max_fidx = static_cast<float>(
+        streaming_scroll ? ((n >= 4) ? (n - 3) : ((n >= 3) ? (n - 2) : (n - 1))) : (n - 1));
+    const float inv_pw = 1.0f / pw_f;
+
+    // 散点图层：解析圆盘 Stamp 绘制
+    if (resolved_kind == ChartSeriesKind::Scatter) {
+        const float r_px = std::max(2.2f, stroke_px * 1.85f);
+        const int32_t r_ceil = static_cast<int32_t>(std::ceil(r_px + 1.0f));
+        const size_t i_start = static_cast<size_t>(std::clamp(std::floor(view_x_min * max_fidx), 0.0f, static_cast<float>(n - 1)));
+        const size_t i_end = std::min(n, static_cast<size_t>(std::ceil(view_x_max * max_fidx)) + 1u);
+        for (size_t i = i_start; i < i_end; ++i) {
+            const float u_data = (streaming_scroll && n >= 3)
+                ? ((static_cast<float>(i) - stream_phase) / std::max(1.0f, max_fidx))
+                : (static_cast<float>(i) / std::max(1.0f, max_fidx));
+            const float u = (u_data - view_x_min) / v_span;
+            const float cx = u * pw_f;
+            if (cx + r_px < static_cast<float>(clip_x0) || cx - r_px > static_cast<float>(clip_x1)) continue;
+            const float cy = map_val_y(vals[i]);
+            const uint32_t x0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(cx)) - r_ceil, static_cast<int32_t>(clip_x0), static_cast<int32_t>(clip_x1)));
+            const uint32_t x1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cx)) + r_ceil, static_cast<int32_t>(clip_x0), static_cast<int32_t>(clip_x1)));
+            const uint32_t y0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(cy)) - r_ceil, static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+            const uint32_t y1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cy)) + r_ceil, static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+            for (uint32_t py = y0; py < y1; ++py) {
+                const float dy = (static_cast<float>(py) + 0.5f) - cy;
+                const float dy2 = dy * dy;
+                for (uint32_t px = x0; px < x1; ++px) {
+                    const float dx = (static_cast<float>(px) + 0.5f) - cx;
+                    const float dist = std::sqrt(dx * dx + dy2);
+                    const float cov = std::clamp(r_px + 0.5f - dist, 0.0f, 1.0f);
+                    if (cov <= 0.004f) continue;
+                    const uint32_t a = (sa_stroke * static_cast<uint32_t>(cov * 256.0f + 0.5f)) >> 8;
+                    blend_at(px, py, a);
+                }
+            }
+        }
+        return;
+    }
+
+    // 柱状叠加图层 (用于组合图：如柱状+折线)
+    if (resolved_kind == ChartSeriesKind::Bar) {
+        const float slot_w = (pw_f / std::max(1.0f, max_fidx * v_span));
+        const float bar_w = std::max(2.0f, std::min(24.0f * rs, slot_w * 0.58f));
+        const size_t i_start = static_cast<size_t>(std::clamp(std::floor(view_x_min * max_fidx), 0.0f, static_cast<float>(n - 1)));
+        const size_t i_end = std::min(n, static_cast<size_t>(std::ceil(view_x_max * max_fidx)) + 1u);
+        for (size_t i = i_start; i < i_end; ++i) {
+            const float u_data = static_cast<float>(i) / std::max(1.0f, max_fidx);
+            const float cx = ((u_data - view_x_min) / v_span) * pw_f;
+            const uint32_t x0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(cx - bar_w * 0.5f)), static_cast<int32_t>(clip_x0), static_cast<int32_t>(clip_x1)));
+            const uint32_t x1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cx + bar_w * 0.5f)), static_cast<int32_t>(clip_x0), static_cast<int32_t>(clip_x1)));
+            if (x0 >= x1) continue;
+            const float yv = map_val_y(vals[i]);
+            const uint32_t y0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(std::min(yv, base_px))), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+            const uint32_t y1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(std::max(yv, base_px))), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+            const uint32_t bar_a = sa_fill > 0u ? std::min<uint32_t>(255u, sa_fill * 3u) : sa_stroke;
+            for (uint32_t py = y0; py < y1; ++py) {
+                for (uint32_t px = x0; px < x1; ++px) {
+                    blend_at(px, py, bar_a);
+                }
+            }
+        }
+        return;
+    }
+
+    const bool do_fill = (resolved_kind == ChartSeriesKind::Area || s.fill_area() || compact) && sa_fill > 0u;
+    const bool is_step = (resolved_kind == ChartSeriesKind::Step);
+    const bool use_smooth = !is_step && !compact && (chart_type == ChartType::Waveform);
+    const float samples_per_px = (v_span * max_fidx) * inv_pw;
+
+    // 1. 海量大数据自动像素列 Min/Max 归约管线 (10万~100万点恒定 ~0.15 ms)
+    if (samples_per_px > 2.0f) {
+        const float half_w = 0.5f * stroke_px;
+        for (uint32_t px = clip_x0; px < clip_x1; ++px) {
+            const float u0 = view_x_min + (static_cast<float>(px) * inv_pw) * v_span;
+            const float u1 = view_x_min + (static_cast<float>(px + 1u) * inv_pw) * v_span;
+            const float f0 = u0 * max_fidx + (streaming_scroll ? stream_phase : 0.0f);
+            const float f1 = u1 * max_fidx + (streaming_scroll ? stream_phase : 0.0f);
+            const size_t i0 = static_cast<size_t>(std::clamp(std::floor(f0), 0.0f, static_cast<float>(n - 1)));
+            const size_t i1 = static_cast<size_t>(std::clamp(std::ceil(f1), 0.0f, static_cast<float>(n - 1)));
+            float vmin = vals[i0], vmax = vals[i0];
+            for (size_t i = i0 + 1u; i <= i1; ++i) {
+                const float v = vals[i];
+                if (v < vmin) vmin = v;
+                if (v > vmax) vmax = v;
+            }
+            const float y_top = map_val_y(vmax);
+            const float y_bot = map_val_y(vmin);
+            if (do_fill) {
+                const uint32_t fy0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(std::min(y_bot, base_px))), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+                const uint32_t fy1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(std::max(y_bot, base_px))), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+                for (uint32_t py = fy0; py < fy1; ++py) {
+                    blend_at(px, py, sa_fill);
+                }
+            }
+            const uint32_t sy0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(y_top - half_w - 1.0f)), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+            const uint32_t sy1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(y_bot + half_w + 1.0f)), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+            for (uint32_t py = sy0; py < sy1; ++py) {
+                const float yc = static_cast<float>(py) + 0.5f;
+                const float d = (yc < y_top) ? (y_top - yc) : ((yc > y_bot) ? (yc - y_bot) : 0.0f);
+                const float cov = std::clamp(half_w + 0.5f - d, 0.0f, 1.0f);
+                if (cov <= 0.004f) continue;
+                const uint32_t a = (sa_stroke * static_cast<uint32_t>(cov * 256.0f + 0.5f)) >> 8;
+                blend_at(px, py, a);
+            }
+        }
+        return;
+    }
+
+    if (use_smooth) {
+        compute_monotone_slopes(vals, mono_slopes);
+    }
+
+    auto eval_y_at_fidx = [&](float fidx) noexcept -> float {
+        const float cf = std::clamp(fidx, 0.0f, static_cast<float>(n - 1));
+        const size_t i1 = std::min(n - 1, static_cast<size_t>(cf));
+        if (is_step) {
+            return map_val_y(vals[i1]);
+        }
+        const size_t i2 = std::min(n - 1, i1 + 1u);
+        const float t = cf - static_cast<float>(i1);
+        const float v1 = std::isfinite(vals[i1]) ? vals[i1] : y_lo;
+        const float v2 = std::isfinite(vals[i2]) ? vals[i2] : v1;
+        if (!use_smooth) {
+            return map_val_y(v1 + (v2 - v1) * t);
+        }
+        return map_val_y(eval_hermite(v1, v2, mono_slopes[i1], mono_slopes[i2], t));
+    };
+
+    // 2A. 1D 垂直面积填充 (每列独立区间 + 1px 顶部亚像素抗锯齿)
+    if (do_fill) {
+        const float phase_off = streaming_scroll ? stream_phase : 0.0f;
+        for (uint32_t px = clip_x0; px < clip_x1; ++px) {
+            const float u_data = view_x_min + ((static_cast<float>(px) + 0.5f) * inv_pw) * v_span;
+            const float cur_y = eval_y_at_fidx(u_data * max_fidx + phase_off);
+            const float top_f = std::min(cur_y, base_px);
+            const float bot_f = std::max(cur_y, base_px);
+            const uint32_t y_start = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(top_f)), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+            const uint32_t y_end = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(bot_f)), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+            for (uint32_t py = y_start; py < y_end; ++py) {
+                const float py0 = static_cast<float>(py);
+                const float py1 = py0 + 1.0f;
+                const float ov = std::min(bot_f, py1) - std::max(top_f, py0);
+                if (ov <= 0.004f) continue;
+                const uint32_t a = (ov >= 0.996f) ? sa_fill : ((sa_fill * static_cast<uint32_t>(ov * 256.0f + 0.5f)) >> 8);
+                blend_at(px, py, a);
+            }
+        }
+    }
+
+    // 2B. 构建精确 2D 折线顶点链 (单调保形三次样条自适应细分 / 折线 / 阶梯)
+    poly_pts.clear();
+    const float phase_off = streaming_scroll ? stream_phase : 0.0f;
+    const float inv_v_span = 1.0f / v_span;
+    const float inv_max_fidx = 1.0f / std::max(1.0f, max_fidx);
+    auto fidx_to_x = [&](float fidx) noexcept -> float {
+        const float u_data = (fidx - phase_off) * inv_max_fidx;
+        return ((u_data - view_x_min) * inv_v_span) * pw_f;
+    };
+
+    const float f_vis_min = view_x_min * max_fidx + phase_off;
+    const float f_vis_max = view_x_max * max_fidx + phase_off;
+    const size_t idx_begin = (f_vis_min > 1.0f) ? static_cast<size_t>(std::floor(f_vis_min)) : 0u;
+    const size_t idx_end = std::min(n - 1u, static_cast<size_t>(std::ceil(f_vis_max)) + 1u);
+
+    if (idx_begin < idx_end) {
+        if (is_step) {
+            poly_pts.reserve((idx_end - idx_begin + 1u) * 2u);
+            float prev_y_s = map_val_y(vals[idx_begin]);
+            poly_pts.push_back(PointF{fidx_to_x(static_cast<float>(idx_begin)), prev_y_s});
+            for (size_t i = idx_begin + 1u; i <= idx_end; ++i) {
+                const float x = fidx_to_x(static_cast<float>(i));
+                const float y = map_val_y(vals[i]);
+                poly_pts.push_back(PointF{x, prev_y_s});
+                poly_pts.push_back(PointF{x, y});
+                prev_y_s = y;
+            }
+        } else if (!use_smooth) {
+            poly_pts.reserve(idx_end - idx_begin + 1u);
+            for (size_t i = idx_begin; i <= idx_end; ++i) {
+                poly_pts.push_back(PointF{fidx_to_x(static_cast<float>(i)), map_val_y(vals[i])});
+            }
+        } else {
+            const float px_per_sample = pw_f / std::max(1.0f, v_span * max_fidx);
+            const int sub_steps = std::clamp(static_cast<int>(std::ceil(px_per_sample / 2.5f)), 1, 16);
+            poly_pts.reserve((idx_end - idx_begin) * static_cast<size_t>(sub_steps) + 1u);
+            poly_pts.push_back(PointF{fidx_to_x(static_cast<float>(idx_begin)), map_val_y(vals[idx_begin])});
+            const float inv_sub = 1.0f / static_cast<float>(sub_steps);
+            for (size_t i = idx_begin; i < idx_end; ++i) {
+                const float v1 = std::isfinite(vals[i]) ? vals[i] : y_lo;
+                const float v2 = std::isfinite(vals[i + 1u]) ? vals[i + 1u] : v1;
+                const float m1 = mono_slopes[i];
+                const float m2 = mono_slopes[i + 1u];
+                const float fi = static_cast<float>(i);
+                for (int k = 1; k <= sub_steps; ++k) {
+                    const float t = static_cast<float>(k) * inv_sub;
+                    const float x = fidx_to_x(fi + t);
+                    const float y = map_val_y(eval_hermite(v1, v2, m1, m2, t));
+                    poly_pts.push_back(PointF{x, y});
+                }
+            }
+        }
+    }
+
+    if (poly_pts.size() < 2u) return;
+
+    // 2C. 精确 2D Max-Coverage Capsule SDF 描边 (零断裂、全角度恒定线宽、完美 Round-Join)
+    const size_t cov_size = static_cast<size_t>(pw) * ph;
+    if (stroke_cov.size() < cov_size) {
+        stroke_cov.assign(cov_size, 0u);
+    }
+
+    const float half_w = 0.5f * stroke_px;
+    constexpr float kAaHalf = 0.55f; // 1.1px 柔顺对称滤波带，确保水平/斜线等宽且无锯齿
+    constexpr float kInvAa = 1.0f / (2.0f * kAaHalf);
+    const float outer_r = half_w + kAaHalf;
+    const float outer_r_sq = outer_r * outer_r;
+    const float reach = outer_r + 0.5f;
+
+    uint32_t dirty_y0 = clip_y1;
+    uint32_t dirty_y1 = clip_y0;
+
+    auto stamp_capsule = [&](float x0, float y0, float x1, float y1) noexcept {
+        const float seg_min_x = std::min(x0, x1) - reach;
+        const float seg_max_x = std::max(x0, x1) + reach;
+        const float seg_min_y = std::min(y0, y1) - reach;
+        const float seg_max_y = std::max(y0, y1) + reach;
+        if (seg_max_x <= static_cast<float>(clip_x0) || seg_min_x >= static_cast<float>(clip_x1) ||
+            seg_max_y <= static_cast<float>(clip_y0) || seg_min_y >= static_cast<float>(clip_y1)) {
+            return;
+        }
+        const uint32_t bx0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(seg_min_x)), static_cast<int32_t>(clip_x0), static_cast<int32_t>(clip_x1)));
+        const uint32_t bx1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(seg_max_x)), static_cast<int32_t>(clip_x0), static_cast<int32_t>(clip_x1)));
+        const uint32_t by0 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::floor(seg_min_y)), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+        const uint32_t by1 = static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(std::ceil(seg_max_y)), static_cast<int32_t>(clip_y0), static_cast<int32_t>(clip_y1)));
+        if (bx0 >= bx1 || by0 >= by1) return;
+
+        dirty_y0 = std::min(dirty_y0, by0);
+        dirty_y1 = std::max(dirty_y1, by1);
+
+        const float vx = x1 - x0;
+        const float vy = y1 - y0;
+        const float len_sq = vx * vx + vy * vy;
+        const float inv_len_sq = (len_sq > 1e-6f) ? (1.0f / len_sq) : 0.0f;
+
+        for (uint32_t py = by0; py < by1; ++py) {
+            const float pcy = static_cast<float>(py) + 0.5f - y0;
+            uint8_t* cov_row = stroke_cov.data() + static_cast<size_t>(py) * pw;
+            for (uint32_t px = bx0; px < bx1; ++px) {
+                const float pcx = static_cast<float>(px) + 0.5f - x0;
+                const float t = std::clamp((pcx * vx + pcy * vy) * inv_len_sq, 0.0f, 1.0f);
+                const float dx = pcx - t * vx;
+                const float dy = pcy - t * vy;
+                const float d_sq = dx * dx + dy * dy;
+                if (d_sq >= outer_r_sq) continue;
+                const float d = std::sqrt(d_sq);
+                const float cov = std::clamp((outer_r - d) * kInvAa, 0.0f, 1.0f);
+                const uint8_t c8 = static_cast<uint8_t>(cov * 255.0f + 0.5f);
+                if (c8 > cov_row[px]) {
+                    cov_row[px] = c8;
+                }
+            }
+        }
+    };
+
+    const bool is_dashed = s.dashed();
+    const float dash_on = std::max(2.0f, s.dash_length() * rs);
+    const float dash_off = std::max(2.0f, s.dash_gap() * rs);
+    const float dash_period = dash_on + dash_off;
+    float dash_phase = 0.0f;
+
+    for (size_t i = 0; i + 1u < poly_pts.size(); ++i) {
+        const PointF p0 = poly_pts[i];
+        const PointF p1 = poly_pts[i + 1u];
+        if (!is_dashed) {
+            stamp_capsule(p0.x, p0.y, p1.x, p1.y);
+        } else {
+            const float dx = p1.x - p0.x;
+            const float dy = p1.y - p0.y;
+            const float seg_len = std::hypot(dx, dy);
+            if (seg_len <= 1e-4f) continue;
+            float walked = 0.0f;
+            const float inv_len = 1.0f / seg_len;
+            while (walked < seg_len - 1e-4f) {
+                const bool drawing = (dash_phase < dash_on);
+                const float remain_phase = drawing ? (dash_on - dash_phase) : (dash_period - dash_phase);
+                const float remain_seg = seg_len - walked;
+                const float step = std::min(remain_seg, std::max(remain_phase, 1e-2f));
+                if (drawing && step > 1e-3f) {
+                    const float t0 = walked * inv_len;
+                    const float t1 = std::min(1.0f, (walked + step) * inv_len);
+                    stamp_capsule(p0.x + dx * t0, p0.y + dy * t0, p0.x + dx * t1, p0.y + dy * t1);
+                }
+                walked += step;
+                dash_phase += step;
+                if (dash_phase >= dash_period - 1e-3f) {
+                    dash_phase -= dash_period;
+                    if (dash_phase < 0.0f || dash_phase >= dash_period) dash_phase = 0.0f;
+                }
+            }
+        }
+    }
+
+    // 一次性将 Coverage Buffer 合成到目标画布，并随手清零供下一条 Series 复用
+    if (dirty_y0 < dirty_y1) {
+        for (uint32_t py = dirty_y0; py < dirty_y1; ++py) {
+            uint8_t* cov_row = stroke_cov.data() + static_cast<size_t>(py) * pw;
+            for (uint32_t px = clip_x0; px < clip_x1; ++px) {
+                const uint8_t c8 = cov_row[px];
+                if (c8 == 0u) continue;
+                cov_row[px] = 0u;
+                const uint32_t a = (sa_stroke == 255u) ? static_cast<uint32_t>(c8) : ((sa_stroke * static_cast<uint32_t>(c8) + 127u) / 255u);
+                blend_at(px, py, a);
             }
         }
     }
@@ -23229,18 +25849,29 @@ void FluentChartStyle::paint_tooltip_box(PaintContext& ctx, PointF anchor, const
 void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bounds_rect, const Rect& plot,
                                               const ChartData& data, const ChartInteractiveState& state,
                                               const Theme& theme, StyleHost& host) {
-    const auto active_series = current_interpolated_series(data);
+    const bool morphing = !m_series_morph.is_settled();
+    std::vector<ChartSeries> morph_storage;
+    const std::vector<ChartSeries>* active_ptr = &data.series;
+    if (morphing) {
+        morph_storage = current_interpolated_series(data);
+        active_ptr = &morph_storage;
+    }
+    const auto& active_series = *active_ptr;
+
     size_t max_count = 0;
     float min_v = 1e30f;
     float max_v = -1e30f;
     bool has_finite = false;
+    const bool manual_y = (std::isfinite(data.y_min) && std::isfinite(data.y_max) && data.y_max > data.y_min);
     for (const auto& s : active_series) {
         max_count = std::max(max_count, s.values().size());
-        for (float v : s.values()) {
-            if (!std::isfinite(v)) continue;
-            has_finite = true;
-            min_v = std::min(min_v, v);
-            max_v = std::max(max_v, v);
+        if (!manual_y) {
+            for (float v : s.values()) {
+                if (!std::isfinite(v)) continue;
+                has_finite = true;
+                min_v = std::min(min_v, v);
+                max_v = std::max(max_v, v);
+            }
         }
     }
     if (max_count < 2) return;
@@ -23248,7 +25879,7 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
 
     float y_lo = data.y_min;
     float y_hi = data.y_max;
-    if (!std::isfinite(y_lo) || !std::isfinite(y_hi) || y_hi <= y_lo) {
+    if (!manual_y) {
         if (data.type == ChartType::Waveform && min_v < 0.0f && max_v > 0.0f) {
             float m = std::max(std::abs(min_v), std::abs(max_v)) * 1.12f;
             y_lo = -m;
@@ -23267,6 +25898,14 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
         return plot.max_y - norm * plot.height();
     };
 
+    // L0: 静态背景、网格与坐标轴 (实时流式波形使用不透明协调实底，确保常规帧与直通帧 100% 像素级一致)
+    const bool use_opaque_plot_bg = (data.type == ChartType::Waveform && (data.live || state.stream_scroll_active) && !data.compact);
+    if (use_opaque_plot_bg) {
+        const Color plot_bg = theme.is_dark
+            ? Color{0.105f, 0.115f, 0.145f, 1.0f}
+            : Color{0.975f, 0.980f, 0.990f, 1.0f};
+        ctx.draw_rect(plot, plot_bg, 0.0f, 0.0f);
+    }
     if (data.show_grid && !data.compact) {
         constexpr int kTicks = 4;
         const Color gcol = ChartStyle::grid_color(theme.is_dark);
@@ -23285,204 +25924,40 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
         }
     }
 
+    const float view_x_min = std::clamp(state.view_x_min, 0.0f, 0.998f);
+    const float view_x_max = std::clamp(state.view_x_max, view_x_min + 0.002f, 1.0f);
+
     if (!data.x_labels.empty() && !data.compact) {
         const size_t n = data.x_labels.size();
-        const size_t step = std::max<size_t>(1, n / 6);
-        for (size_t i = 0; i < n; i += step) {
-            const float x = (n > 1)
-                ? (plot.min_x + (static_cast<float>(i) / static_cast<float>(n - 1)) * plot.width())
-                : (plot.min_x + plot.width() * 0.5f);
+        const size_t i0 = static_cast<size_t>(std::floor(view_x_min * static_cast<float>(n - 1)));
+        const size_t i1 = std::min(n - 1, static_cast<size_t>(std::ceil(view_x_max * static_cast<float>(n - 1))));
+        const size_t span_n = std::max<size_t>(1, i1 - i0 + 1);
+        const size_t step = std::max<size_t>(1, span_n / 6);
+        const float v_span = view_x_max - view_x_min;
+        for (size_t i = i0; i <= i1; i += step) {
+            const float u_data = (n > 1) ? (static_cast<float>(i) / static_cast<float>(n - 1)) : 0.5f;
+            const float u = (u_data - view_x_min) / v_span;
+            const float x = plot.min_x + u * plot.width();
             const float lw = TextMeasure::measure_width(data.x_labels[i], 10.5f);
             const float lx = std::clamp(x - lw * 0.5f, plot.min_x, std::max(plot.min_x, plot.max_x - lw));
             ctx.draw_text(data.x_labels[i], PointF{lx, plot.max_y + 7.0f}, 10.5f, theme.colors.text_muted);
         }
     }
 
-    // Zero-bitmap direct GPU vector fast path for Waveform & compact charts:
-    // avoids allocating per-chart RGBA8 CPU buffers and DynamicAtlas texture pages (0 MB overhead for 30+ charts!)
-    if (data.type == ChartType::Waveform || data.compact) {
-        if (!m_plot_rgba.empty()) {
-            std::vector<uint8_t>().swap(m_plot_rgba);
-            m_plot_buf_cap_w = 0;
-            m_plot_buf_cap_h = 0;
-        }
-        const float base_y = (y_lo < 0.0f && y_hi > 0.0f) ? map_y(0.0f) : plot.max_y;
-        ctx.push_clip(plot, 0.0f);
-        for (size_t si = 0; si < active_series.size(); ++si) {
-            const auto& s = active_series[si];
-            const size_t n = s.values().size();
-            if (n < 2) continue;
-            const Color col = ChartStyle::resolve_color(s.color(), si, theme.is_dark);
-            Color fill_col = col;
-            fill_col.a = theme.is_dark ? 0.18f : 0.15f;
-            const float stroke_w = data.compact ? 1.0f : std::max(0.75f, s.stroke_width());
-            const bool streaming_scroll = (state.stream_scroll_active && n >= 3);
-            const float dx = streaming_scroll
-                ? (plot.width() / static_cast<float>(n - 2))
-                : (plot.width() / static_cast<float>(n - 1));
-            const bool do_fill = s.fill_area() || data.compact;
-            const int kSub = (dx <= 4.5f || data.compact) ? 1 : ((dx <= 9.0f) ? 2 : 3);
-            auto eval_val = [&](float fidx) -> float {
-                const float cf = std::clamp(fidx, 0.0f, static_cast<float>(n - 1));
-                const size_t i1 = std::min(n - 1, static_cast<size_t>(std::floor(cf)));
-                const size_t i2 = std::min(n - 1, i1 + 1);
-                const float t = cf - static_cast<float>(i1);
-                const float v1 = s.values()[i1];
-                const float v2 = s.values()[i2];
-                if (kSub == 1) {
-                    return v1 + (v2 - v1) * t;
-                }
-                const size_t i0 = (i1 > 0) ? (i1 - 1) : i1;
-                const size_t i3 = std::min(n - 1, i2 + 1);
-                const float t2 = t * t;
-                const float t3 = t2 * t;
-                const float v0 = s.values()[i0];
-                const float v3 = s.values()[i3];
-                const float v = 0.5f * (
-                    (2.0f * v1) +
-                    (-v0 + v2) * t +
-                    (2.0f * v0 - 5.0f * v1 + 4.0f * v2 - v3) * t2 +
-                    (-v0 + 3.0f * v1 - 3.0f * v2 + v3) * t3);
-                return std::clamp(v, std::min(v1, v2), std::max(v1, v2));
-            };
-
-            if (do_fill && dx > 0.01f) {
-                const int col_w = data.compact ? 3 : 2;
-                const int px_start = static_cast<int>(std::floor(plot.min_x));
-                const int px_end = static_cast<int>(std::ceil(plot.max_x));
-                bool run_open = false;
-                float run_x = 0.0f, run_w = 0.0f, run_top = 0.0f, run_h = 0.0f;
-                auto flush_run = [&]() {
-                    if (run_open && run_w > 0.0f && run_h > 0.5f) {
-                        ctx.draw_rect(Rect::from_xywh(run_x, run_top, run_w, run_h),
-                                      fill_col, 0.0f, 0.0f);
-                    }
-                    run_open = false;
-                };
-                for (int px = px_start; px < px_end; px += col_w) {
-                    const float w_cur = static_cast<float>(std::min(col_w, px_end - px));
-                    const float xc = static_cast<float>(px) + w_cur * 0.5f;
-                    const float fidx = streaming_scroll
-                        ? (((xc - plot.min_x) / dx) + state.stream_scroll_phase)
-                        : ((xc - plot.min_x) / dx);
-                    if (fidx < 0.0f || fidx > static_cast<float>(n - 1)) {
-                        flush_run();
-                        continue;
-                    }
-                    const float y = std::clamp(map_y(eval_val(fidx)), plot.min_y, plot.max_y);
-                    const float top = std::min(y, base_y);
-                    const float h_fill = std::abs(base_y - y);
-                    if (h_fill <= 0.5f) {
-                        flush_run();
-                        continue;
-                    }
-                    if (run_open && std::abs(top - run_top) <= 0.75f && std::abs(h_fill - run_h) <= 0.75f) {
-                        run_w += w_cur;
-                    } else {
-                        flush_run();
-                        run_open = true;
-                        run_x = static_cast<float>(px);
-                        run_w = w_cur;
-                        run_top = top;
-                        run_h = h_fill;
-                    }
-                }
-                flush_run();
-            }
-
-            if (dx > 0.01f) {
-                // Sample in sample-locked parameter space (i + sub/kSub) so every data peak/corner
-                // is an exact vertex on every frame and translates rigidly with zero aliasing wobble;
-                // collapse collinear horizontal runs (e.g. 0% baselines) into single line segments!
-                bool has_prev = false;
-                bool horiz_run = false;
-                PointF prev_pt{};
-                PointF run_start{};
-                const bool is_dashed = s.dashed();
-                const float dash_on = std::max(1.5f, s.dash_length());
-                const float dash_off = std::max(1.5f, s.dash_gap());
-                const float dash_period = dash_on + dash_off;
-                float dash_acc = 0.0f;
-                auto emit_seg = [&](PointF a, PointF b) {
-                    const bool skip = (b.x < plot.min_x - 4.0f && a.x < plot.min_x - 4.0f) ||
-                                      (b.x > plot.max_x + 4.0f && a.x > plot.max_x + 4.0f);
-                    if (!is_dashed) {
-                        if (!skip) ctx.draw_line(a, b, col, stroke_w);
-                        return;
-                    }
-                    const float seg_dx = b.x - a.x;
-                    const float seg_dy = b.y - a.y;
-                    const float seg_len = std::sqrt(seg_dx * seg_dx + seg_dy * seg_dy);
-                    if (seg_len <= 0.001f) return;
-                    if (skip) {
-                        dash_acc = std::fmod(dash_acc + seg_len, dash_period);
-                        return;
-                    }
-                    float pos = 0.0f;
-                    while (pos < seg_len - 0.001f) {
-                        const float mod = std::fmod(dash_acc, dash_period);
-                        if (mod < dash_on) {
-                            const float draw_len = std::min(dash_on - mod, seg_len - pos);
-                            const float t0 = pos / seg_len;
-                            const float t1 = (pos + draw_len) / seg_len;
-                            ctx.draw_line(PointF{a.x + seg_dx * t0, a.y + seg_dy * t0},
-                                          PointF{a.x + seg_dx * t1, a.y + seg_dy * t1}, col, stroke_w);
-                            pos += draw_len;
-                            dash_acc += draw_len;
-                        } else {
-                            const float gap_len = std::min(dash_period - mod, seg_len - pos);
-                            pos += gap_len;
-                            dash_acc += gap_len;
-                        }
-                    }
-                };
-                for (size_t i = 0; i < n; ++i) {
-                    const int sub_end = (i + 1 < n) ? kSub : 1;
-                    for (int sub = 0; sub < sub_end; ++sub) {
-                        const float fidx = static_cast<float>(i) +
-                                           (static_cast<float>(sub) / static_cast<float>(kSub));
-                        const float cx = plot.min_x + (streaming_scroll
-                            ? ((fidx - state.stream_scroll_phase) * dx)
-                            : (fidx * dx));
-                        const float val = (sub == 0) ? s.values()[i] : eval_val(fidx);
-                        const float y = std::clamp(map_y(val), plot.min_y, plot.max_y);
-                        PointF cur_pt{cx, y};
-                        if (has_prev) {
-                            if (std::abs(cur_pt.y - prev_pt.y) <= 0.15f) {
-                                if (!horiz_run) {
-                                    horiz_run = true;
-                                    run_start = prev_pt;
-                                }
-                            } else {
-                                if (horiz_run) {
-                                    emit_seg(run_start, prev_pt);
-                                    horiz_run = false;
-                                }
-                                emit_seg(prev_pt, cur_pt);
-                            }
-                        }
-                        prev_pt = cur_pt;
-                        has_prev = true;
-                    }
-                }
-                if (horiz_run) {
-                    emit_seg(run_start, prev_pt);
-                }
-            }
-        }
-        ctx.pop_clip();
-    } else {
+    // L1: 统一微秒级 1D 像素列 + 实时增量滚动数据画布 (仅向 KerneTile 提交 1 个 1:1 图像图元!)
+    {
         const float rs = std::clamp(ctx.render_scale(), 1.0f, 2.5f);
         const uint32_t pw = static_cast<uint32_t>(std::clamp(std::lround(plot.width() * rs), 1L, 3840L));
         const uint32_t ph = static_cast<uint32_t>(std::clamp(std::lround(plot.height() * rs), 1L, 2160L));
-        const uint32_t need_cap_w = std::min<uint32_t>(3840u, std::max<uint32_t>(256u, (pw + 255u) & ~255u));
-        const uint32_t need_cap_h = std::min<uint32_t>(2160u, std::max<uint32_t>(128u, (ph + 127u) & ~127u));
-        const bool morphing = !m_series_morph.is_settled();
+        const uint32_t need_cap_w = std::min<uint32_t>(3840u, std::max<uint32_t>(128u, (pw + 127u) & ~127u));
+        const uint32_t need_cap_h = std::min<uint32_t>(2160u, std::max<uint32_t>(64u, (ph + 63u) & ~63u));
+
+        bool full_rebuild = false;
         if (need_cap_w > m_plot_buf_cap_w || need_cap_h > m_plot_buf_cap_h) {
             m_plot_buf_cap_w = std::max(m_plot_buf_cap_w, need_cap_w);
             m_plot_buf_cap_h = std::max(m_plot_buf_cap_h, need_cap_h);
             m_plot_rgba.assign(static_cast<size_t>(m_plot_buf_cap_w) * m_plot_buf_cap_h * 4u, 0);
-            m_plot_dirty = true;
+            full_rebuild = true;
         }
         if (pw != m_plot_buf_w || ph != m_plot_buf_h ||
             std::abs(rs - m_plot_buf_scale) > 0.01f || m_plot_buf_dark != theme.is_dark) {
@@ -23490,50 +25965,38 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
             m_plot_buf_h = ph;
             m_plot_buf_scale = rs;
             m_plot_buf_dark = theme.is_dark;
-            m_plot_dirty = true;
+            full_rebuild = true;
         }
 
-        if (m_plot_dirty || morphing) {
+        const bool streaming_scroll = (state.stream_scroll_active && max_count >= 3 && view_x_min <= 0.001f && view_x_max >= 0.999f);
+        const float local_base_px = std::clamp(((y_lo < 0.0f && y_hi > 0.0f) ? map_y(0.0f) : plot.max_y) - plot.min_y, 0.0f, plot.height()) * rs;
+
+        if (full_rebuild || m_plot_dirty || morphing || streaming_scroll) {
             const uint32_t clear_w = std::min(m_plot_buf_cap_w, pw + 1u);
             const uint32_t clear_h = std::min(m_plot_buf_cap_h, ph + 1u);
             for (uint32_t y = 0; y < clear_h; ++y) {
                 std::memset(m_plot_rgba.data() + static_cast<size_t>(y) * m_plot_buf_cap_w * 4u,
                             0, static_cast<size_t>(clear_w) * 4u);
             }
-            const float local_base_y = ((y_lo < 0.0f && y_hi > 0.0f) ? map_y(0.0f) : plot.max_y) - plot.min_y;
             for (size_t si = 0; si < active_series.size(); ++si) {
                 const auto& s = active_series[si];
-                if (s.values().size() < 2) continue;
                 const Color col = ChartStyle::resolve_color(s.color(), si, theme.is_dark);
-                const size_t n = s.values().size();
-
-                std::vector<PointF> local_pts;
-                local_pts.reserve(n);
-                const bool streaming_scroll = (state.stream_scroll_active && n >= 3);
-                const float dx = streaming_scroll
-                    ? (plot.width() / static_cast<float>(n - 2))
-                    : (plot.width() / static_cast<float>(n - 1));
-                for (size_t i = 0; i < n; ++i) {
-                    const float x = streaming_scroll
-                        ? ((static_cast<float>(i) - state.stream_scroll_phase) * dx)
-                        : (static_cast<float>(i) * dx);
-                    local_pts.push_back(PointF{x, map_y(s.values()[i]) - plot.min_y});
-                }
-
-                if (s.fill_area()) {
-                    const Path area = build_smooth_spline(local_pts, true, local_base_y);
-                    Color fill_col = col;
-                    fill_col.a = theme.is_dark ? 0.16f : 0.14f;
-                    const auto mask = area.rasterize_fill(rs);
-                    blend_chart_mask(m_plot_rgba, m_plot_buf_cap_w, pw, ph, mask, fill_col);
-                }
-
-                const Path curve = build_smooth_spline(local_pts, false, local_base_y);
-                const auto mask = curve.rasterize_stroke(s.stroke_width(), rs);
-                blend_chart_mask(m_plot_rgba, m_plot_buf_cap_w, pw, ph, mask, col);
+                rasterize_series_hybrid(
+                    m_plot_rgba.data(), m_plot_buf_cap_w, 0, 0, false,
+                    pw, ph, 0u, 0u, pw, ph,
+                    s, data.type, data.compact, theme.is_dark,
+                    streaming_scroll, state.stream_scroll_phase, view_x_min, view_x_max,
+                    y_lo, y_span, local_base_px, rs, col,
+                    m_stroke_cov, m_mono_slopes, m_poly_pts);
             }
             m_plot_dirty = false;
             m_plot_rev++;
+            m_stream_snap_valid = streaming_scroll;
+            m_stream_prev_y_lo = y_lo;
+            m_stream_prev_y_hi = y_hi;
+            m_stream_prev_series_cnt = active_series.size();
+            m_stream_prev_vmin = view_x_min;
+            m_stream_prev_vmax = view_x_max;
         }
 
         const Rect uv_sub{
@@ -23542,8 +26005,10 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
             static_cast<float>(pw) / static_cast<float>(std::max(1u, m_plot_buf_cap_w)),
             static_cast<float>(ph) / static_cast<float>(std::max(1u, m_plot_buf_cap_h))
         };
-        ctx.draw_image(m_plot_cache_key, plot, m_plot_buf_cap_w, m_plot_buf_cap_h, m_plot_rgba.data(), 0.0f,
-                       Color::white(), uv_sub, m_plot_rev);
+        ctx.draw_direct_image(m_plot_cache_key, plot, m_plot_buf_cap_w, m_plot_buf_cap_h, m_plot_rgba.data(), 0.0f,
+                              Color::white(), uv_sub, m_plot_rev);
+        m_last_plot_local = plot;
+        m_last_plot_direct_eligible = (use_opaque_plot_bg && streaming_scroll && !morphing && !state.is_hovered && !data.show_points);
     }
 
     if (data.show_points) {
@@ -23553,9 +26018,8 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
             const Color col = ChartStyle::resolve_color(s.color(), si, theme.is_dark);
             const size_t n = s.values().size();
             const bool streaming_scroll = (state.stream_scroll_active && n >= 3);
-            const float dx = streaming_scroll
-                ? (plot.width() / static_cast<float>(n - 2))
-                : (plot.width() / static_cast<float>(n - 1));
+            const float denom = static_cast<float>(streaming_scroll ? ((n >= 4) ? (n - 3) : (n - 2)) : (n - 1));
+            const float dx = plot.width() / std::max(1.0f, denom);
             for (size_t i = 0; i < n; ++i) {
                 const float x = plot.min_x + (streaming_scroll
                     ? ((static_cast<float>(i) - state.stream_scroll_phase) * dx)
@@ -23579,9 +26043,10 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
         const float cx = std::clamp(m_crosshair_x.value(), plot.min_x, plot.max_x);
         const float norm_x = (cx - plot.min_x) / std::max(1.0f, plot.width());
         const bool streaming_max = (state.stream_scroll_active && max_count >= 3);
+        const float max_span_idx = static_cast<float>(streaming_max ? ((max_count >= 4) ? (max_count - 3) : (max_count - 2)) : (max_count - 1));
         const float fidx_max = streaming_max
-            ? (norm_x * static_cast<float>(max_count - 2) + state.stream_scroll_phase)
-            : (norm_x * static_cast<float>(max_count - 1));
+            ? (norm_x * max_span_idx + state.stream_scroll_phase)
+            : (norm_x * max_span_idx);
         const size_t idx = std::min(max_count - 1, static_cast<size_t>(std::max<long>(0L, std::lround(fidx_max))));
 
         ctx.draw_line(PointF{cx, plot.min_y}, PointF{cx, plot.max_y}, ChartStyle::axis_color(theme.is_dark), 1.0f);
@@ -23597,9 +26062,10 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
             if (s.values().size() < 2) continue;
             const size_t sn = s.values().size();
             const bool streaming_s = (state.stream_scroll_active && sn >= 3);
+            const float s_span_idx = static_cast<float>(streaming_s ? ((sn >= 4) ? (sn - 3) : (sn - 2)) : (sn - 1));
             const float fidx = std::clamp(
-                streaming_s ? (norm_x * static_cast<float>(sn - 2) + state.stream_scroll_phase)
-                            : (norm_x * static_cast<float>(sn - 1)),
+                streaming_s ? (norm_x * s_span_idx + state.stream_scroll_phase)
+                            : (norm_x * s_span_idx),
                 0.0f, static_cast<float>(sn - 1));
             const size_t i0 = std::min(sn - 1, static_cast<size_t>(std::floor(fidx)));
             const size_t i1 = std::min(sn - 1, i0 + 1);
@@ -23947,8 +26413,8 @@ void FluentChartStyle::paint_pie_or_donut(PaintContext& ctx, const Rect& bounds_
     const float half_log = box_log * 0.5f;
     const Rect pie_dst = Rect::from_xywh(center.x - half_log, center.y - half_log, box_log, box_log);
     const float uv_end = static_cast<float>(box_px) / static_cast<float>(std::max(1u, m_pie_cap_px));
-    ctx.draw_image(m_pie_cache_key, pie_dst, m_pie_cap_px, m_pie_cap_px, m_pie_rgba.data(),
-                   0.0f, Color::white(), Rect{0.0f, 0.0f, uv_end, uv_end}, m_pie_rev);
+    ctx.draw_direct_image(m_pie_cache_key, pie_dst, m_pie_cap_px, m_pie_cap_px, m_pie_rgba.data(),
+                          0.0f, Color::white(), Rect{0.0f, 0.0f, uv_end, uv_end}, m_pie_rev);
 
     if (inner_r > 24.0f) {
         std::string main_txt;
@@ -24004,6 +26470,151 @@ void FluentChartStyle::paint_pie_or_donut(PaintContext& ctx, const Rect& bounds_
         paint_tooltip_box(ctx, state.hover_pos, bounds_rect, {sl.label(), pbuf}, theme);
     }
 }
+
+bool FluentChartStyle::direct_repaint_plot_bgra8(
+    uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+    float render_scale,
+    const Rect& screen_plot_px,
+    const Rect& clip_px,
+    const ChartData& data,
+    const ChartInteractiveState& state,
+    const Theme& theme,
+    uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+    uint32_t& out_dirty_w, uint32_t& out_dirty_h)
+{
+    out_dirty_x = out_dirty_y = out_dirty_w = out_dirty_h = 0u;
+    if (!dst_bgra || fb_w == 0 || fb_h == 0 || state.is_hovered || data.compact ||
+        data.type != ChartType::Waveform || (!data.live && !state.stream_scroll_active) || !m_series_morph.is_settled()) {
+        return false;
+    }
+    const auto& active_series = data.series;
+    size_t max_count = 0;
+    for (const auto& s : active_series) max_count = std::max(max_count, s.values().size());
+    if (max_count < 3 || !state.stream_scroll_active) return false;
+
+    const float view_x_min = std::clamp(state.view_x_min, 0.0f, 0.998f);
+    const float view_x_max = std::clamp(state.view_x_max, view_x_min + 0.002f, 1.0f);
+    if (view_x_min > 0.001f || view_x_max < 0.999f) return false;
+
+    const bool manual_y = (std::isfinite(data.y_min) && std::isfinite(data.y_max) && data.y_max > data.y_min);
+    if (!manual_y) return false;
+
+    const float y_lo = data.y_min;
+    const float y_hi = data.y_max;
+    const float y_span = std::max(1e-4f, y_hi - y_lo);
+    const float rs = std::clamp(render_scale, 1.0f, 2.5f);
+    const int32_t sx0 = static_cast<int32_t>(std::lround(screen_plot_px.min_x));
+    const int32_t sy0 = static_cast<int32_t>(std::lround(screen_plot_px.min_y));
+    const int32_t sw_scr = static_cast<int32_t>(std::lround(screen_plot_px.max_x - screen_plot_px.min_x));
+    const int32_t sh_scr = static_cast<int32_t>(std::lround(screen_plot_px.max_y - screen_plot_px.min_y));
+    const uint32_t pw = m_plot_buf_w;
+    const uint32_t ph = m_plot_buf_h;
+    if (pw == 0u || ph == 0u ||
+        std::abs(sw_scr - static_cast<int32_t>(pw)) > 2 ||
+        std::abs(sh_scr - static_cast<int32_t>(ph)) > 2 ||
+        m_plot_rgba.empty() || !m_stream_snap_valid ||
+        std::abs(rs - m_plot_buf_scale) > 0.01f || m_plot_buf_dark != theme.is_dark ||
+        std::abs(y_lo - m_stream_prev_y_lo) > 1e-4f || std::abs(y_hi - m_stream_prev_y_hi) > 1e-4f ||
+        active_series.size() != m_stream_prev_series_cnt) {
+        return false;
+    }
+
+    const float local_base_px = (y_lo < 0.0f && y_hi > 0.0f)
+        ? std::clamp(static_cast<float>(ph) - ((0.0f - y_lo) / y_span) * static_cast<float>(ph), 0.0f, static_cast<float>(ph))
+        : static_cast<float>(ph);
+
+    const bool has_zero = (y_lo < 0.0f && y_hi > 0.0f);
+    if (m_direct_bg_w != pw || m_direct_bg_h != ph || m_direct_bg_dark != theme.is_dark ||
+        m_direct_bg_grid != data.show_grid || m_direct_bg_zero_line != has_zero ||
+        std::abs(m_direct_bg_zero_y - local_base_px) > 0.5f) {
+        m_direct_bg_bgra.resize(static_cast<size_t>(pw) * ph);
+        const Color bg_c = theme.is_dark
+            ? Color{0.105f, 0.115f, 0.145f, 1.0f}
+            : Color{0.975f, 0.980f, 0.990f, 1.0f};
+        const uint32_t bg_r = static_cast<uint32_t>(std::lround(bg_c.r * 255.0f));
+        const uint32_t bg_g = static_cast<uint32_t>(std::lround(bg_c.g * 255.0f));
+        const uint32_t bg_b = static_cast<uint32_t>(std::lround(bg_c.b * 255.0f));
+        const uint32_t bg_px = bg_b | (bg_g << 8) | (bg_r << 16) | (255u << 24);
+        std::fill(m_direct_bg_bgra.begin(), m_direct_bg_bgra.end(), bg_px);
+
+        auto draw_hline_bg = [&](float y_f, Color lc) {
+            const int32_t y_i = static_cast<int32_t>(std::lround(y_f));
+            const int32_t thick = std::max<int32_t>(1, static_cast<int32_t>(std::lround(rs)));
+            const uint32_t lr = static_cast<uint32_t>(std::lround(lc.r * 255.0f));
+            const uint32_t lg = static_cast<uint32_t>(std::lround(lc.g * 255.0f));
+            const uint32_t lb = static_cast<uint32_t>(std::lround(lc.b * 255.0f));
+            const uint32_t la = static_cast<uint32_t>(std::lround(lc.a * 255.0f));
+            const uint32_t inv_a = 255u - la;
+            const uint32_t or_ = (lr * la + bg_r * inv_a + 127u) / 255u;
+            const uint32_t og = (lg * la + bg_g * inv_a + 127u) / 255u;
+            const uint32_t ob = (lb * la + bg_b * inv_a + 127u) / 255u;
+            const uint32_t line_px = ob | (og << 8) | (or_ << 16) | (255u << 24);
+            for (int32_t dy = 0; dy < thick; ++dy) {
+                const int32_t py = y_i + dy;
+                if (py >= 0 && py < static_cast<int32_t>(ph)) {
+                    std::fill_n(m_direct_bg_bgra.data() + static_cast<size_t>(py) * pw, pw, line_px);
+                }
+            }
+        };
+        if (data.show_grid) {
+            const Color gcol = ChartStyle::grid_color(theme.is_dark);
+            for (int i = 0; i <= 4; ++i) {
+                const float t = static_cast<float>(i) / 4.0f;
+                draw_hline_bg(static_cast<float>(ph - 1u) - t * static_cast<float>(ph - 1u), gcol);
+            }
+            if (has_zero) {
+                draw_hline_bg(local_base_px, ChartStyle::axis_color(theme.is_dark));
+            }
+        }
+        m_direct_bg_w = pw;
+        m_direct_bg_h = ph;
+        m_direct_bg_dark = theme.is_dark;
+        m_direct_bg_grid = data.show_grid;
+        m_direct_bg_zero_line = has_zero;
+        m_direct_bg_zero_y = local_base_px;
+    }
+
+    const int32_t cx0 = std::max<int32_t>({0, sx0, static_cast<int32_t>(clip_px.min_x)});
+    const int32_t cy0 = std::max<int32_t>({0, sy0, static_cast<int32_t>(clip_px.min_y)});
+    const int32_t cx1 = std::min<int32_t>({static_cast<int32_t>(fb_w), sx0 + static_cast<int32_t>(pw), static_cast<int32_t>(clip_px.max_x)});
+    const int32_t cy1 = std::min<int32_t>({static_cast<int32_t>(fb_h), sy0 + static_cast<int32_t>(ph), static_cast<int32_t>(clip_px.max_y)});
+    if (cx0 >= cx1 || cy0 >= cy1) return true;
+
+    const uint32_t lx0 = static_cast<uint32_t>(cx0 - sx0);
+    const uint32_t ly0 = static_cast<uint32_t>(cy0 - sy0);
+    const uint32_t lx1 = static_cast<uint32_t>(cx1 - sx0);
+    const uint32_t ly1 = static_cast<uint32_t>(cy1 - sy0);
+    const size_t copy_bytes = static_cast<size_t>(lx1 - lx0) * 4u;
+
+    // 1. 预烘焙底图+网格一次性 memcpy 到目标 BGRA8 DIB (仅 ~0.02 ms)
+    for (int32_t py = cy0; py < cy1; ++py) {
+        const uint32_t ly = static_cast<uint32_t>(py - sy0);
+        const uint32_t* bg_row = m_direct_bg_bgra.data() + static_cast<size_t>(ly) * pw + lx0;
+        uint32_t* dst_row = reinterpret_cast<uint32_t*>(dst_bgra) + static_cast<size_t>(py) * fb_w + cx0;
+        std::memcpy(dst_row, bg_row, copy_bytes);
+    }
+
+    // 2. 全亚像素连续直接光栅化到 BGRA8 DIB (零整数 memmove 量子化抖动、零中间缓冲拷贝)
+    for (size_t si = 0; si < active_series.size(); ++si) {
+        const auto& s = active_series[si];
+        const Color col = ChartStyle::resolve_color(s.color(), si, theme.is_dark);
+        rasterize_series_hybrid(
+            dst_bgra, fb_w, sx0, sy0, true,
+            pw, ph, lx0, ly0, lx1, ly1,
+            s, data.type, data.compact, theme.is_dark,
+            true, state.stream_scroll_phase, 0.0f, 1.0f,
+            y_lo, y_span, local_base_px, rs, col,
+            m_stroke_cov, m_mono_slopes, m_poly_pts);
+    }
+    m_plot_dirty = true; // 若后续退回普通全帧，确保 m_plot_rgba 同步最新亚像素相位
+
+    out_dirty_x = static_cast<uint32_t>(cx0);
+    out_dirty_y = static_cast<uint32_t>(cy0);
+    out_dirty_w = static_cast<uint32_t>(cx1 - cx0);
+    out_dirty_h = static_cast<uint32_t>(cy1 - cy0);
+    return true;
+}
+
 
 } // namespace ktui
 // ===== END KTUI/src/widgets/chart/chart_style.cpp =====
@@ -42053,12 +44664,40 @@ void RenderScrollView::paint(PaintContext& ctx) {
         m_feather_size
     };
 
+    const size_t pre_prim_count = ctx.renderer() ? ctx.renderer()->recorded_primitive_count() : 0u;
     IScrollViewStyle& st = active_style();
     st.push_content_clip(ctx, vp, data, m_scroll.physics());
+    bool eligible_direct_scroll = false;
     if (m_child_box) {
-        // 像素对齐滚动平移 (std::round)，确保内容与文字随滚动整像素同步移动，杜绝子像素抖动
-        const float snapped_x = std::round(m_hscroll.offset());
-        const float snapped_y = std::round(m_scroll.offset());
+        // 物理像素整数对齐滚动平移：确保内容与文字随滚动整物理像素同步移动，杜绝子像素抖动并支持 Scroll-Blit 零误差搬移
+        const float rs = std::max(0.5f, ctx.render_scale());
+        const int32_t phys_x = static_cast<int32_t>(std::lround(m_hscroll.offset() * rs));
+        const int32_t phys_y = static_cast<int32_t>(std::lround(m_scroll.offset() * rs));
+        const float snapped_x = static_cast<float>(phys_x) / rs;
+        const float snapped_y = static_cast<float>(phys_y) / rs;
+
+        if (m_has_last_paint_pos && std::abs(m_last_paint_scale - rs) < 0.001f) {
+            const int32_t dpx = phys_x - m_last_paint_phys_x;
+            const int32_t dpy = phys_y - m_last_paint_phys_y;
+            if (dpx == 0 && dpy != 0 && m_hscroll.max_scroll() <= 0.5f) {
+                const float sb_reserve = (m_scroll.max_scroll() > 0.5f) ? (WinUIScrollBar::kTrackWidth + 6.0f) : 0.0f;
+                const float top_pad = (m_edge_feather && m_scroll.offset() > 0.5f) ? (m_feather_size + 2.0f) : 0.0f;
+                const float bot_pad = (m_edge_feather && m_scroll.offset() < m_scroll.max_scroll() - 0.5f) ? (m_feather_size + 2.0f) : 0.0f;
+                Rect safe_vp{
+                    vp.min_x,
+                    vp.min_y + top_pad,
+                    std::max(vp.min_x, vp.max_x - sb_reserve),
+                    std::max(vp.min_y + top_pad, vp.max_y - bot_pad)
+                };
+                ctx.report_scroll_blit(safe_vp, -dpy);
+                eligible_direct_scroll = v_anim && !h_anim;
+            }
+        }
+        m_last_paint_phys_x = phys_x;
+        m_last_paint_phys_y = phys_y;
+        m_last_paint_scale = rs;
+        m_has_last_paint_pos = true;
+
         m_child_box->set_offset(Vec2{-snapped_x, -snapped_y});
         PaintContext::OffsetScope scroll_scope(ctx, m_child_box->offset());
         m_child_box->paint(ctx);
@@ -42071,9 +44710,236 @@ void RenderScrollView::paint(PaintContext& ctx) {
     if (m_hscroll.max_scroll() > 0.5f && m_content_width > 1.0f) {
         m_hbar.paint(ctx, hscroll_viewport(), m_content_width, m_hscroll.offset(), theme);
     }
+
+    if (eligible_direct_scroll && !ctx.scroll_blit_hint().blocked && !ctx.direct_repaint_candidate().valid) {
+        ctx.register_direct_repaint_candidate(this, vp, true, pre_prim_count);
+    }
+}
+
+bool RenderScrollView::try_direct_cpu_scroll_repaint(
+    kernetile::KerneTileRenderer* renderer,
+    uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+    float render_scale, bool pixel_snapping,
+    Vec2 world_origin_logical,
+    const Rect& clip_px,
+    std::span<const kernetile::core::UiPrimitive> backdrop_prims,
+    uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+    uint32_t& out_dirty_w, uint32_t& out_dirty_h)
+{
+    out_dirty_x = out_dirty_y = out_dirty_w = out_dirty_h = 0u;
+    if (!renderer || !dst_bgra || !m_child_box || fb_w == 0 || fb_h == 0) return false;
+    if (m_hscroll.max_scroll() > 0.5f || !m_has_last_paint_pos) return false;
+
+    const float rs = std::max(0.5f, render_scale);
+    if (std::abs(m_last_paint_scale - rs) >= 0.001f) return false;
+
+    const float prev_offset = m_scroll.offset();
+    const bool v_anim = m_scroll.update_frame();
+    const bool h_anim = m_hscroll.update();
+    const bool hbar_anim = m_hbar.update_animations(m_scroll.is_viewport_hovered());
+    if (h_anim || hbar_anim) return false;
+    if (m_on_scroll && std::abs(m_scroll.offset() - prev_offset) > 0.01f) {
+        m_on_scroll(m_scroll.offset(), m_scroll.physics().velocity());
+    }
+
+    const int32_t phys_y = static_cast<int32_t>(std::lround(m_scroll.offset() * rs));
+    const int32_t dpy = phys_y - m_last_paint_phys_y;
+    const float snapped_y = static_cast<float>(phys_y) / rs;
+    const float snapped_x = static_cast<float>(m_last_paint_phys_x) / rs;
+    m_child_box->set_offset(Vec2{-snapped_x, -snapped_y});
+
+    if (dpy == 0) {
+        if (v_anim) mark_needs_paint();
+        return true; // 亚像素尾速未满 1 物理像素：0 光栅、0 BitBlt
+    }
+
+    const Rect vp = Rect::from_xywh(0.0f, 0.0f, size().x, size().y);
+    const float sb_reserve = (m_scroll.max_scroll() > 0.5f) ? (WinUIScrollBar::kTrackWidth + 6.0f) : 0.0f;
+    const float top_pad = m_edge_feather ? (m_feather_size + 2.0f) : 0.0f;
+    const float bot_pad = m_edge_feather ? (m_feather_size + 2.0f) : 0.0f;
+
+    const int32_t vp_x0 = std::max<int32_t>(0, static_cast<int32_t>(std::ceil(std::max(clip_px.min_x, world_origin_logical.x * rs))));
+    const int32_t vp_y0 = std::max<int32_t>(0, static_cast<int32_t>(std::ceil(std::max(clip_px.min_y, world_origin_logical.y * rs))));
+    const int32_t vp_x1 = std::min<int32_t>(static_cast<int32_t>(fb_w), static_cast<int32_t>(std::floor(std::min(clip_px.max_x, (world_origin_logical.x + vp.max_x) * rs))));
+    const int32_t vp_y1 = std::min<int32_t>(static_cast<int32_t>(fb_h), static_cast<int32_t>(std::floor(std::min(clip_px.max_y, (world_origin_logical.y + vp.max_y) * rs))));
+    if (vp_x1 - vp_x0 < 64 || vp_y1 - vp_y0 < 64) return false;
+
+    const int32_t safe_x0 = vp_x0;
+    const int32_t safe_x1 = std::max(safe_x0, vp_x1 - static_cast<int32_t>(std::ceil(sb_reserve * rs)));
+    const int32_t safe_y0 = std::min(vp_y1, vp_y0 + static_cast<int32_t>(std::ceil(top_pad * rs)));
+    const int32_t safe_y1 = std::max(safe_y0, vp_y1 - static_cast<int32_t>(std::ceil(bot_pad * rs)));
+    const int32_t safe_w = safe_x1 - safe_x0;
+    const int32_t safe_h = safe_y1 - safe_y0;
+    const int32_t shift = std::abs(dpy);
+    if (safe_w < 64 || safe_h < 64 || shift >= safe_h / 2) return false;
+
+    // 1. 直接在目标 BGRA8 DIB 上垂直 memcpy 搬移安全视口内容 (耗时 ~0.10 ms)
+    const size_t row_bytes = static_cast<size_t>(safe_w) * 4u;
+    const size_t stride_bytes = static_cast<size_t>(fb_w) * 4u;
+    const size_t x_off_bytes = static_cast<size_t>(safe_x0) * 4u;
+    const int32_t dy = -dpy; // offset 增大 => 内容向上搬移 => dy < 0
+    int32_t dirty_strip_y0 = 0, dirty_strip_y1 = 0;
+    if (dy < 0) {
+        for (int32_t y = safe_y0; y < safe_y1 - shift; ++y) {
+            std::memcpy(dst_bgra + static_cast<size_t>(y) * stride_bytes + x_off_bytes,
+                        dst_bgra + static_cast<size_t>(y + shift) * stride_bytes + x_off_bytes,
+                        row_bytes);
+        }
+        dirty_strip_y0 = std::max(vp_y0, safe_y1 - shift - 2);
+        dirty_strip_y1 = vp_y1;
+    } else {
+        for (int32_t y = safe_y1 - 1; y >= safe_y0 + shift; --y) {
+            std::memcpy(dst_bgra + static_cast<size_t>(y) * stride_bytes + x_off_bytes,
+                        dst_bgra + static_cast<size_t>(y - shift) * stride_bytes + x_off_bytes,
+                        row_bytes);
+        }
+        dirty_strip_y0 = vp_y0;
+        dirty_strip_y1 = std::min(vp_y1, safe_y0 + shift + 2);
+    }
+
+    // 2. 仅录制并光栅化新露出窄条 + 羽化边 + 右侧滚动条
+    // 关键：16x16 瓦片光栅器整块写回 [tx0*16..tx1*16+16) x [ty0*16..ty1*16+16)，
+    // 先把外扩到 16px 瓦片边界的边框像素备份，渲染完毕后再精准还原 [rx0..rx1) x [ry0..ry1) 外的像素，
+    // 确保 0 横向切条、0 侵入左侧导航栏/顶栏！
+    const Theme& theme = ThemeContext::current();
+    IScrollViewStyle& st = active_style();
+    ScrollViewData data{
+        m_content_height, size().y, m_scroll.offset(), m_scroll.max_scroll(), m_edge_feather, m_feather_size
+    };
+
+    thread_local std::vector<uint8_t> tl_guard_top;
+    thread_local std::vector<uint8_t> tl_guard_bot;
+    thread_local std::vector<uint8_t> tl_guard_left;
+    thread_local std::vector<uint8_t> tl_guard_right;
+
+    auto paint_strip_region = [&](int32_t rx0, int32_t ry0, int32_t rx1, int32_t ry1, bool include_overlay) {
+        if (rx1 <= rx0 || ry1 <= ry0) return;
+        const int32_t ax0 = rx0 & ~15;
+        const int32_t ay0 = ry0 & ~15;
+        const int32_t ax1 = std::min<int32_t>(static_cast<int32_t>(fb_w), (rx1 + 15) & ~15);
+        const int32_t ay1 = std::min<int32_t>(static_cast<int32_t>(fb_h), (ry1 + 15) & ~15);
+        const int32_t aw = ax1 - ax0;
+        const int32_t top_h = ry0 - ay0;
+        const int32_t bot_h = ay1 - ry1;
+        const int32_t left_w = rx0 - ax0;
+        const int32_t right_w = ax1 - rx1;
+        const int32_t mid_h = ry1 - ry0;
+
+        if (top_h > 0) {
+            tl_guard_top.resize(static_cast<size_t>(top_h) * aw * 4u);
+            for (int32_t y = 0; y < top_h; ++y) {
+                std::memcpy(tl_guard_top.data() + static_cast<size_t>(y) * aw * 4u,
+                            dst_bgra + (static_cast<size_t>(ay0 + y) * fb_w + ax0) * 4u,
+                            static_cast<size_t>(aw) * 4u);
+            }
+        }
+        if (bot_h > 0) {
+            tl_guard_bot.resize(static_cast<size_t>(bot_h) * aw * 4u);
+            for (int32_t y = 0; y < bot_h; ++y) {
+                std::memcpy(tl_guard_bot.data() + static_cast<size_t>(y) * aw * 4u,
+                            dst_bgra + (static_cast<size_t>(ry1 + y) * fb_w + ax0) * 4u,
+                            static_cast<size_t>(aw) * 4u);
+            }
+        }
+        if (left_w > 0 && mid_h > 0) {
+            tl_guard_left.resize(static_cast<size_t>(mid_h) * left_w * 4u);
+            for (int32_t y = 0; y < mid_h; ++y) {
+                std::memcpy(tl_guard_left.data() + static_cast<size_t>(y) * left_w * 4u,
+                            dst_bgra + (static_cast<size_t>(ry0 + y) * fb_w + ax0) * 4u,
+                            static_cast<size_t>(left_w) * 4u);
+            }
+        }
+        if (right_w > 0 && mid_h > 0) {
+            tl_guard_right.resize(static_cast<size_t>(mid_h) * right_w * 4u);
+            for (int32_t y = 0; y < mid_h; ++y) {
+                std::memcpy(tl_guard_right.data() + static_cast<size_t>(y) * right_w * 4u,
+                            dst_bgra + (static_cast<size_t>(ry0 + y) * fb_w + rx1) * 4u,
+                            static_cast<size_t>(right_w) * 4u);
+            }
+        }
+
+        renderer->begin_frame();
+        if (!backdrop_prims.empty()) {
+            renderer->push_raw_primitives(backdrop_prims);
+        }
+        PaintContext ctx(renderer, rs, pixel_snapping);
+        const Rect strip_world_log{
+            static_cast<float>(rx0) / rs, static_cast<float>(ry0) / rs,
+            static_cast<float>(rx1) / rs, static_cast<float>(ry1) / rs
+        };
+        ctx.push_clip(strip_world_log, 0.0f);
+        {
+            PaintContext::OffsetScope origin_scope(ctx, world_origin_logical);
+            st.push_content_clip(ctx, vp, data, m_scroll.physics());
+            {
+                PaintContext::OffsetScope scroll_scope(ctx, m_child_box->offset());
+                m_child_box->paint(ctx);
+            }
+            st.pop_content_clip(ctx);
+            if (include_overlay) {
+                st.paint_overlay(ctx, vp, data, m_scroll, theme, *this);
+            }
+        }
+        ctx.pop_clip();
+        renderer->render_region_to_bgra8(
+            dst_bgra,
+            static_cast<uint32_t>(rx0), static_cast<uint32_t>(ry0),
+            static_cast<uint32_t>(rx1 - rx0), static_cast<uint32_t>(ry1 - ry0));
+
+        // 精准恢复跨 16px 瓦片边界但位于 [rx0..rx1) x [ry0..ry1) 之外的像素
+        if (top_h > 0) {
+            for (int32_t y = 0; y < top_h; ++y) {
+                std::memcpy(dst_bgra + (static_cast<size_t>(ay0 + y) * fb_w + ax0) * 4u,
+                            tl_guard_top.data() + static_cast<size_t>(y) * aw * 4u,
+                            static_cast<size_t>(aw) * 4u);
+            }
+        }
+        if (bot_h > 0) {
+            for (int32_t y = 0; y < bot_h; ++y) {
+                std::memcpy(dst_bgra + (static_cast<size_t>(ry1 + y) * fb_w + ax0) * 4u,
+                            tl_guard_bot.data() + static_cast<size_t>(y) * aw * 4u,
+                            static_cast<size_t>(aw) * 4u);
+            }
+        }
+        if (left_w > 0 && mid_h > 0) {
+            for (int32_t y = 0; y < mid_h; ++y) {
+                std::memcpy(dst_bgra + (static_cast<size_t>(ry0 + y) * fb_w + ax0) * 4u,
+                            tl_guard_left.data() + static_cast<size_t>(y) * left_w * 4u,
+                            static_cast<size_t>(left_w) * 4u);
+            }
+        }
+        if (right_w > 0 && mid_h > 0) {
+            for (int32_t y = 0; y < mid_h; ++y) {
+                std::memcpy(dst_bgra + (static_cast<size_t>(ry0 + y) * fb_w + rx1) * 4u,
+                            tl_guard_right.data() + static_cast<size_t>(y) * right_w * 4u,
+                            static_cast<size_t>(right_w) * 4u);
+            }
+        }
+    };
+
+    paint_strip_region(safe_x0, dirty_strip_y0, safe_x1, dirty_strip_y1, false);
+    if (m_edge_feather) {
+        if (dy < 0 && safe_y0 > vp_y0) {
+            paint_strip_region(safe_x0, vp_y0, safe_x1, safe_y0, false);
+        } else if (dy > 0 && vp_y1 > safe_y1) {
+            paint_strip_region(safe_x0, safe_y1, safe_x1, vp_y1, false);
+        }
+    }
+    if (vp_x1 > safe_x1) {
+        paint_strip_region(safe_x1, vp_y0, vp_x1, vp_y1, true);
+    }
+
+    m_last_paint_phys_y = phys_y;
+    if (v_anim) mark_needs_paint();
+    out_dirty_x = static_cast<uint32_t>(vp_x0);
+    out_dirty_y = static_cast<uint32_t>(vp_y0);
+    out_dirty_w = static_cast<uint32_t>(vp_x1 - vp_x0);
+    out_dirty_h = static_cast<uint32_t>(vp_y1 - vp_y0);
+    return true;
 }
 
 void RenderScrollView::setup_behavior() {
+    set_repaint_boundary(true); // 独立重绘边界：平滑惯性滚动不污染祖先 m_needs_paint，支持路线 1-B 直通窄条滚动
     m_hbar.set_horizontal(true);
     m_scroll.attach(*this, ScrollableController::Config{
         .get_viewport = [this]() { return Rect::from_xywh(0.0f, 0.0f, size().x, size().y); },
@@ -69299,7 +72165,7 @@ void UiInspector::close_devtools_window(Window* target) {
 #endif // KTUI_ENABLE_INSPECTOR (Debug-only)
 
 #if defined(_WIN32)
-// ===== BEGIN KerneTile-Core/src/text/dwrite_text_engine.cpp =====
+// ===== BEGIN core/src/text/dwrite_text_engine.cpp =====
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -70378,7 +73244,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
     return boundaries;
 }
 } // namespace kernetile::text
-// ===== END KerneTile-Core/src/text/dwrite_text_engine.cpp =====
+// ===== END core/src/text/dwrite_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -71211,6 +74077,12 @@ void Win32UiaHost::notify_tree_updated() {
 #include <imm.h>
 #include <algorithm>
 #include <cmath>
+#if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define KTUI_WIN32_HAS_SSE2 1
+#include <emmintrin.h>
+#else
+#define KTUI_WIN32_HAS_SSE2 0
+#endif
 
 namespace ktui {
 
@@ -71362,7 +74234,8 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
       m_always_on_top(desc.always_on_top),
       m_resizable(desc.resizable),
       m_decorated(desc.decorated),
-      m_is_popup(desc.type == WindowType::Popup) {
+      m_is_popup(desc.type == WindowType::Popup),
+      m_transparent(desc.transparent) {
 
     // 对齐 CUI.Core 窗口原理：保留 WS_OVERLAPPEDWINDOW (含 WS_CAPTION)，让 DWM 识别为标准顶层应用窗口，
     // 从而原生拥有系统最小化/最大化/还原过渡动画与 Win11 Snap Layout；非客户区由 WM_NCCALCSIZE 返回 0 接管。
@@ -71380,6 +74253,9 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
     } else if (desc.type == WindowType::Popup) {
         style = WS_POPUP;
         ex_style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+        if (m_transparent) {
+            ex_style |= WS_EX_LAYERED;
+        }
     }
 
     const bool auto_center = !m_is_popup && (m_position.x < 0.0f && m_position.y < 0.0f);
@@ -71439,7 +74315,7 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
         const UINT swp_flags = SWP_NOZORDER | SWP_NOACTIVATE |
             (!m_decorated ? SWP_FRAMECHANGED : 0);
         SetWindowPos(m_hwnd, nullptr, pos_x, pos_y, phys_w, phys_h, swp_flags);
-        if (!m_decorated) {
+        if (!m_decorated && !m_transparent) {
             update_dwm_chrome();
         }
 
@@ -71780,6 +74656,10 @@ void Win32Window::set_opacity(float opacity) {
     const float clamped = std::clamp(opacity, 0.0f, 1.0f);
     if (std::abs(m_opacity - clamped) < 0.002f) return;
     m_opacity = clamped;
+    if (m_transparent) {
+        // 逐像素透明分层窗口由 UpdateLayeredWindow 的 SourceConstantAlpha 统一控制透明度，不可混用 SetLayeredWindowAttributes
+        return;
+    }
     DWORD ex_style = GetWindowLongW(m_hwnd, GWL_EXSTYLE);
     if (m_opacity < 1.0f) {
         if ((ex_style & WS_EX_LAYERED) == 0) {
@@ -71799,7 +74679,7 @@ void Win32Window::set_decorated(bool decorated) {
 }
 
 void Win32Window::update_dwm_chrome() {
-    if (!m_hwnd || m_decorated) return;
+    if (!m_hwnd || m_decorated || m_transparent) return;
     const bool maximized = IsZoomed(m_hwnd) != FALSE;
     m_last_maximized = maximized;
     apply_frameless_dwm_chrome(m_hwnd, maximized, true);
@@ -71867,20 +74747,111 @@ void Win32Window::present_rgba8_region(const uint8_t* rgba, uint32_t width, uint
 
     if (m_mem_dc && m_dib_bits) {
         const uint32_t* src_base = reinterpret_cast<const uint32_t*>(rgba);
+#if KTUI_WIN32_HAS_SSE2
+        const __m128i mask_ga = _mm_set1_epi32(static_cast<int>(0xFF00FF00u));
+        const __m128i mask_r  = _mm_set1_epi32(static_cast<int>(0x000000FFu));
+        const __m128i mask_b  = _mm_set1_epi32(static_cast<int>(0x00FF0000u));
+#endif
         for (uint32_t row = 0; row < dirty_h; ++row) {
             const size_t row_off = static_cast<size_t>(dirty_y + row) * width + dirty_x;
             const uint32_t* srow = src_base + row_off;
             uint32_t* drow = m_dib_bits + row_off;
-            for (uint32_t col = 0; col < dirty_w; ++col) {
+            uint32_t col = 0;
+#if KTUI_WIN32_HAS_SSE2
+            for (; col + 4u <= dirty_w; col += 4u) {
+                __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i*>(srow + col));
+                __m128i ga = _mm_and_si128(px, mask_ga);
+                __m128i r_to_b = _mm_slli_epi32(_mm_and_si128(px, mask_r), 16);
+                __m128i b_to_r = _mm_srli_epi32(_mm_and_si128(px, mask_b), 16);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(drow + col),
+                                 _mm_or_si128(ga, _mm_or_si128(r_to_b, b_to_r)));
+            }
+#endif
+            for (; col < dirty_w; ++col) {
                 uint32_t px = srow[col];
                 drow[col] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
             }
         }
+        if (m_transparent) {
+            SIZE wnd_size{static_cast<LONG>(width), static_cast<LONG>(height)};
+            POINT pt_src{0, 0};
+            BLENDFUNCTION blend{};
+            blend.BlendOp = AC_SRC_OVER;
+            blend.BlendFlags = 0;
+            blend.SourceConstantAlpha = static_cast<BYTE>(std::clamp(
+                static_cast<int>(std::lround(m_opacity * 255.0f)), 0, 255));
+            blend.AlphaFormat = AC_SRC_ALPHA;
+            UpdateLayeredWindow(m_hwnd, hdc, nullptr, &wnd_size, m_mem_dc, &pt_src, 0, &blend, ULW_ALPHA);
+        } else {
+            BitBlt(hdc, static_cast<int>(dirty_x), static_cast<int>(dirty_y),
+                   static_cast<int>(dirty_w), static_cast<int>(dirty_h),
+                   m_mem_dc, static_cast<int>(dirty_x), static_cast<int>(dirty_y), SRCCOPY);
+        }
+    }
+
+    ReleaseDC(m_hwnd, hdc);
+}
+
+uint8_t* Win32Window::acquire_native_bgra8_surface(uint32_t width, uint32_t height, bool& out_reallocated) {
+    out_reallocated = false;
+    if (!m_hwnd || width == 0 || height == 0) return nullptr;
+    if (m_mem_dc && m_dib_bits && m_dib_w == width && m_dib_h == height) {
+        return reinterpret_cast<uint8_t*>(m_dib_bits);
+    }
+
+    HDC hdc = GetDC(m_hwnd);
+    if (!hdc) return nullptr;
+    release_gdi_surface();
+    m_mem_dc = CreateCompatibleDC(hdc);
+    if (m_mem_dc) {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = static_cast<LONG>(width);
+        bmi.bmiHeader.biHeight = -static_cast<LONG>(height); // top-down BGRA8
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        m_dib_bitmap = CreateDIBSection(m_mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (m_dib_bitmap && bits) {
+            m_dib_old_obj = SelectObject(m_mem_dc, m_dib_bitmap);
+            m_dib_bits = static_cast<uint32_t*>(bits);
+            m_dib_w = width;
+            m_dib_h = height;
+            out_reallocated = true;
+        } else {
+            release_gdi_surface();
+        }
+    }
+    ReleaseDC(m_hwnd, hdc);
+    return reinterpret_cast<uint8_t*>(m_dib_bits);
+}
+
+void Win32Window::present_native_bgra8_region(uint32_t width, uint32_t height,
+                                              uint32_t dirty_x, uint32_t dirty_y,
+                                              uint32_t dirty_w, uint32_t dirty_h) {
+    if (!m_hwnd || !m_mem_dc || !m_dib_bits || m_dib_w != width || m_dib_h != height) return;
+    if (dirty_w == 0 || dirty_h == 0 || dirty_x >= width || dirty_y >= height) return;
+    dirty_w = std::min(dirty_w, width - dirty_x);
+    dirty_h = std::min(dirty_h, height - dirty_y);
+
+    HDC hdc = GetDC(m_hwnd);
+    if (!hdc) return;
+    if (m_transparent) {
+        SIZE wnd_size{static_cast<LONG>(width), static_cast<LONG>(height)};
+        POINT pt_src{0, 0};
+        BLENDFUNCTION blend{};
+        blend.BlendOp = AC_SRC_OVER;
+        blend.BlendFlags = 0;
+        blend.SourceConstantAlpha = static_cast<BYTE>(std::clamp(
+            static_cast<int>(std::lround(m_opacity * 255.0f)), 0, 255));
+        blend.AlphaFormat = AC_SRC_ALPHA;
+        UpdateLayeredWindow(m_hwnd, hdc, nullptr, &wnd_size, m_mem_dc, &pt_src, 0, &blend, ULW_ALPHA);
+    } else {
         BitBlt(hdc, static_cast<int>(dirty_x), static_cast<int>(dirty_y),
                static_cast<int>(dirty_w), static_cast<int>(dirty_h),
                m_mem_dc, static_cast<int>(dirty_x), static_cast<int>(dirty_y), SRCCOPY);
     }
-
     ReleaseDC(m_hwnd, hdc);
 }
 
@@ -73034,10 +76005,10 @@ LRESULT CALLBACK Win32Backend::static_wnd_proc(HWND hwnd, UINT msg, WPARAM wpara
 #endif
 
 #  if !defined(KERNETILE_PURE_GDI)
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_device.cpp =====
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_device.hpp =====
+// ===== BEGIN core/src/hal/d3d12/d3d12_device.cpp =====
+// ===== BEGIN core/src/hal/d3d12/d3d12_device.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_common.hpp =====
+// ===== BEGIN core/src/hal/d3d12/d3d12_common.hpp =====
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -73134,7 +76105,7 @@ inline D3D12_RESOURCE_STATES to_d3d12_resource_states(ResourceState state) noexc
 }
 
 } // namespace kernetile::hal::d3d12
-// ===== END KerneTile-Core/src/hal/d3d12/d3d12_common.hpp =====
+// ===== END core/src/hal/d3d12/d3d12_common.hpp =====
 
 #include <memory>
 #include <mutex>
@@ -73218,9 +76189,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END KerneTile-Core/src/hal/d3d12/d3d12_device.hpp =====
+// ===== END core/src/hal/d3d12/d3d12_device.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_buffer.hpp =====
+// ===== BEGIN core/src/hal/d3d12/d3d12_buffer.hpp =====
 
 
 namespace kernetile::hal::d3d12 {
@@ -73334,9 +76305,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END KerneTile-Core/src/hal/d3d12/d3d12_buffer.hpp =====
+// ===== END core/src/hal/d3d12/d3d12_buffer.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_texture.hpp =====
+// ===== BEGIN core/src/hal/d3d12/d3d12_texture.hpp =====
 
 
 namespace kernetile::hal::d3d12 {
@@ -73394,9 +76365,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END KerneTile-Core/src/hal/d3d12/d3d12_texture.hpp =====
+// ===== END core/src/hal/d3d12/d3d12_texture.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_pipeline.hpp =====
+// ===== BEGIN core/src/hal/d3d12/d3d12_pipeline.hpp =====
 
 
 namespace kernetile::hal::d3d12 {
@@ -73431,9 +76402,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END KerneTile-Core/src/hal/d3d12/d3d12_pipeline.hpp =====
+// ===== END core/src/hal/d3d12/d3d12_pipeline.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_swapchain.hpp =====
+// ===== BEGIN core/src/hal/d3d12/d3d12_swapchain.hpp =====
 
 #include <vector>
 
@@ -73575,9 +76546,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END KerneTile-Core/src/hal/d3d12/d3d12_swapchain.hpp =====
+// ===== END core/src/hal/d3d12/d3d12_swapchain.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/d3d12_command_recorder.hpp =====
+// ===== BEGIN core/src/hal/d3d12/d3d12_command_recorder.hpp =====
 
 
 namespace kernetile::hal::d3d12 {
@@ -73861,9 +76832,9 @@ private:
 };
 
 } // namespace kernetile::hal::d3d12
-// ===== END KerneTile-Core/src/hal/d3d12/d3d12_command_recorder.hpp =====
+// ===== END core/src/hal/d3d12/d3d12_command_recorder.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/embedded_vs_blit.hpp =====
+// ===== BEGIN core/src/hal/d3d12/embedded_vs_blit.hpp =====
 #if 0
 ;
 ; Input signature:
@@ -74245,9 +77216,9 @@ const unsigned char g_embedded_vs_blit[] = {
   0x12, 0x18, 0x7c, 0xd8, 0x31, 0x62, 0x90, 0x00, 0x20, 0x08, 0x06, 0x48,
   0x18, 0x48, 0x60, 0xf0, 0x65, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00
 };
-// ===== END KerneTile-Core/src/hal/d3d12/embedded_vs_blit.hpp =====
+// ===== END core/src/hal/d3d12/embedded_vs_blit.hpp =====
 
-// ===== BEGIN KerneTile-Core/src/hal/d3d12/embedded_ps_blit.hpp =====
+// ===== BEGIN core/src/hal/d3d12/embedded_ps_blit.hpp =====
 #if 0
 ;
 ; Input signature:
@@ -74717,7 +77688,7 @@ const unsigned char g_embedded_ps_blit[] = {
   0x82, 0x01, 0x42, 0x06, 0x10, 0x18, 0x80, 0x41, 0x16, 0x20, 0x00, 0x00,
   0x00, 0x00, 0x00, 0x00
 };
-// ===== END KerneTile-Core/src/hal/d3d12/embedded_ps_blit.hpp =====
+// ===== END core/src/hal/d3d12/embedded_ps_blit.hpp =====
 
 #include <cstdio>
 #include <vector>
@@ -75193,7 +78164,7 @@ std::unique_ptr<GraphicsDevice> create_d3d12_device(bool prefer_warp) {
 }
 
 } // namespace kernetile::hal
-// ===== END KerneTile-Core/src/hal/d3d12/d3d12_device.cpp =====
+// ===== END core/src/hal/d3d12/d3d12_device.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -75265,7 +78236,7 @@ std::unique_ptr<GraphicsDevice> create_d3d12_device(bool prefer_warp) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_d3d12.cpp =====
+// ===== BEGIN core/src/compute/ui_compute_d3d12.cpp =====
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -75871,7 +78842,7 @@ float4 ps_overlay(VSOut input) : SV_Target {
 
 )KT_AMALG_SHADER";
 } // namespace kernetile::compute
-// ===== BEGIN KerneTile-Core/src/compute/d3d_dynamic_compiler.hpp =====
+// ===== BEGIN core/src/compute/d3d_dynamic_compiler.hpp =====
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -75914,7 +78885,7 @@ inline HRESULT dynamic_d3d_compile(
 
 } // namespace kernetile::compute
 #endif
-// ===== END KerneTile-Core/src/compute/d3d_dynamic_compiler.hpp =====
+// ===== END core/src/compute/d3d_dynamic_compiler.hpp =====
 
 #endif
 
@@ -76202,6 +79173,7 @@ private:
         std::unique_ptr<D3D12Buffer> color_atlas_upload;
         std::vector<std::unique_ptr<D3D12Texture>> retired_textures;
         uint64_t fence_value{0};
+        uint32_t upload_low_frames{0};
     };
 
     bool init_common(bool create_allocators) {
@@ -76457,6 +79429,18 @@ private:
 
     D3D12Buffer& ensure_upload_buf(FrameSlot& slot, size_t total_size) {
         auto& buffer = slot.upload_buf;
+        if (buffer && buffer->get_size_bytes() > 262144u) {
+            if (total_size <= 65536u) {
+                if (++slot.upload_low_frames >= 120u) {
+                    buffer.reset();
+                    slot.upload_low_frames = 0u;
+                }
+            } else {
+                slot.upload_low_frames = 0u;
+            }
+        } else {
+            slot.upload_low_frames = 0u;
+        }
         if (!buffer || buffer->get_size_bytes() < total_size) {
             const size_t alloc_size = std::max<size_t>(65536, (total_size + 4095u) & ~size_t(4095u));
             buffer = std::make_unique<D3D12Buffer>(m_device->get_native_device(),
@@ -76769,7 +79753,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target& target
 }
 
 } // namespace kernetile::compute
-// ===== END KerneTile-Core/src/compute/ui_compute_d3d12.cpp =====
+// ===== END core/src/compute/ui_compute_d3d12.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -76841,7 +79825,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target& target
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_d3d11.cpp =====
+// ===== BEGIN core/src/compute/ui_compute_d3d11.cpp =====
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -76856,12 +79840,14 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target& target
 #endif
 
 #include <d3d11.h>
+#include <dxgi1_3.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace kernetile::compute {
@@ -76877,9 +79863,97 @@ bool check_hr(HRESULT hr, const char* msg) noexcept {
     return true;
 }
 
-class ExternalD3D11Backend final : public Backend {
+struct SharedD3D11Device {
+    std::mutex ctx_mutex;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<IDXGIFactory1> factory1;
+    ComPtr<IDXGIFactory2> factory2;
+    ComPtr<ID3D11ComputeShader> shared_cs;
+    bool prefer_warp{false};
+};
+
+std::shared_ptr<SharedD3D11Device> acquire_shared_d3d11_device(bool prefer_warp) {
+    static std::mutex s_dev_mutex;
+    static std::weak_ptr<SharedD3D11Device> s_cache;
+
+    std::lock_guard<std::mutex> lock(s_dev_mutex);
+    if (auto existing = s_cache.lock()) {
+        if (existing->device && existing->ctx && existing->prefer_warp == prefer_warp &&
+            SUCCEEDED(existing->device->GetDeviceRemovedReason())) {
+            return existing;
+        }
+    }
+
+    HMODULE d3d11_mod = LoadLibraryW(L"d3d11.dll");
+    if (!d3d11_mod) {
+        KT_LOG_ERR("D3D11: d3d11.dll not available");
+        return nullptr;
+    }
+    auto create_fn = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(
+        GetProcAddress(d3d11_mod, "D3D11CreateDevice"));
+    if (!create_fn) return nullptr;
+
+    auto shared = std::make_shared<SharedD3D11Device>();
+    shared->prefer_warp = prefer_warp;
+
+    const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+    const std::array<D3D_DRIVER_TYPE, 2> order = prefer_warp
+        ? std::array<D3D_DRIVER_TYPE, 2>{D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE}
+        : std::array<D3D_DRIVER_TYPE, 2>{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+
+    HRESULT hr = E_FAIL;
+    for (D3D_DRIVER_TYPE dt : order) {
+        D3D_FEATURE_LEVEL out_level{};
+        hr = create_fn(nullptr, dt, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                       levels, 2, D3D11_SDK_VERSION, &shared->device, &out_level, &shared->ctx);
+        if (FAILED(hr)) {
+            hr = create_fn(nullptr, dt, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                           &levels[1], 1, D3D11_SDK_VERSION, &shared->device, &out_level, &shared->ctx);
+        }
+        if (SUCCEEDED(hr) && shared->device && shared->ctx) break;
+        shared->device.Reset();
+        shared->ctx.Reset();
+    }
+    if (FAILED(hr) || !shared->device || !shared->ctx) {
+        KT_LOG_ERR("D3D11: D3D11CreateDevice failed (0x%08lX)", static_cast<unsigned long>(hr));
+        return nullptr;
+    }
+
+    ComPtr<IDXGIDevice> dxgi_dev;
+    ComPtr<IDXGIAdapter> adapter;
+    if (SUCCEEDED(shared->device.As(&dxgi_dev)) && dxgi_dev &&
+        SUCCEEDED(dxgi_dev->GetAdapter(&adapter)) && adapter) {
+        adapter->GetParent(IID_PPV_ARGS(&shared->factory2));
+        if (shared->factory2) {
+            shared->factory1 = shared->factory2;
+        } else {
+            adapter->GetParent(IID_PPV_ARGS(&shared->factory1));
+        }
+    }
+    if (!shared->factory1) {
+        KT_LOG_ERR("D3D11: failed to acquire IDXGIFactory1");
+        return nullptr;
+    }
+
+    s_cache = shared;
+    return shared;
+}
+
+class D3D11Backend final : public Backend {
 public:
-    explicit ExternalD3D11Backend(const ExternalD3D11Target& target) {
+    explicit D3D11Backend(void* window, bool prefer_warp)
+        : m_hwnd(static_cast<HWND>(window)), m_external(false) {
+        if (!m_hwnd || !IsWindow(m_hwnd)) return;
+        m_shared = acquire_shared_d3d11_device(prefer_warp);
+        if (!m_shared) return;
+        m_device = m_shared->device;
+        m_ctx = m_shared->ctx;
+        std::lock_guard<std::mutex> lock(m_shared->ctx_mutex);
+        m_ready = init_pipelines(false);
+    }
+
+    explicit D3D11Backend(const ExternalD3D11Target& target) : m_external(true) {
         if (!target.device) return;
         m_device = static_cast<ID3D11Device*>(target.device);
         if (target.device_context) {
@@ -76888,15 +79962,68 @@ public:
             m_device->GetImmediateContext(&m_ctx);
         }
         if (!m_ctx) return;
-        m_ready = init_pipelines();
+        m_ready = init_pipelines(true);
     }
 
-    ~ExternalD3D11Backend() override {
+    ~D3D11Backend() override {
         invalidate_device_objects();
+        m_swapchain.Reset();
     }
 
     bool ready() const noexcept override { return m_ready; }
-    bool submit(const Frame&) override { return false; }
+
+    bool submit(const Frame& frame) override {
+        if (m_external || !m_ready || !m_shared || !m_device || !m_ctx || !m_hwnd ||
+            frame.width == 0 || frame.height == 0) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(m_shared->ctx_mutex);
+        if (FAILED(m_device->GetDeviceRemovedReason())) {
+            m_ready = false;
+            return false;
+        }
+        if (!ensure_swapchain(frame.width, frame.height)) return false;
+        if (!ensure_output_textures(frame)) return false;
+
+        if (!frame.tiles.empty()) {
+            if (!compose(frame)) return false;
+            m_output_needs_clear = false;
+        } else if (m_output_needs_clear && m_output_uav) {
+            const float zeros[4]{0.0f, 0.0f, 0.0f, 0.0f};
+            m_ctx->ClearUnorderedAccessViewFloat(m_output_uav.Get(), zeros);
+            m_output_needs_clear = false;
+        }
+
+        ComPtr<ID3D11Texture2D> back_buffer;
+        if (!check_hr(m_swapchain->GetBuffer(0, IID_PPV_ARGS(&back_buffer)), "SwapChain GetBuffer failed") ||
+            !back_buffer) {
+            return false;
+        }
+
+        if (m_output_w == frame.width && m_output_h == frame.height) {
+            m_ctx->CopyResource(back_buffer.Get(), m_output.Get());
+        } else {
+            D3D11_BOX box{0u, 0u, 0u, frame.width, frame.height, 1u};
+            m_ctx->CopySubresourceRegion(back_buffer.Get(), 0, 0, 0, 0, m_output.Get(), 0, &box);
+        }
+        back_buffer.Reset();
+
+        const HRESULT hr = m_swapchain->Present(0, 0);
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            m_ready = false;
+            return false;
+        }
+
+        // 首帧编译稳定后与纹理收缩后主动调用 IDXGIDevice3::Trim()，把驱动编译堆和闲置池归还 OS
+        if (!m_trimmed_after_init) {
+            m_trimmed_after_init = true;
+            trim_dxgi_memory();
+        } else if (m_pending_trim) {
+            m_pending_trim = false;
+            trim_dxgi_memory();
+        }
+        return SUCCEEDED(hr);
+    }
 
     void invalidate_device_objects() override {
         m_rtv_cache.clear();
@@ -77090,37 +80217,96 @@ private:
         return cur;
     }
 
-    bool init_pipelines() {
-        const void* cs_ptr = nullptr;
-        size_t cs_len = 0;
-        const void* vs_ptr = nullptr;
-        size_t vs_len = 0;
-        const void* ps_ptr = nullptr;
-        size_t ps_len = 0;
+    void trim_dxgi_memory() noexcept {
+        ComPtr<IDXGIDevice3> dxgi3;
+        if (m_device && SUCCEEDED(m_device.As(&dxgi3)) && dxgi3) {
+            dxgi3->Trim();
+        }
+    }
 
+    bool ensure_swapchain(uint32_t width, uint32_t height) {
+        if (!m_shared || !m_hwnd) return false;
+        if (!m_swapchain) {
+            if (m_shared->factory2) {
+                DXGI_SWAP_CHAIN_DESC1 sd{};
+                sd.Width = width;
+                sd.Height = height;
+                sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                sd.SampleDesc.Count = 1;
+                sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                sd.BufferCount = 2;
+                sd.Scaling = DXGI_SCALING_NONE;
+                sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+                ComPtr<IDXGISwapChain1> sc1;
+                HRESULT hr = m_shared->factory2->CreateSwapChainForHwnd(
+                    m_device.Get(), m_hwnd, &sd, nullptr, nullptr, &sc1);
+                if (FAILED(hr)) {
+                    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+                    sd.Scaling = DXGI_SCALING_STRETCH;
+                    hr = m_shared->factory2->CreateSwapChainForHwnd(
+                        m_device.Get(), m_hwnd, &sd, nullptr, nullptr, &sc1);
+                }
+                if (SUCCEEDED(hr) && sc1) {
+                    m_swapchain = sc1;
+                }
+            }
+            if (!m_swapchain && m_shared->factory1) {
+                DXGI_SWAP_CHAIN_DESC sd{};
+                sd.BufferCount = 2;
+                sd.BufferDesc.Width = width;
+                sd.BufferDesc.Height = height;
+                sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                sd.OutputWindow = m_hwnd;
+                sd.SampleDesc.Count = 1;
+                sd.Windowed = TRUE;
+                sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+                if (!check_hr(m_shared->factory1->CreateSwapChain(m_device.Get(), &sd, &m_swapchain),
+                              "CreateSwapChain failed")) {
+                    return false;
+                }
+            }
+            if (!m_swapchain) return false;
+            if (m_shared->factory1) {
+                m_shared->factory1->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
+            }
+            m_sc_w = width;
+            m_sc_h = height;
+            return true;
+        }
+        if (m_sc_w != width || m_sc_h != height) {
+            m_ctx->ClearState();
+            m_ctx->Flush();
+            if (!check_hr(m_swapchain->ResizeBuffers(2, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 0),
+                          "SwapChain ResizeBuffers failed")) {
+                return false;
+            }
+            m_sc_w = width;
+            m_sc_h = height;
+            m_pending_trim = true;
+        }
+        return true;
+    }
+
+    bool init_pipelines(bool need_overlay) {
+        if (m_shared && m_shared->shared_cs) {
+            m_cs = m_shared->shared_cs;
+        } else {
+            const void* cs_ptr = nullptr;
+            size_t cs_len = 0;
 #if defined(KT_PRECOMPILED_DXBC)
-        cs_ptr = ui_compute_cs50_dxbc; cs_len = sizeof(ui_compute_cs50_dxbc);
-        vs_ptr = ui_overlay_vs_dxbc;   vs_len = sizeof(ui_overlay_vs_dxbc);
-        ps_ptr = ui_overlay_ps_dxbc;   ps_len = sizeof(ui_overlay_ps_dxbc);
+            cs_ptr = ui_compute_cs50_dxbc; cs_len = sizeof(ui_compute_cs50_dxbc);
 #else
-        ComPtr<ID3DBlob> cs_blob, vs_blob, ps_blob, err_blob;
-        if (!check_hr(dynamic_d3d_compile(shader_source, sizeof(shader_source) - 1, "ui_compute_d3d12.hlsl",
-                                 nullptr, nullptr, "compose", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                                 &cs_blob, &err_blob), "Compile D3D11 CS failed")) return false;
-        if (!check_hr(dynamic_d3d_compile(overlay_blit_shader_source, sizeof(overlay_blit_shader_source) - 1,
-                                 "ui_overlay_blit_d3d12.hlsl", nullptr, nullptr, "vs_overlay", "vs_5_0",
-                                 D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs_blob, &err_blob), "Compile D3D11 VS failed")) return false;
-        if (!check_hr(dynamic_d3d_compile(overlay_blit_shader_source, sizeof(overlay_blit_shader_source) - 1,
-                                 "ui_overlay_blit_d3d12.hlsl", nullptr, nullptr, "ps_overlay", "ps_5_0",
-                                 D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps_blob, &err_blob), "Compile D3D11 PS failed")) return false;
-        cs_ptr = cs_blob->GetBufferPointer(); cs_len = cs_blob->GetBufferSize();
-        vs_ptr = vs_blob->GetBufferPointer(); vs_len = vs_blob->GetBufferSize();
-        ps_ptr = ps_blob->GetBufferPointer(); ps_len = ps_blob->GetBufferSize();
+            ComPtr<ID3DBlob> cs_blob, err_blob;
+            if (!check_hr(dynamic_d3d_compile(shader_source, sizeof(shader_source) - 1, "ui_compute_d3d12.hlsl",
+                                     nullptr, nullptr, "compose", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                                     &cs_blob, &err_blob), "Compile D3D11 CS failed")) return false;
+            cs_ptr = cs_blob->GetBufferPointer(); cs_len = cs_blob->GetBufferSize();
 #endif
-
-        if (!check_hr(m_device->CreateComputeShader(cs_ptr, cs_len, nullptr, &m_cs), "CreateComputeShader failed")) return false;
-        if (!check_hr(m_device->CreateVertexShader(vs_ptr, vs_len, nullptr, &m_vs), "CreateVertexShader failed")) return false;
-        if (!check_hr(m_device->CreatePixelShader(ps_ptr, ps_len, nullptr, &m_ps), "CreatePixelShader failed")) return false;
+            if (!check_hr(m_device->CreateComputeShader(cs_ptr, cs_len, nullptr, &m_cs), "CreateComputeShader failed")) return false;
+            if (m_shared) m_shared->shared_cs = m_cs;
+        }
 
         auto make_cb = [&](UINT bytes, ComPtr<ID3D11Buffer>& out) {
             D3D11_BUFFER_DESC bd{};
@@ -77130,7 +80316,7 @@ private:
             bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             return check_hr(m_device->CreateBuffer(&bd, nullptr, &out), "CreateBuffer CB failed");
         };
-        if (!make_cb(96, m_frame_cb) || !make_cb(16, m_overlay_cb)) return false;
+        if (!make_cb(96, m_frame_cb)) return false;
 
         D3D11_SAMPLER_DESC sd{};
         sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -77139,6 +80325,30 @@ private:
         sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sd.MaxLOD = D3D11_FLOAT32_MAX;
         if (!check_hr(m_device->CreateSamplerState(&sd, &m_sampler), "CreateSamplerState failed")) return false;
+
+        if (!need_overlay) return true;
+
+        const void* vs_ptr = nullptr;
+        size_t vs_len = 0;
+        const void* ps_ptr = nullptr;
+        size_t ps_len = 0;
+#if defined(KT_PRECOMPILED_DXBC)
+        vs_ptr = ui_overlay_vs_dxbc;   vs_len = sizeof(ui_overlay_vs_dxbc);
+        ps_ptr = ui_overlay_ps_dxbc;   ps_len = sizeof(ui_overlay_ps_dxbc);
+#else
+        ComPtr<ID3DBlob> vs_blob, ps_blob, err_blob;
+        if (!check_hr(dynamic_d3d_compile(overlay_blit_shader_source, sizeof(overlay_blit_shader_source) - 1,
+                                 "ui_overlay_blit_d3d12.hlsl", nullptr, nullptr, "vs_overlay", "vs_5_0",
+                                 D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs_blob, &err_blob), "Compile D3D11 VS failed")) return false;
+        if (!check_hr(dynamic_d3d_compile(overlay_blit_shader_source, sizeof(overlay_blit_shader_source) - 1,
+                                 "ui_overlay_blit_d3d12.hlsl", nullptr, nullptr, "ps_overlay", "ps_5_0",
+                                 D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps_blob, &err_blob), "Compile D3D11 PS failed")) return false;
+        vs_ptr = vs_blob->GetBufferPointer(); vs_len = vs_blob->GetBufferSize();
+        ps_ptr = ps_blob->GetBufferPointer(); ps_len = ps_blob->GetBufferSize();
+#endif
+        if (!check_hr(m_device->CreateVertexShader(vs_ptr, vs_len, nullptr, &m_vs), "CreateVertexShader failed")) return false;
+        if (!check_hr(m_device->CreatePixelShader(ps_ptr, ps_len, nullptr, &m_ps), "CreatePixelShader failed")) return false;
+        if (!make_cb(16, m_overlay_cb)) return false;
 
         D3D11_BLEND_DESC blend{};
         auto& rt0 = blend.RenderTarget[0];
@@ -77370,6 +80580,7 @@ private:
                     m_blur_a.Reset(); m_blur_a_uav.Reset(); m_blur_a_srv.Reset();
                     m_blur_b.Reset(); m_blur_b_uav.Reset(); m_blur_b_srv.Reset();
                     m_blur_idle_frames = 0u;
+                    m_pending_trim = true;
                 }
             }
             parameters[7] = 0u;
@@ -77461,6 +80672,14 @@ private:
         m_ctx->Draw(3, 0);
     }
 
+    HWND m_hwnd{nullptr};
+    bool m_external{true};
+    std::shared_ptr<SharedD3D11Device> m_shared;
+    ComPtr<IDXGISwapChain> m_swapchain;
+    uint32_t m_sc_w{0}, m_sc_h{0};
+    bool m_trimmed_after_init{false};
+    bool m_pending_trim{false};
+
     ComPtr<ID3D11Device> m_device;
     ComPtr<ID3D11DeviceContext> m_ctx;
     ComPtr<ID3D11ComputeShader> m_cs;
@@ -77490,12 +80709,25 @@ private:
 
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target& target) {
     if (!target.device) return nullptr;
-    auto backend = std::make_unique<ExternalD3D11Backend>(target);
+    auto backend = std::make_unique<D3D11Backend>(target);
     return backend->ready() ? std::move(backend) : nullptr;
 }
 
+#if defined(KERNETILE_D3D11)
+void prewarm(void*, bool) {}
+
+std::unique_ptr<Backend> create(void* window, void*, bool prefer_warp) {
+    if (!window) return nullptr;
+    auto backend = std::make_unique<D3D11Backend>(window, prefer_warp);
+    return backend->ready() ? std::move(backend) : nullptr;
+}
+
+std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { return nullptr; }
+std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
+#endif
+
 } // namespace kernetile::compute
-// ===== END KerneTile-Core/src/compute/ui_compute_d3d11.cpp =====
+// ===== END core/src/compute/ui_compute_d3d11.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -77567,7 +80799,7 @@ std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target& target
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_d3d9.cpp =====
+// ===== BEGIN core/src/compute/ui_compute_d3d9.cpp =====
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -77731,7 +80963,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target& target) 
 }
 
 } // namespace kernetile::compute
-// ===== END KerneTile-Core/src/compute/ui_compute_d3d9.cpp =====
+// ===== END core/src/compute/ui_compute_d3d9.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -77804,7 +81036,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target& target) 
 #endif
 
 #  else
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_null.cpp =====
+// ===== BEGIN core/src/compute/ui_compute_null.cpp =====
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
@@ -77813,7 +81045,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 }
-// ===== END KerneTile-Core/src/compute/ui_compute_null.cpp =====
+// ===== END core/src/compute/ui_compute_null.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -77887,7 +81119,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { retur
 
 #  endif
 #elif defined(__EMSCRIPTEN__)
-// ===== BEGIN KerneTile-Core/src/text/web_text_engine.cpp =====
+// ===== BEGIN core/src/text/web_text_engine.cpp =====
 #include <emscripten.h>
 #include <algorithm>
 #include <cstring>
@@ -78107,7 +81339,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
     return result;
 }
 } // namespace kernetile::text
-// ===== END KerneTile-Core/src/text/web_text_engine.cpp =====
+// ===== END core/src/text/web_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -78179,7 +81411,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_web.cpp =====
+// ===== BEGIN core/src/compute/ui_compute_web.cpp =====
 // Inlined shader from shaders/ui_compute.wgsl
 namespace kernetile::compute {
 inline constexpr char shader_source[] = R"KT_AMALG_SHADER(
@@ -79222,7 +82454,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 } // namespace kernetile::compute
-// ===== END KerneTile-Core/src/compute/ui_compute_web.cpp =====
+// ===== END core/src/compute/ui_compute_web.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -80714,7 +83946,7 @@ std::unique_ptr<IPlatformBackend> create_web_platform_backend() {
 #endif
 
 #elif defined(__ANDROID__)
-// ===== BEGIN KerneTile-Core/src/text/android_text_engine.cpp =====
+// ===== BEGIN core/src/text/android_text_engine.cpp =====
 #if defined(__ANDROID__)
 
 #include <jni.h>
@@ -80992,7 +84224,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 } // namespace kernetile::text
 
 #endif // defined(__ANDROID__)
-// ===== END KerneTile-Core/src/text/android_text_engine.cpp =====
+// ===== END core/src/text/android_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -81064,7 +84296,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_null.cpp =====
+// ===== BEGIN core/src/compute/ui_compute_null.cpp =====
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
@@ -81073,7 +84305,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 }
-// ===== END KerneTile-Core/src/compute/ui_compute_null.cpp =====
+// ===== END core/src/compute/ui_compute_null.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -81855,7 +85087,7 @@ void android_show_file_dialog_async(const FileDialogOptions& options, FileDialog
 #endif
 
 #elif defined(__APPLE__)
-// ===== BEGIN KerneTile-Core/src/text/coretext_text_engine.cpp =====
+// ===== BEGIN core/src/text/coretext_text_engine.cpp =====
 #if defined(__APPLE__)
 
 
@@ -82620,7 +85852,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 } // namespace kernetile::text
 
 #endif // defined(__APPLE__)
-// ===== END KerneTile-Core/src/text/coretext_text_engine.cpp =====
+// ===== END core/src/text/coretext_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -82693,7 +85925,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 #endif
 
 #  if defined(__OBJC__)
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_metal.mm =====
+// ===== BEGIN core/src/compute/ui_compute_metal.mm =====
 #if defined(__APPLE__)
 
 #import <Cocoa/Cocoa.h>
@@ -83911,7 +87143,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { retur
 } // namespace kernetile::compute
 
 #endif // defined(__APPLE__)
-// ===== END KerneTile-Core/src/compute/ui_compute_metal.mm =====
+// ===== END core/src/compute/ui_compute_metal.mm =====
 
 #if defined(_WIN32)
 #  undef min
@@ -85775,7 +89007,7 @@ void macos_tray_set_menu(void* handle, const std::vector<std::pair<std::string, 
 #endif
 
 #  else
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_null.cpp =====
+// ===== BEGIN core/src/compute/ui_compute_null.cpp =====
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
@@ -85784,7 +89016,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 }
-// ===== END KerneTile-Core/src/compute/ui_compute_null.cpp =====
+// ===== END core/src/compute/ui_compute_null.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -85858,7 +89090,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { retur
 
 #  endif
 #else // Linux
-// ===== BEGIN KerneTile-Core/src/text/pango_text_engine.cpp =====
+// ===== BEGIN core/src/text/pango_text_engine.cpp =====
 #include <pango/pangocairo.h>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -86110,7 +89342,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 }
 
 } // namespace kernetile::text
-// ===== END KerneTile-Core/src/text/pango_text_engine.cpp =====
+// ===== END core/src/text/pango_text_engine.cpp =====
 
 #if defined(_WIN32)
 #  undef min
@@ -86182,7 +89414,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 #  undef GenericEvent
 #endif
 
-// ===== BEGIN KerneTile-Core/src/compute/ui_compute_null.cpp =====
+// ===== BEGIN core/src/compute/ui_compute_null.cpp =====
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
@@ -86191,7 +89423,7 @@ std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { ret
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
 }
-// ===== END KerneTile-Core/src/compute/ui_compute_null.cpp =====
+// ===== END core/src/compute/ui_compute_null.cpp =====
 
 #if defined(_WIN32)
 #  undef min

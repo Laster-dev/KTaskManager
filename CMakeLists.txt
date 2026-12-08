@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(BUILD_TESTING "Build KTaskManager automated test suite" ON)
 option(KTM_BUILD_CLI "Build KTaskManager CLI diagnostic tool" ON)
 option(KTM_BUILD_UI "Build KTaskManager KerneTile (KTUI) desktop UI" ON)
+option(KTM_PURE_GDI "Build KerneTile UI with pure GDI + CPU rasterizer (zero D3D12)" ON)
 
 if (MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -112,8 +113,6 @@ target_include_directories(ktm_core PUBLIC
 
 target_link_libraries(ktm_core PUBLIC
     ntdll
-    pdh
-    dxgi
     iphlpapi
     wtsapi32
     advapi32
@@ -126,6 +125,7 @@ target_link_libraries(ktm_core PUBLIC
     powrprof
     setupapi
     user32
+    gdi32
     dwmapi
     wlanapi
     ws2_32
@@ -148,6 +148,9 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
     target_include_directories(kernetile_sdk PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile
     )
+    if (KTM_PURE_GDI)
+        target_compile_definitions(kernetile_sdk PUBLIC KERNETILE_PURE_GDI=1)
+    endif()
     if (MSVC)
         target_compile_options(kernetile_sdk PRIVATE /W0 /bigobj)
         if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
