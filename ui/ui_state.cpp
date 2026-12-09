@@ -12,6 +12,21 @@ namespace {
 int g_byte_unit_mode = 0; // 0=Traditional, 1=IEC, 2=SI
 } // namespace
 
+void apply_motion_settings(int animation_mode, bool pointer_reveal_enabled) noexcept {
+    switch (animation_mode) {
+        case 1:
+            ktui::MotionSettings::set_animations_enabled(true);
+            break;
+        case 2:
+            ktui::MotionSettings::set_animations_enabled(false);
+            break;
+        default:
+            ktui::MotionSettings::reset_to_system_animations();
+            break;
+    }
+    ktui::Theme::set_global_pointer_reveal(pointer_reveal_enabled);
+}
+
 void set_byte_unit_mode(int mode) noexcept {
     g_byte_unit_mode = std::clamp(mode, 0, 2);
 }
@@ -222,7 +237,11 @@ void RealIconDataGridStyle::paint(
         return;
     }
 
-    const ktui::Rect body_vp = state.body_rect;
+    const ktui::Rect body_vp = ktui::Rect::from_xywh(
+        state.body_rect.min_x,
+        state.body_rect.min_y,
+        std::max(0.0f, state.body_rect.width() - state.reserved_right),
+        std::max(0.0f, state.body_rect.height() - state.reserved_bottom));
     if (body_vp.width() <= 4.0f || body_vp.height() <= 4.0f) {
         return;
     }
@@ -230,7 +249,13 @@ void RealIconDataGridStyle::paint(
     const float row_h = (config.row_height > 0.0f) ? config.row_height : 30.0f;
     const float scroll_y = state.scroll ? state.scroll->offset() : 0.0f;
 
-    ctx.push_clip(body_vp);
+    if (state.scroll) {
+        ktui::ScrollableController::push_feathered_clip_2d(
+            ctx, body_vp, 4.0f, state.scroll->physics(), state.scroll_x, state.max_scroll_x,
+            config.edge_feather, config.feather_size);
+    } else {
+        ctx.push_clip(body_vp);
+    }
 
     const size_t vis_count = state.order.size();
     for (size_t v = 0; v < vis_count; ++v) {
@@ -285,6 +310,35 @@ void notify_status(const std::string& title, const ktm::Status& st) {
         .title(title)
         .severity(ktui::ToastSeverity::Error)
         .show();
+}
+
+void relaunch_self(UiAppState& state) {
+    save_ui_config(state);
+    ktm::win32_tray::release_single_instance_mutex();
+    wchar_t exe_path[1024]{};
+    const DWORD len = ::GetModuleFileNameW(nullptr, exe_path, 1024);
+    bool ok = false;
+    if (len > 0 && len < 1024) {
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = std::wstring(L"\"") + exe_path + L"\"";
+        if (::CreateProcessW(exe_path, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            ::CloseHandle(pi.hThread);
+            ::CloseHandle(pi.hProcess);
+            ok = true;
+        }
+    }
+    if (ok && state.app) {
+        state.force_quitting = true;
+        state.app->quit(0);
+    } else {
+        ktm::win32_tray::acquire_single_instance_mutex();
+        ktui::Toast("重启任务管理器失败，请手动重新打开")
+            .title("重启失败")
+            .severity(ktui::ToastSeverity::Error)
+            .show();
+    }
 }
 
 void relaunch_self_as_admin(UiAppState& state) {
@@ -543,7 +597,7 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
             ktui::Wrap(std::move(checks))
                 .spacing(12.0f)
                 .run_spacing(8.0f)
-        }.max_height(240.0f)
+        }.max_height(240.0f).reserve_scrollbar_space(true)
     }
     .align_items(ktui::AlignItems::Stretch)
     .spacing(10.0f);
@@ -726,7 +780,7 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
             ktui::VStack(std::move(sections))
                 .align_items(ktui::AlignItems::Stretch)
                 .spacing(8.0f)
-        }.max_height(420.0f),
+        }.max_height(420.0f).reserve_scrollbar_space(true),
         ktui::HStack {
             ktui::Button("复制命令行")
                 .variant(ktui::ButtonVariant::Subtle)
@@ -772,61 +826,45 @@ void show_quick_search_overlay(UiAppState& state) {
         .show();
 }
 
+void run_file_lock_check(UiAppState& state, const std::string& raw_path) {
+    // 去除首尾空白及资源管理器“复制文件地址”自带的双引号
+    size_t b = 0;
+    size_t e = raw_path.size();
+    while (b < e && (raw_path[b] == ' ' || raw_path[b] == '\t' || raw_path[b] == '\r' || raw_path[b] == '\n' || raw_path[b] == '"')) ++b;
+    while (e > b && (raw_path[e - 1] == ' ' || raw_path[e - 1] == '\t' || raw_path[e - 1] == '\r' || raw_path[e - 1] == '\n' || raw_path[e - 1] == '"')) --e;
+    std::string path = raw_path.substr(b, e - b);
+    state.file_lock_path.set(path);
+
+    if (path.empty()) {
+        state.file_lock_pids.clear();
+        state.selected_file_lock_pid.set(0);
+        state.file_lock_status.set("请选择或输入文件路径后点击「立即检查」");
+        state.file_lock_rev.set(state.file_lock_rev.get() + 1);
+        return;
+    }
+
+    auto lock_res = ktm::SystemController::find_file_locking_pids(path);
+    if (!lock_res.ok()) {
+        state.file_lock_pids.clear();
+        state.selected_file_lock_pid.set(0);
+        state.file_lock_status.set("检查失败：" + lock_res.status.message);
+        state.file_lock_rev.set(state.file_lock_rev.get() + 1);
+        notify_status("文件锁检查器", lock_res.status);
+        return;
+    }
+
+    state.file_lock_pids = std::move(lock_res.value);
+    state.selected_file_lock_pid.set(state.file_lock_pids.empty() ? 0 : state.file_lock_pids.front());
+    if (state.file_lock_pids.empty()) {
+        state.file_lock_status.set("当前没有进程锁定该文件：" + path);
+    } else {
+        state.file_lock_status.set("发现 " + std::to_string(state.file_lock_pids.size()) + " 个进程正在占用该文件");
+    }
+    state.file_lock_rev.set(state.file_lock_rev.get() + 1);
+}
+
 void show_file_lock_inspector_flow(UiAppState& state) {
-    if (!state.window) return;
-    ktui::FileDialogOptions opt;
-    opt.title = "选择要检查占用进程的文件";
-    opt.filters = {{"所有文件 (*.*)", "*.*"}};
-    ktui::FileDialog::open_file(opt, [&state](const ktui::FileDialogResult& res) {
-        if (!res.accepted) return;
-        std::string path = res.first_path();
-        if (path.empty()) return;
-
-        auto lock_res = ktm::SystemController::find_file_locking_pids(path);
-        if (!lock_res.ok()) {
-            notify_status("文件锁检查器", lock_res.status);
-            return;
-        }
-        if (lock_res.value.empty()) {
-            ktui::Toast("当前没有进程锁定该文件")
-                .title("文件锁检查器")
-                .severity(ktui::ToastSeverity::Informational)
-                .show();
-            return;
-        }
-
-        std::vector<ktui::WidgetPtr> items;
-        for (uint32_t pid : lock_res.value) {
-            const auto* p = state.snapshot ? ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid) : nullptr;
-            std::string label = (p ? p->name : "进程") + "  (PID " + std::to_string(pid) + ")";
-            items.push_back(
-                ktui::HStack {
-                    ktui::Expanded { ktui::Text(label).font_size(13.0f).tabular_nums(true) },
-                    ktui::Button("详情")
-                        .variant(ktui::ButtonVariant::Subtle)
-                        .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
-                    ktui::Button("结束任务")
-                        .variant(ktui::ButtonVariant::Standard)
-                        .on_click([pid]() { notify_status("结束占用进程", ktm::ProcessController::terminate_process(pid)); })
-                }
-                .align_items(ktui::AlignItems::Center)
-                .spacing(6.0f)
-            );
-        }
-
-        ktui::WidgetPtr body = ktui::ScrollView {
-            ktui::VStack(std::move(items))
-                .align_items(ktui::AlignItems::Stretch)
-                .spacing(6.0f)
-        }.max_height(220.0f);
-
-        ktui::ContentDialog("文件锁检查器 — 发现 " + std::to_string(lock_res.value.size()) + " 个占用进程")
-            .content(path)
-            .content_widget(std::move(body))
-            .close_button("关闭")
-            .width(520.0f)
-            .show();
-    });
+    state.nav_selected.set("file_lock");
 }
 
 namespace {
@@ -839,7 +877,8 @@ constexpr const char* kDefaultPageIds[] = {
     "users",
     "details",
     "services",
-    "connections"
+    "connections",
+    "file_lock"
 };
 
 } // namespace
@@ -931,7 +970,13 @@ void load_ui_config(UiAppState& state) {
 
     state.always_on_top.set(cfg.always_on_top);
     state.minimize_to_tray.set(cfg.minimize_to_tray);
+    state.tray_metric_mode.set(std::clamp(cfg.tray_metric_mode, 0, 5));
     state.auto_elevate_on_startup.set(cfg.auto_elevate_on_startup);
+    state.hardware_acceleration.set(cfg.hardware_acceleration);
+    ktui::Application::set_hardware_acceleration_enabled(cfg.hardware_acceleration);
+    state.animation_mode.set(std::clamp(cfg.animation_mode, 0, 2));
+    state.pointer_reveal_enabled.set(cfg.pointer_reveal_enabled);
+    apply_motion_settings(state.animation_mode.get(), state.pointer_reveal_enabled.get());
 
     state.proc_view_mode.set(cfg.proc_view_mode);
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
@@ -977,6 +1022,9 @@ void save_ui_config(UiAppState& state) {
     ktm::AppConfig cfg;
     cfg.is_dark = state.is_dark.get();
     cfg.backdrop_idx = state.backdrop_idx.get();
+    cfg.hardware_acceleration = state.hardware_acceleration.get();
+    cfg.animation_mode = std::clamp(state.animation_mode.get(), 0, 2);
+    cfg.pointer_reveal_enabled = state.pointer_reveal_enabled.get();
     cfg.update_speed_idx = state.update_speed_idx.get();
     cfg.byte_unit_idx = state.byte_unit_idx.get();
 
@@ -985,6 +1033,7 @@ void save_ui_config(UiAppState& state) {
 
     cfg.always_on_top = state.always_on_top.get();
     cfg.minimize_to_tray = state.minimize_to_tray.get();
+    cfg.tray_metric_mode = std::clamp(state.tray_metric_mode.get(), 0, 5);
     cfg.auto_elevate_on_startup = state.auto_elevate_on_startup.get();
 
     cfg.proc_view_mode = state.proc_view_mode.get();

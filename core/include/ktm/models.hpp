@@ -304,9 +304,13 @@ struct StartupAppInfo {
     std::string command;
     std::string target_path;
     std::string registry_value_name;
+    std::string location;      // Human-readable source key / task path / service name
+    std::string status_detail; // Optional fine-grained status label (e.g. "自动(延迟)", "引导启动")
     StartupSource source = StartupSource::RegistryCurrentUser;
     StartupImpact impact = StartupImpact::NotMeasured;
     bool enabled = true;
+    bool can_toggle = true;
+    bool can_delete = true;
 };
 
 // ==================== Users ====================

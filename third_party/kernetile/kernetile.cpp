@@ -29,9 +29,7 @@
 #  pragma comment(lib, "imm32.lib")
 #  pragma comment(lib, "ole32.lib")
 #  pragma comment(lib, "oleaut32.lib")
-#  if defined(KTUI_ENABLE_SYSTEM_TRAY) || defined(KTUI_ENABLE_RICH_CLIPBOARD)
-#    pragma comment(lib, "shell32.lib")
-#  endif
+#  pragma comment(lib, "shell32.lib")
 #endif
 
 // ===== BEGIN core/include/kernetile/core/log.hpp =====
@@ -87,7 +85,7 @@ const BinningResult& TileBinner::bin_primitives(
 
     // 0. O(1) 增量预计算所有裁剪链的有效交集包围盒与圆角标志 (免除每个图元重复沿父链回溯)
     m_resolved_clips.resize(clip_count);
-    constexpr uint32_t kFeatherMask = core::kClipFlagFeatherTop | core::kClipFlagFeatherBottom;
+    constexpr uint32_t kFeatherMask = core::kClipFlagFeatherMask;
     for (uint32_t c = 0; c < clip_count; ++c) {
         const auto& cl = clips[c];
         const bool non_solid_clip = (cl.corner_radius > 0.0f) || ((cl.flags & kFeatherMask) != 0);
@@ -142,6 +140,20 @@ const BinningResult& TileBinner::bin_primitives(
         float effective_min_y = prim.min_y;
         float effective_max_x = prim.max_x;
         float effective_max_y = prim.max_y;
+
+        // 指针光影 (IsPointerReveal) 仅在 [cursor ± reveal_radius] 聚光灯圆内有效，严格裁剪瓦片范围避免标脏整张大卡片
+        if (is_reveal) {
+            const float reveal_radius = prim.shadow_blur;
+            if (reveal_radius <= 0.001f) {
+                m_prim_meta[prim_id] = meta;
+                continue;
+            }
+            const float pad = reveal_radius + 1.0f;
+            effective_min_x = std::max(effective_min_x, prim.shadow_offset_x - pad);
+            effective_min_y = std::max(effective_min_y, prim.shadow_offset_y - pad);
+            effective_max_x = std::min(effective_max_x, prim.shadow_offset_x + pad);
+            effective_max_y = std::min(effective_max_y, prim.shadow_offset_y + pad);
+        }
 
         // 若包含软阴影，外扩 3 倍 sigma + spread (跳过复用效果字段的特殊图元，避免触发误扩)
         if (!is_gradient && !is_reveal && !is_glyph && !is_icon && !is_rim &&
@@ -201,6 +213,36 @@ const BinningResult& TileBinner::bin_primitives(
         meta.ty1 = static_cast<uint16_t>(ty1);
         meta.visible = 1;
         meta.solid = can_occlude ? 1 : 0;
+
+        // 空心描边瓦片级内部剔除：全屏外框/大表格边框/大卡片边框仅分箱到四条边缘瓦片，跳过数千个纯内部空瓦片
+        if (prim.border_width > 0.0f && prim.shadow_blur <= 0.0f &&
+            !is_glyph && !is_icon && !is_inset && !is_backdrop && !is_rim) {
+            const float half_w = (prim.max_x - prim.min_x) * 0.5f;
+            const float half_h = (prim.max_y - prim.min_y) * 0.5f;
+            const float cap_r = std::min(half_w, half_h);
+            const float max_r = std::min(cap_r, std::max({prim.radius_top_left, prim.radius_top_right,
+                                                          prim.radius_bottom_right, prim.radius_bottom_left}));
+            const float inset = prim.border_width + max_r + 1.0f;
+            const float in_min_x = prim.min_x + inset;
+            const float in_min_y = prim.min_y + inset;
+            const float in_max_x = prim.max_x - inset;
+            const float in_max_y = prim.max_y - inset;
+            if (in_max_x - in_min_x >= static_cast<float>(TileGrid::TILE_SIZE) &&
+                in_max_y - in_min_y >= static_cast<float>(TileGrid::TILE_SIZE)) {
+                constexpr float kInvTile = 1.0f / static_cast<float>(TileGrid::TILE_SIZE);
+                const int32_t h_tx0 = std::max<int32_t>(static_cast<int32_t>(tx0), static_cast<int32_t>(std::ceil(in_min_x * kInvTile)));
+                const int32_t h_ty0 = std::max<int32_t>(static_cast<int32_t>(ty0), static_cast<int32_t>(std::ceil(in_min_y * kInvTile)));
+                const int32_t h_tx1 = std::min<int32_t>(static_cast<int32_t>(tx1), static_cast<int32_t>(std::floor(in_max_x * kInvTile)) - 1);
+                const int32_t h_ty1 = std::min<int32_t>(static_cast<int32_t>(ty1), static_cast<int32_t>(std::floor(in_max_y * kInvTile)) - 1);
+                if (h_tx0 <= h_tx1 && h_ty0 <= h_ty1) {
+                    meta.h_tx0 = static_cast<uint16_t>(h_tx0);
+                    meta.h_ty0 = static_cast<uint16_t>(h_ty0);
+                    meta.h_tx1 = static_cast<uint16_t>(h_tx1);
+                    meta.h_ty1 = static_cast<uint16_t>(h_ty1);
+                    meta.hollow = 1;
+                }
+            }
+        }
         m_prim_meta[prim_id] = meta;
 
         if (can_occlude) {
@@ -243,16 +285,37 @@ const BinningResult& TileBinner::bin_primitives(
         }
     }
 
-    // 2. 第一遍扁平计数 (零每瓦片堆分配)
+    // 2. 第一遍扁平计数 (零每瓦片堆分配，空心描边跳过纯内部瓦片)
     for (uint32_t prim_id = 0; prim_id < prim_count; ++prim_id) {
         const auto& meta = m_prim_meta[prim_id];
         if (!meta.visible) continue;
-        for (uint32_t ty = meta.ty0; ty <= meta.ty1; ++ty) {
-            const uint32_t row_base = ty * num_tiles_x;
-            for (uint32_t tx = meta.tx0; tx <= meta.tx1; ++tx) {
-                const uint32_t tile_id = row_base + tx;
-                if (prim_id >= m_tile_occluded_from[tile_id]) {
-                    m_tile_counts[tile_id]++;
+        if (meta.hollow) {
+            for (uint32_t ty = meta.ty0; ty <= meta.ty1; ++ty) {
+                const uint32_t row_base = ty * num_tiles_x;
+                if (ty >= meta.h_ty0 && ty <= meta.h_ty1) {
+                    for (uint32_t tx = meta.tx0; tx < meta.h_tx0; ++tx) {
+                        const uint32_t tile_id = row_base + tx;
+                        if (prim_id >= m_tile_occluded_from[tile_id]) m_tile_counts[tile_id]++;
+                    }
+                    for (uint32_t tx = static_cast<uint32_t>(meta.h_tx1) + 1u; tx <= meta.tx1; ++tx) {
+                        const uint32_t tile_id = row_base + tx;
+                        if (prim_id >= m_tile_occluded_from[tile_id]) m_tile_counts[tile_id]++;
+                    }
+                } else {
+                    for (uint32_t tx = meta.tx0; tx <= meta.tx1; ++tx) {
+                        const uint32_t tile_id = row_base + tx;
+                        if (prim_id >= m_tile_occluded_from[tile_id]) m_tile_counts[tile_id]++;
+                    }
+                }
+            }
+        } else {
+            for (uint32_t ty = meta.ty0; ty <= meta.ty1; ++ty) {
+                const uint32_t row_base = ty * num_tiles_x;
+                for (uint32_t tx = meta.tx0; tx <= meta.tx1; ++tx) {
+                    const uint32_t tile_id = row_base + tx;
+                    if (prim_id >= m_tile_occluded_from[tile_id]) {
+                        m_tile_counts[tile_id]++;
+                    }
                 }
             }
         }
@@ -279,19 +342,39 @@ const BinningResult& TileBinner::bin_primitives(
 
     m_result.indices.resize(running_offset);
 
-    // 4. 第二遍顺序分散写入 (严格保持图元绘制顺序)
+    // 4. 第二遍顺序分散写入 (严格保持图元绘制顺序，空心描边跳过纯内部瓦片)
+    auto emit_tile_ref = [&](uint32_t tile_id, uint32_t prim_id) noexcept {
+        if (prim_id >= m_tile_occluded_from[tile_id]) {
+            const uint32_t end_off = m_result.headers[tile_id].primitive_offset + m_result.headers[tile_id].primitive_count;
+            if (m_write_cursors[tile_id] < end_off) {
+                m_result.indices[m_write_cursors[tile_id]++] = prim_id;
+            }
+        }
+    };
     for (uint32_t prim_id = 0; prim_id < prim_count; ++prim_id) {
         const auto& meta = m_prim_meta[prim_id];
         if (!meta.visible) continue;
-        for (uint32_t ty = meta.ty0; ty <= meta.ty1; ++ty) {
-            const uint32_t row_base = ty * num_tiles_x;
-            for (uint32_t tx = meta.tx0; tx <= meta.tx1; ++tx) {
-                const uint32_t tile_id = row_base + tx;
-                if (prim_id >= m_tile_occluded_from[tile_id]) {
-                    const uint32_t end_off = m_result.headers[tile_id].primitive_offset + m_result.headers[tile_id].primitive_count;
-                    if (m_write_cursors[tile_id] < end_off) {
-                        m_result.indices[m_write_cursors[tile_id]++] = prim_id;
+        if (meta.hollow) {
+            for (uint32_t ty = meta.ty0; ty <= meta.ty1; ++ty) {
+                const uint32_t row_base = ty * num_tiles_x;
+                if (ty >= meta.h_ty0 && ty <= meta.h_ty1) {
+                    for (uint32_t tx = meta.tx0; tx < meta.h_tx0; ++tx) {
+                        emit_tile_ref(row_base + tx, prim_id);
                     }
+                    for (uint32_t tx = static_cast<uint32_t>(meta.h_tx1) + 1u; tx <= meta.tx1; ++tx) {
+                        emit_tile_ref(row_base + tx, prim_id);
+                    }
+                } else {
+                    for (uint32_t tx = meta.tx0; tx <= meta.tx1; ++tx) {
+                        emit_tile_ref(row_base + tx, prim_id);
+                    }
+                }
+            }
+        } else {
+            for (uint32_t ty = meta.ty0; ty <= meta.ty1; ++ty) {
+                const uint32_t row_base = ty * num_tiles_x;
+                for (uint32_t tx = meta.tx0; tx <= meta.tx1; ++tx) {
+                    emit_tile_ref(row_base + tx, prim_id);
                 }
             }
         }
@@ -464,6 +547,9 @@ const DirtyTrackingResult& DirtyTracker::update(
             for (uint32_t i = 0; i < count; ++i) {
                 uint32_t prim_id = indices[offset + i];
                 current_hash = fnv1a_64_step(current_hash, m_prim_signatures[prim_id]);
+            }
+            if (current_hash == kInvalidSignature) {
+                current_hash ^= 1ULL;
             }
         }
 
@@ -2953,8 +3039,17 @@ public:
     void parallel_for_tiles(uint32_t tile_count, uint32_t requested_threads, Fn&& fn) {
         if (tile_count == 0) return;
         const uint32_t max_workers = static_cast<uint32_t>(m_workers.size()) + 1u;
-        const uint32_t active_threads = std::min(std::max(1u, requested_threads), max_workers);
-        if (active_threads <= 1u || tile_count <= 16u) {
+        // 局部悬停/光影/行刷新通常只有 20~128 个脏瓦片，单线程 <0.3ms 即可完成；
+        // 避免 <=128 瓦片时 notify_all 唤醒全部后台线程引发锁争抢与内核调度高 CPU 占用
+        if (requested_threads <= 1u || tile_count <= 128u) {
+            for (uint32_t i = 0; i < tile_count; ++i) {
+                fn(i);
+            }
+            return;
+        }
+        const uint32_t scaled_threads = std::max(1u, tile_count / 64u);
+        const uint32_t active_threads = std::min({requested_threads, max_workers, scaled_threads});
+        if (active_threads <= 1u) {
             for (uint32_t i = 0; i < tile_count; ++i) {
                 fn(i);
             }
@@ -3119,19 +3214,51 @@ inline float eval_clip_alpha(float p_x, float p_y, uint16_t first_clip,
             }
             alpha *= std::clamp(0.5f - cd, 0.0f, 1.0f);
         }
-        if ((clip.flags & 6u) != 0u) {
-            if ((clip.flags & core::kClipFlagFeatherTop) != 0u) {
-                const float top_f = static_cast<float>(clip.reserved & 0xFFFFu) * (1.0f / 16.0f);
-                if (top_f > 0.05f) {
-                    const float u = std::clamp((p_y - clip.min_y) / top_f, 0.0f, 1.0f);
-                    alpha *= u * u * (3.0f - 2.0f * u);
+        if ((clip.flags & core::kClipFlagFeatherMask) != 0u) {
+            const bool has_h = (clip.flags & (core::kClipFlagFeatherLeft | core::kClipFlagFeatherRight)) != 0u;
+            if (!has_h) {
+                if ((clip.flags & core::kClipFlagFeatherTop) != 0u) {
+                    const float top_f = static_cast<float>(clip.reserved & 0xFFFFu) * (1.0f / 16.0f);
+                    if (top_f > 0.05f) {
+                        const float u = std::clamp((p_y - clip.min_y) / top_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
                 }
-            }
-            if ((clip.flags & core::kClipFlagFeatherBottom) != 0u) {
-                const float bot_f = static_cast<float>((clip.reserved >> 16u) & 0xFFFFu) * (1.0f / 16.0f);
-                if (bot_f > 0.05f) {
-                    const float u = std::clamp((clip.max_y - p_y) / bot_f, 0.0f, 1.0f);
-                    alpha *= u * u * (3.0f - 2.0f * u);
+                if ((clip.flags & core::kClipFlagFeatherBottom) != 0u) {
+                    const float bot_f = static_cast<float>((clip.reserved >> 16u) & 0xFFFFu) * (1.0f / 16.0f);
+                    if (bot_f > 0.05f) {
+                        const float u = std::clamp((clip.max_y - p_y) / bot_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
+                }
+            } else {
+                if ((clip.flags & core::kClipFlagFeatherTop) != 0u) {
+                    const float top_f = static_cast<float>(clip.reserved & 0xFFu) * 0.5f;
+                    if (top_f > 0.05f) {
+                        const float u = std::clamp((p_y - clip.min_y) / top_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
+                }
+                if ((clip.flags & core::kClipFlagFeatherBottom) != 0u) {
+                    const float bot_f = static_cast<float>((clip.reserved >> 8u) & 0xFFu) * 0.5f;
+                    if (bot_f > 0.05f) {
+                        const float u = std::clamp((clip.max_y - p_y) / bot_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
+                }
+                if ((clip.flags & core::kClipFlagFeatherLeft) != 0u) {
+                    const float left_f = static_cast<float>((clip.reserved >> 16u) & 0xFFu) * 0.5f;
+                    if (left_f > 0.05f) {
+                        const float u = std::clamp((p_x - clip.min_x) / left_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
+                }
+                if ((clip.flags & core::kClipFlagFeatherRight) != 0u) {
+                    const float right_f = static_cast<float>((clip.reserved >> 24u) & 0xFFu) * 0.5f;
+                    if (right_f > 0.05f) {
+                        const float u = std::clamp((clip.max_x - p_x) / right_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
                 }
             }
         }
@@ -3497,8 +3624,12 @@ void render_tile_range(
     // 1. 瓦片级图元引用表 (复用帧级预计算 FramePrim + 裁剪粗判 + 空心边框剔除 + 不透明覆盖早出)
     struct TilePrimRef {
         const FramePrim* fp{nullptr};
-        uint8_t clip_mode{0};
+        uint8_t clip_mode{0}; // 0: 无裁剪/全在内; 1: 纯整像素轴对齐矩形裁剪(可走 Fast-8bit); 2: 圆角/羽化/亚像素裁剪
         uint8_t full_tile_cover{0};
+        uint8_t clip_x0{0};
+        uint8_t clip_y0{0};
+        uint8_t clip_x1{16};
+        uint8_t clip_y1{16};
     };
 
     TilePrimRef stack_refs[64];
@@ -3547,7 +3678,42 @@ void render_tile_range(
             }
         }
 
+        // 指针光影 (IsPointerReveal) 整瓦片圆外剔除与空心描边内部剔除：零像素计算，且不破坏 Fast-8bit 资格
+        if (fp->is_reveal) {
+            const float reveal_radius = prim.shadow_blur;
+            if (reveal_radius <= 0.001f) continue;
+            const float near_rx = std::clamp(prim.shadow_offset_x, tile_f_start_x, tile_f_end_x);
+            const float near_ry = std::clamp(prim.shadow_offset_y, tile_f_start_y, tile_f_end_y);
+            const float dnx = near_rx - prim.shadow_offset_x;
+            const float dny = near_ry - prim.shadow_offset_y;
+            if (dnx * dnx + dny * dny >= reveal_radius * reveal_radius) {
+                continue;
+            }
+            const bool is_edge = (prim.border_width > 0.0f) ||
+                                 ((prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasBorder)) != 0);
+            if (is_edge) {
+                bool has_reveal_clip_bounds = false;
+                if (prim.clip_index != core::INVALID_INDEX_U16 && prim.clip_index < clip_rects.size()) {
+                    has_reveal_clip_bounds = ((clip_rects[prim.clip_index].flags & core::kClipFlagRevealBounds) != 0u);
+                }
+                if (!has_reveal_clip_bounds) {
+                    const float bw = (prim.border_width > 0.0f) ? prim.border_width : 1.0f;
+                    const float inner_inset = bw + fp->corner_reach + 1.0f;
+                    if (prim.min_x + inner_inset <= tile_f_start_x &&
+                        prim.max_x - inner_inset >= tile_f_end_x &&
+                        prim.min_y + inner_inset <= tile_f_start_y &&
+                        prim.max_y - inner_inset >= tile_f_end_y) {
+                        continue;
+                    }
+                }
+            }
+        }
+
         uint8_t clip_mode = 0;
+        int32_t rect_cx0 = 0;
+        int32_t rect_cy0 = 0;
+        int32_t rect_cx1 = static_cast<int32_t>(tile_w);
+        int32_t rect_cy1 = static_cast<int32_t>(tile_h);
         if (prim.clip_index != core::INVALID_INDEX_U16 && prim.clip_index < clip_rects.size()) {
             uint32_t curr_clip = prim.clip_index;
             bool culled_away = false;
@@ -3585,15 +3751,39 @@ void render_tile_range(
                         const float d_far = eval_squircle_box_distance(far_dx, far_dy, chw, chh, cr_c);
                         tile_fully_inside = (d_far <= -0.5f);
                     }
+                    if (!tile_fully_inside) {
+                        clip_mode = 2;
+                    }
                 } else {
                     tile_fully_inside = (tile_f_start_x >= clip.min_x &&
                                          tile_f_end_x <= clip.max_x &&
                                          tile_f_start_y >= clip.min_y &&
                                          tile_f_end_y <= clip.max_y &&
                                          (clip.flags & 6u) == 0u);
-                }
-                if (!tile_fully_inside) {
-                    clip_mode = 1;
+                    if (!tile_fully_inside) {
+                        if ((clip.flags & 6u) == 0u && clip_mode < 2) {
+                            const float r_x0 = std::round(clip.min_x);
+                            const float r_y0 = std::round(clip.min_y);
+                            const float r_x1 = std::round(clip.max_x);
+                            const float r_y1 = std::round(clip.max_y);
+                            if (std::abs(clip.min_x - r_x0) < 0.02f && std::abs(clip.min_y - r_y0) < 0.02f &&
+                                std::abs(clip.max_x - r_x1) < 0.02f && std::abs(clip.max_y - r_y1) < 0.02f) {
+                                rect_cx0 = std::max<int32_t>(rect_cx0, static_cast<int32_t>(r_x0) - static_cast<int32_t>(start_x));
+                                rect_cy0 = std::max<int32_t>(rect_cy0, static_cast<int32_t>(r_y0) - static_cast<int32_t>(start_y));
+                                rect_cx1 = std::min<int32_t>(rect_cx1, static_cast<int32_t>(r_x1) - static_cast<int32_t>(start_x));
+                                rect_cy1 = std::min<int32_t>(rect_cy1, static_cast<int32_t>(r_y1) - static_cast<int32_t>(start_y));
+                                if (rect_cx0 >= rect_cx1 || rect_cy0 >= rect_cy1) {
+                                    culled_away = true;
+                                    break;
+                                }
+                                clip_mode = 1;
+                            } else {
+                                clip_mode = 2;
+                            }
+                        } else {
+                            clip_mode = 2;
+                        }
+                    }
                 }
                 curr_clip = clip.parent_index;
             }
@@ -3618,7 +3808,11 @@ void render_tile_range(
             }
         }
 
-        tile_refs[active_prim_count++] = TilePrimRef{fp, clip_mode, full_cover};
+        tile_refs[active_prim_count++] = TilePrimRef{
+            fp, clip_mode, full_cover,
+            static_cast<uint8_t>(rect_cx0), static_cast<uint8_t>(rect_cy0),
+            static_cast<uint8_t>(rect_cx1), static_cast<uint8_t>(rect_cy1)
+        };
     }
 
     if (active_prim_count == 0) {
@@ -3671,14 +3865,35 @@ void render_tile_range(
             constexpr uint16_t kFast8AllowedFlags =
                 static_cast<uint16_t>(core::PrimitiveFlags::IsIcon) |
                 static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph) |
-                static_cast<uint16_t>(core::PrimitiveFlags::StemDarkening);
-            if (ref.clip_mode != 0 || fp.is_gradient || fp.is_reveal || fp.is_rim ||
-                fp.is_acrylic || fp.is_inset || fp.has_shadow || fp.has_border ||
+                static_cast<uint16_t>(core::PrimitiveFlags::StemDarkening) |
+                static_cast<uint16_t>(core::PrimitiveFlags::IsPointerReveal) |
+                static_cast<uint16_t>(core::PrimitiveFlags::HasBorder);
+            if (ref.clip_mode > 1 || fp.is_gradient || fp.is_rim ||
+                fp.is_acrylic || fp.is_inset || fp.has_shadow ||
                 (fp.prim->flags & ~kFast8AllowedFlags) != 0u) {
                 can_fast8 = false;
                 break;
             }
-            if (fp.is_glyph) {
+            if (fp.is_reveal) {
+                const auto& pr = *fp.prim;
+                const bool is_edge = (pr.border_width > 0.0f) ||
+                                     ((pr.flags & static_cast<uint16_t>(core::PrimitiveFlags::HasBorder)) != 0);
+                bool has_reveal_clip_bounds = false;
+                if (pr.clip_index != core::INVALID_INDEX_U16 && pr.clip_index < clip_rects.size()) {
+                    has_reveal_clip_bounds = ((clip_rects[pr.clip_index].flags & core::kClipFlagRevealBounds) != 0u);
+                }
+                const float inset = fp.corner_reach + 1.0f;
+                const bool tile_strictly_inside =
+                    !is_edge && !has_reveal_clip_bounds &&
+                    pr.min_x + inset <= tile_f_start_x &&
+                    pr.max_x - inset >= tile_f_end_x &&
+                    pr.min_y + inset <= tile_f_start_y &&
+                    pr.max_y - inset >= tile_f_end_y;
+                if (!tile_strictly_inside) {
+                    can_fast8 = false;
+                    break;
+                }
+            } else if (fp.is_glyph) {
                 if (!atlas_pixels || atlas_width == 0 || atlas_height == 0 || fp.inv_pw <= 0.0f) {
                     can_fast8 = false;
                     break;
@@ -3703,9 +3918,6 @@ void render_tile_range(
                     can_fast8 = false;
                     break;
                 }
-            } else if (!ref.full_tile_cover && fp.max_r > 0.001f) {
-                can_fast8 = false;
-                break;
             }
         }
 
@@ -3840,6 +4052,38 @@ void render_tile_range(
                 const auto& ref = tile_refs[i];
                 const auto& fp = *ref.fp;
                 const auto& prim = *fp.prim;
+                if (fp.is_reveal) {
+                    const float reveal_radius = prim.shadow_blur;
+                    const float r_sq = reveal_radius * reveal_radius;
+                    const float inv_radius = 1.0f / reveal_radius;
+                    const float cursor_x = prim.shadow_offset_x;
+                    const float cursor_y = prim.shadow_offset_y;
+                    const float intensity = (prim.shadow_spread > 0.0f) ? prim.shadow_spread : 1.0f;
+                    const float cr255 = prim.color_r * 255.0f;
+                    const float cg255 = prim.color_g * 255.0f;
+                    const float cb255 = prim.color_b * 255.0f;
+                    const float ca255 = prim.color_a * 255.0f;
+                    for (uint32_t ly = ref.clip_y0; ly < ref.clip_y1; ++ly) {
+                        const float dy_r = (tile_f_start_y + static_cast<float>(ly) + 0.5f) - cursor_y;
+                        const float dy2 = dy_r * dy_r;
+                        if (dy2 >= r_sq) continue;
+                        uint32_t* row = tile_px + ly * 16u;
+                        for (uint32_t lx = ref.clip_x0; lx < ref.clip_x1; ++lx) {
+                            const float dx_r = (tile_f_start_x + static_cast<float>(lx) + 0.5f) - cursor_x;
+                            const float d2 = dx_r * dx_r + dy2;
+                            if (d2 >= r_sq) continue;
+                            const float u = 1.0f - std::sqrt(d2) * inv_radius;
+                            const float cov = std::min(1.0f, u * u * intensity);
+                            const uint32_t sa = static_cast<uint32_t>(ca255 * cov + 0.5f);
+                            if (sa == 0u) continue;
+                            const uint32_t sr = static_cast<uint32_t>(cr255 * cov + 0.5f);
+                            const uint32_t sg = static_cast<uint32_t>(cg255 * cov + 0.5f);
+                            const uint32_t sb = static_cast<uint32_t>(cb255 * cov + 0.5f);
+                            row[lx] = blend_u32_premul(row[lx], sr, sg, sb, sa);
+                        }
+                    }
+                    continue;
+                }
                 if (ref.full_tile_cover) {
                     const uint32_t sr = static_cast<uint32_t>(std::clamp(prim.color_r * 255.0f + 0.5f, 0.0f, 255.0f));
                     const uint32_t sg = static_cast<uint32_t>(std::clamp(prim.color_g * 255.0f + 0.5f, 0.0f, 255.0f));
@@ -3864,10 +4108,10 @@ void render_tile_range(
                     continue;
                 }
 
-                const int32_t ix0 = std::max<int32_t>(0, static_cast<int32_t>(std::floor(prim.min_x - tile_f_start_x)));
-                const int32_t iy0 = std::max<int32_t>(0, static_cast<int32_t>(std::floor(prim.min_y - tile_f_start_y)));
-                const int32_t ix1 = std::min<int32_t>(static_cast<int32_t>(tile_w), static_cast<int32_t>(std::ceil(prim.max_x - tile_f_start_x)));
-                const int32_t iy1 = std::min<int32_t>(static_cast<int32_t>(tile_h), static_cast<int32_t>(std::ceil(prim.max_y - tile_f_start_y)));
+                const int32_t ix0 = std::max<int32_t>(static_cast<int32_t>(ref.clip_x0), static_cast<int32_t>(std::floor(prim.min_x - tile_f_start_x)));
+                const int32_t iy0 = std::max<int32_t>(static_cast<int32_t>(ref.clip_y0), static_cast<int32_t>(std::floor(prim.min_y - tile_f_start_y)));
+                const int32_t ix1 = std::min<int32_t>(static_cast<int32_t>(ref.clip_x1), static_cast<int32_t>(std::ceil(prim.max_x - tile_f_start_x)));
+                const int32_t iy1 = std::min<int32_t>(static_cast<int32_t>(ref.clip_y1), static_cast<int32_t>(std::ceil(prim.max_y - tile_f_start_y)));
                 if (ix0 >= ix1 || iy0 >= iy1) continue;
 
                 if (fp.is_glyph) {
@@ -3934,6 +4178,75 @@ void render_tile_range(
                                 const uint32_t pg = (static_cast<uint32_t>(sp[1]) * sa + 128u) * 257u >> 16;
                                 const uint32_t pb = (static_cast<uint32_t>(sp[2]) * sa + 128u) * 257u >> 16;
                                 drow[lx] = blend_u32_premul(drow[lx], pr, pg, pb, sa);
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                // 圆角矩形与 1px 描边直接纳入 Fast-8bit 整数通道（使 Button/Card/NavItem/DataGrid 全部免退化到 4KB float32）
+                if (fp.has_border || fp.max_r > 0.001f) {
+                    const uint32_t sr = static_cast<uint32_t>(std::clamp(prim.color_r * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t sg = static_cast<uint32_t>(std::clamp(prim.color_g * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t sb = static_cast<uint32_t>(std::clamp(prim.color_b * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const uint32_t sa = static_cast<uint32_t>(std::clamp(prim.color_a * 255.0f + 0.5f, 0.0f, 255.0f));
+                    const float half_b = fp.has_border ? (prim.border_width * 0.5f) : 0.0f;
+                    const float cx_p = fp.center_x;
+                    const float cy_p = fp.center_y;
+                    const float hx_p = fp.half_w;
+                    const float hy_p = fp.half_h;
+                    const float inner_x0 = prim.min_x + fp.corner_reach + 0.5f;
+                    const float inner_x1 = prim.max_x - fp.corner_reach - 0.5f;
+                    const float inner_y0 = prim.min_y + fp.corner_reach + 0.5f;
+                    const float inner_y1 = prim.max_y - fp.corner_reach - 0.5f;
+                    for (int32_t ly = iy0; ly < iy1; ++ly) {
+                        const float p_y = tile_f_start_y + static_cast<float>(ly) + 0.5f;
+                        const float abs_dy = std::abs(p_y - cy_p);
+                        uint32_t* drow = tile_px + static_cast<uint32_t>(ly) * 16u;
+                        if (!fp.has_border && p_y >= inner_y0 && p_y <= inner_y1) {
+                            // 位于圆角之外的平直行：直接用 SSE2 Span 填满整段，零 SDF 计算！
+                            const int32_t sx0 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(prim.min_x - tile_f_start_x)), ix0, ix1);
+                            const int32_t sx1 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(prim.max_x - tile_f_start_x)), sx0, ix1);
+                            if (ix0 < sx0) {
+                                const float cov_l = std::clamp(tile_f_start_x + static_cast<float>(ix0) + 1.0f - prim.min_x, 0.0f, 1.0f);
+                                const uint32_t c = static_cast<uint32_t>(cov_l * 256.0f + 0.5f);
+                                drow[ix0] = blend_u32_premul(drow[ix0], (sr * c) >> 8, (sg * c) >> 8, (sb * c) >> 8, (sa * c) >> 8);
+                            }
+                            if (sx0 < sx1) {
+#if KT_CPU_HAS_SSE2
+                                blend_span_sse2(drow + sx0, static_cast<uint32_t>(sx1 - sx0), sr, sg, sb, sa);
+#else
+                                for (int32_t lx = sx0; lx < sx1; ++lx) drow[lx] = blend_u32_premul(drow[lx], sr, sg, sb, sa);
+#endif
+                            }
+                            if (sx1 < ix1) {
+                                const float cov_r = std::clamp(prim.max_x - (tile_f_start_x + static_cast<float>(sx1)), 0.0f, 1.0f);
+                                const uint32_t c = static_cast<uint32_t>(cov_r * 256.0f + 0.5f);
+                                drow[sx1] = blend_u32_premul(drow[sx1], (sr * c) >> 8, (sg * c) >> 8, (sb * c) >> 8, (sa * c) >> 8);
+                            }
+                            continue;
+                        }
+                        const bool bottom_half = (p_y > cy_p);
+                        const float r_left = bottom_half ? prim.radius_bottom_left : prim.radius_top_left;
+                        const float r_right = bottom_half ? prim.radius_bottom_right : prim.radius_top_right;
+                        for (int32_t lx = ix0; lx < ix1; ++lx) {
+                            const float p_x = tile_f_start_x + static_cast<float>(lx) + 0.5f;
+                            if (!fp.has_border && p_x >= inner_x0 && p_x <= inner_x1 && p_y >= prim.min_y + 0.5f && p_y <= prim.max_y - 0.5f) {
+                                drow[lx] = blend_u32_premul(drow[lx], sr, sg, sb, sa);
+                                continue;
+                            }
+                            const float r_q = (p_x > cx_p) ? r_right : r_left;
+                            float dist = eval_squircle_box_distance(std::abs(p_x - cx_p), abs_dy, hx_p, hy_p, r_q);
+                            if (fp.has_border) {
+                                dist = std::abs(dist + half_b) - half_b;
+                            }
+                            const float cov = evaluate_coverage(dist);
+                            if (cov <= 0.001f) continue;
+                            if (cov >= 0.999f) {
+                                drow[lx] = blend_u32_premul(drow[lx], sr, sg, sb, sa);
+                            } else {
+                                const uint32_t c = static_cast<uint32_t>(cov * 256.0f + 0.5f);
+                                drow[lx] = blend_u32_premul(drow[lx], (sr * c) >> 8, (sg * c) >> 8, (sb * c) >> 8, (sa * c) >> 8);
                             }
                         }
                     }
@@ -4203,7 +4516,7 @@ void render_tile_range(
         const uint32_t ly0 = static_cast<uint32_t>(iy0);
         const uint32_t lx1 = static_cast<uint32_t>(ix1);
         const uint32_t ly1 = static_cast<uint32_t>(iy1);
-        const bool need_clip = (ref.clip_mode == 1);
+        const bool need_clip = (ref.clip_mode != 0);
 
         // 通道 B: 字形 R8 蒙版极速光栅化 (完全跳过 SDF 计算，外提行级 fy 与 1:1 极速采样路径)
         if (prep.is_glyph) {
@@ -4223,10 +4536,6 @@ void render_tile_range(
                                   std::abs(fx0_test - std::round(fx0_test)) < 0.03f &&
                                   std::abs(fy0_test - std::round(fy0_test)) < 0.03f);
 
-            const float inv_ca = (ca > 1e-4f) ? (1.0f / ca) : 0.0f;
-            const float fg_lr = prep.apply_font_gamma ? srgb_to_linear_fast(cr * inv_ca) : 0.0f;
-            const float fg_lg = prep.apply_font_gamma ? srgb_to_linear_fast(cg * inv_ca) : 0.0f;
-            const float fg_lb = prep.apply_font_gamma ? srgb_to_linear_fast(cb * inv_ca) : 0.0f;
             const float size_w = prep.apply_font_gamma ? std::clamp((28.0f - prep.font_px) * (1.0f / 16.0f), 0.0f, 1.0f) : 0.0f;
 
             const auto blend_glyph_px = [&](uint32_t idx, float raw_cov, float clip_a) noexcept {
@@ -4264,29 +4573,11 @@ void render_tile_range(
                         tile_a[idx] = 0.0f;
                         return;
                     }
-                    const float srgb_r = cr * cov + tile_r[idx] * one_minus_sa;
-                    const float srgb_g = cg * cov + tile_g[idx] * one_minus_sa;
-                    const float srgb_b = cb * cov + tile_b[idx] * one_minus_sa;
-                    // 亮底深字 (polarity < 0) 采用 sRGB 混合以保持 Windows 原生笔画字重；深底浅字采用线性混合消除暗边光渗
-                    const float lin_w = std::clamp((polarity + 0.25f) * 4.0f, 0.0f, 1.0f);
-                    if (lin_w <= 0.001f) {
-                        tile_r[idx] = srgb_r;
-                        tile_g[idx] = srgb_g;
-                        tile_b[idx] = srgb_b;
-                        tile_a[idx] = out_a;
-                        return;
-                    }
-                    const float bg_lr = srgb_to_linear_fast(tile_r[idx] * inv_da);
-                    const float bg_lg = srgb_to_linear_fast(tile_g[idx] * inv_da);
-                    const float bg_lb = srgb_to_linear_fast(tile_b[idx] * inv_da);
-                    const float inv_oa = 1.0f / out_a;
-                    const float dst_w = dst_a * one_minus_sa;
-                    const float lin_r = linear_to_srgb_fast((fg_lr * sa + bg_lr * dst_w) * inv_oa) * out_a;
-                    const float lin_g = linear_to_srgb_fast((fg_lg * sa + bg_lg * dst_w) * inv_oa) * out_a;
-                    const float lin_b = linear_to_srgb_fast((fg_lb * sa + bg_lb * dst_w) * inv_oa) * out_a;
-                    tile_r[idx] = srgb_r + (lin_r - srgb_r) * lin_w;
-                    tile_g[idx] = srgb_g + (lin_g - srgb_g) * lin_w;
-                    tile_b[idx] = srgb_b + (lin_b - srgb_b) * lin_w;
+                    // 统一采用 sRGB 预乘混合（与 Fast-8bit 路径、Direct2D/WinUI 3 严格一致），
+                    // 避免半透明禁用/次级文字 (如 alpha=0.36) 在跨越 16x16 瓦片边界时因 linear_to_srgb 产生亮度跳变与接缝
+                    tile_r[idx] = cr * cov + tile_r[idx] * one_minus_sa;
+                    tile_g[idx] = cg * cov + tile_g[idx] * one_minus_sa;
+                    tile_b[idx] = cb * cov + tile_b[idx] * one_minus_sa;
                     tile_a[idx] = out_a;
                     return;
                 }
@@ -4527,36 +4818,51 @@ void render_tile_range(
                 }
             }
 
+            const float r_sq = reveal_radius * reveal_radius;
+            const float eval_cy = use_clip_bounds ? clip_cy : prep.center_y;
+            const float eval_cx = use_clip_bounds ? clip_cx : prep.center_x;
+            const float eval_hx = use_clip_bounds ? clip_hx : prep.half_w;
+            const float eval_hy = use_clip_bounds ? clip_hy : prep.half_h;
+            const float max_eval_r = use_clip_bounds ? clip_r : prep.corner_reach;
+            const bool tile_strictly_inside =
+                !is_edge &&
+                (eval_cx - eval_hx + max_eval_r + 1.0f <= tile_f_start_x) &&
+                (eval_cx + eval_hx - max_eval_r - 1.0f >= tile_f_end_x) &&
+                (eval_cy - eval_hy + max_eval_r + 1.0f <= tile_f_start_y) &&
+                (eval_cy + eval_hy - max_eval_r - 1.0f >= tile_f_end_y);
+
             const float cr = prim.color_r, cg = prim.color_g, cb = prim.color_b, ca = prim.color_a;
             for (uint32_t ly = ly0; ly < ly1; ++ly) {
                 const float p_y = tile_f_start_y + static_cast<float>(ly) + 0.5f;
                 if (p_y < prim.min_y || p_y > prim.max_y) continue;
-                const uint32_t row_off = ly * 16u;
                 const float dy_r = p_y - cursor_y;
-                const float eval_cy = use_clip_bounds ? clip_cy : prep.center_y;
-                const float eval_cx = use_clip_bounds ? clip_cx : prep.center_x;
-                const float eval_hx = use_clip_bounds ? clip_hx : prep.half_w;
-                const float eval_hy = use_clip_bounds ? clip_hy : prep.half_h;
+                const float dy2 = dy_r * dy_r;
+                if (dy2 >= r_sq) continue;
+                const uint32_t row_off = ly * 16u;
                 const float abs_dy = std::abs(p_y - eval_cy);
 
                 for (uint32_t lx = lx0; lx < lx1; ++lx) {
                     const float p_x = tile_f_start_x + static_cast<float>(lx) + 0.5f;
                     if (p_x < prim.min_x || p_x > prim.max_x) continue;
+                    const float dx_r = p_x - cursor_x;
+                    const float d2 = dx_r * dx_r + dy2;
+                    if (d2 >= r_sq) continue;
                     const float clip_a = need_clip ? eval_clip_alpha(p_x, p_y, prim.clip_index, clip_rects) : 1.0f;
                     if (clip_a <= 0.0001f) continue;
-                    const float dx_r = p_x - cursor_x;
-                    const float dist_r = std::sqrt(dx_r * dx_r + dy_r * dy_r);
-                    if (dist_r >= reveal_radius) continue;
+                    const float dist_r = std::sqrt(d2);
                     const float u = std::clamp(1.0f - dist_r * inv_radius, 0.0f, 1.0f);
                     const float radial = u * u;
-                    const float eval_r = (p_y > eval_cy)
-                        ? ((p_x > eval_cx) ? prim.radius_bottom_right : prim.radius_bottom_left)
-                        : ((p_x > eval_cx) ? prim.radius_top_right : prim.radius_top_left);
-                    float dist = eval_squircle_box_distance(std::abs(p_x - eval_cx), abs_dy, eval_hx, eval_hy, eval_r);
-                    if (is_edge) {
-                        dist = std::abs(dist + half_b) - half_b;
+                    float geom_cov = 1.0f;
+                    if (!tile_strictly_inside) {
+                        const float eval_r = (p_y > eval_cy)
+                            ? ((p_x > eval_cx) ? prim.radius_bottom_right : prim.radius_bottom_left)
+                            : ((p_x > eval_cx) ? prim.radius_top_right : prim.radius_top_left);
+                        float dist = eval_squircle_box_distance(std::abs(p_x - eval_cx), abs_dy, eval_hx, eval_hy, eval_r);
+                        if (is_edge) {
+                            dist = std::abs(dist + half_b) - half_b;
+                        }
+                        geom_cov = evaluate_coverage(dist);
                     }
-                    const float geom_cov = evaluate_coverage(dist);
                     const float cov = std::clamp(geom_cov * radial * intensity, 0.0f, 1.0f) * clip_a;
                     if (cov > 0.0001f) {
                         const float sa = ca * cov;
@@ -5435,23 +5741,59 @@ void CpuTileRasterizer::render(
 
     const uint32_t tiles_x = (params.width + 15) / 16;
 
-    // 帧级一次性图元预处理缓存：消除跨数千瓦片的重复预处理 (center/radii/flags/OkLab/atlas UV)
+    // 帧级图元预处理缓存：
+    // - 局部刷新（dirty_count <= 256 且远小于总图元数）：仅对脏瓦片实际引用的图元按需 prepare，跳过 95%+ 无关图元！
+    // - 大面积/全屏刷新：一次性顺序预处理全部图元，消除跨数千瓦片的重复计算
     const uint32_t total_prim_count = static_cast<uint32_t>(params.primitives.size());
     thread_local std::vector<FramePrim> tl_frame_prims;
     if (tl_frame_prims.size() < total_prim_count) {
         tl_frame_prims.resize(total_prim_count);
     }
     uint32_t first_backdrop_id = UINT32_MAX;
-    for (uint32_t i = 0; i < total_prim_count; ++i) {
-        const auto& prim = params.primitives[i];
-        if (first_backdrop_id == UINT32_MAX &&
-            (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) {
-            first_backdrop_id = i;
+    if (dirty_count <= 256u && dirty_count * 4u < total_prim_count) {
+        for (uint32_t i = 0; i < total_prim_count; ++i) {
+            if ((params.primitives[i].flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0u) {
+                first_backdrop_id = i;
+                break;
+            }
         }
-        prepare_frame_prim(tl_frame_prims[i], prim,
-                           params.atlas_pixels, params.atlas_width, params.atlas_height,
-                           params.color_atlas_pixels, params.color_atlas_width, params.color_atlas_height,
-                           params.enable_font_gamma, params.direct_images);
+        thread_local std::vector<uint32_t> tl_prim_gen;
+        thread_local uint32_t tl_cur_gen = 0u;
+        if (tl_prim_gen.size() < total_prim_count) {
+            tl_prim_gen.resize(total_prim_count, 0u);
+        }
+        if (++tl_cur_gen == 0u) {
+            std::fill(tl_prim_gen.begin(), tl_prim_gen.end(), 0u);
+            tl_cur_gen = 1u;
+        }
+        const uint32_t gen = tl_cur_gen;
+        for (uint32_t tid : params.dirty_tiles) {
+            if (tid >= params.tile_headers.size()) continue;
+            const auto& hdr = params.tile_headers[tid];
+            const uint32_t end_idx = hdr.primitive_offset + hdr.primitive_count;
+            for (uint32_t k = hdr.primitive_offset; k < end_idx; ++k) {
+                const uint32_t pi = params.tile_indices[k];
+                if (pi < total_prim_count && tl_prim_gen[pi] != gen) {
+                    tl_prim_gen[pi] = gen;
+                    prepare_frame_prim(tl_frame_prims[pi], params.primitives[pi],
+                                       params.atlas_pixels, params.atlas_width, params.atlas_height,
+                                       params.color_atlas_pixels, params.color_atlas_width, params.color_atlas_height,
+                                       params.enable_font_gamma, params.direct_images);
+                }
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < total_prim_count; ++i) {
+            const auto& prim = params.primitives[i];
+            if (first_backdrop_id == UINT32_MAX &&
+                (prim.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) {
+                first_backdrop_id = i;
+            }
+            prepare_frame_prim(tl_frame_prims[i], prim,
+                               params.atlas_pixels, params.atlas_width, params.atlas_height,
+                               params.color_atlas_pixels, params.color_atlas_width, params.color_atlas_height,
+                               params.enable_font_gamma, params.direct_images);
+        }
     }
     const FramePrim* frame_prims_ptr = (total_prim_count > 0u) ? tl_frame_prims.data() : nullptr;
 
@@ -5856,20 +6198,36 @@ public:
         math::Rect rect,
         float corner_radius,
         float top_feather_px,
-        float bottom_feather_px) override
+        float bottom_feather_px,
+        float left_feather_px = 0.0f,
+        float right_feather_px = 0.0f) override
     {
         uint32_t flags = 0u;
-        uint32_t top_q = 0u;
-        uint32_t bot_q = 0u;
-        if (top_feather_px > 0.1f) {
-            flags |= core::kClipFlagFeatherTop;
-            top_q = static_cast<uint32_t>(std::lround(std::clamp(top_feather_px, 0.0f, 4095.0f) * 16.0f)) & 0xFFFFu;
+        const bool has_h = (left_feather_px > 0.1f) || (right_feather_px > 0.1f);
+        uint32_t reserved = 0u;
+        if (!has_h) {
+            uint32_t top_q = 0u;
+            uint32_t bot_q = 0u;
+            if (top_feather_px > 0.1f) {
+                flags |= core::kClipFlagFeatherTop;
+                top_q = static_cast<uint32_t>(std::lround(std::clamp(top_feather_px, 0.0f, 4095.0f) * 16.0f)) & 0xFFFFu;
+            }
+            if (bottom_feather_px > 0.1f) {
+                flags |= core::kClipFlagFeatherBottom;
+                bot_q = static_cast<uint32_t>(std::lround(std::clamp(bottom_feather_px, 0.0f, 4095.0f) * 16.0f)) & 0xFFFFu;
+            }
+            reserved = top_q | (bot_q << 16u);
+        } else {
+            auto pack8 = [](float px) -> uint32_t {
+                return static_cast<uint32_t>(std::lround(std::clamp(px, 0.0f, 127.5f) * 2.0f)) & 0xFFu;
+            };
+            uint32_t t8 = 0u, b8 = 0u, l8 = 0u, r8 = 0u;
+            if (top_feather_px > 0.1f)    { flags |= core::kClipFlagFeatherTop;    t8 = pack8(top_feather_px); }
+            if (bottom_feather_px > 0.1f) { flags |= core::kClipFlagFeatherBottom; b8 = pack8(bottom_feather_px); }
+            if (left_feather_px > 0.1f)   { flags |= core::kClipFlagFeatherLeft;   l8 = pack8(left_feather_px); }
+            if (right_feather_px > 0.1f)  { flags |= core::kClipFlagFeatherRight;  r8 = pack8(right_feather_px); }
+            reserved = t8 | (b8 << 8u) | (l8 << 16u) | (r8 << 24u);
         }
-        if (bottom_feather_px > 0.1f) {
-            flags |= core::kClipFlagFeatherBottom;
-            bot_q = static_cast<uint32_t>(std::lround(std::clamp(bottom_feather_px, 0.0f, 4095.0f) * 16.0f)) & 0xFFFFu;
-        }
-        const uint32_t reserved = top_q | (bot_q << 16u);
         return m_clip_stack.push_clip(rect, corner_radius, flags, reserved);
     }
 
@@ -6912,6 +7270,36 @@ public:
         uint32_t dirty_x, uint32_t dirty_y,
         uint32_t dirty_w, uint32_t dirty_h) override
     {
+        render_region_internal(dst_buffer, dirty_x, dirty_y, dirty_w, dirty_h, true, m_mica_enabled, m_mica_grid);
+    }
+
+    void render_region_to_rgba8(
+        uint8_t* dst_buffer,
+        uint32_t dirty_x, uint32_t dirty_y,
+        uint32_t dirty_w, uint32_t dirty_h) override
+    {
+        render_region_internal(dst_buffer, dirty_x, dirty_y, dirty_w, dirty_h, false, m_mica_enabled, m_mica_grid);
+    }
+
+    void render_region_with_mica(
+        uint8_t* dst_buffer,
+        uint32_t dirty_x, uint32_t dirty_y,
+        uint32_t dirty_w, uint32_t dirty_h,
+        bool output_bgra8,
+        bool mica_enabled,
+        const std::array<uint32_t, 16>& mica_grid) override
+    {
+        render_region_internal(dst_buffer, dirty_x, dirty_y, dirty_w, dirty_h, output_bgra8, mica_enabled, mica_grid);
+    }
+
+    void render_region_internal(
+        uint8_t* dst_buffer,
+        uint32_t dirty_x, uint32_t dirty_y,
+        uint32_t dirty_w, uint32_t dirty_h,
+        bool output_bgra8,
+        bool mica_enabled,
+        const std::array<uint32_t, 16>& mica_grid)
+    {
         if (!dst_buffer || dirty_w == 0u || dirty_h == 0u) return;
         if (dirty_x >= m_config.width || dirty_y >= m_config.height) return;
         dirty_w = std::min(dirty_w, m_config.width - dirty_x);
@@ -6929,82 +7317,148 @@ public:
         const uint32_t local_ty = ty1 - ty0 + 1u;
         const uint32_t local_tile_count = local_tx * local_ty;
 
-        // 仅对落入 [tx0..tx1] x [ty0..ty1] 的局部瓦片建立轻量级紧凑分箱，彻底跳过全屏 4000 瓦片分箱与 Hash！
+        // 仅对落入 [tx0..tx1] x [ty0..ty1] 的局部瓦片建立轻量级紧凑分箱，彻底跳过全屏瓦片清零、分箱与 Hash！
         const uint32_t total_tiles = tiles_x * tiles_y;
-        m_region_headers.assign(total_tiles, core::TileHeader{});
+        if (m_region_headers.size() < total_tiles) {
+            m_region_headers.resize(total_tiles);
+        }
         m_region_counts.assign(local_tile_count, 0u);
         m_region_dirty_ids.clear();
         m_region_dirty_ids.reserve(local_tile_count);
 
         const uint32_t prim_count = static_cast<uint32_t>(m_primitives.size());
         const auto clips = m_clip_stack.get_clips();
+        m_region_prim_meta.clear();
+        m_region_prim_meta.reserve(prim_count);
+        const int reg_px0 = static_cast<int>(tx0 * 16u);
+        const int reg_py0 = static_cast<int>(ty0 * 16u);
+        const int reg_px1 = static_cast<int>((tx1 + 1u) * 16u);
+        const int reg_py1 = static_cast<int>((ty1 + 1u) * 16u);
+
         for (uint32_t pi = 0; pi < prim_count; ++pi) {
             const auto& p = m_primitives[pi];
+            const bool is_reveal = (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsPointerReveal)) != 0u;
+            const bool is_glyph_or_icon = (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon)) != 0u;
+            float bmin_x = p.min_x;
+            float bmin_y = p.min_y;
+            float bmax_x = p.max_x;
+            float bmax_y = p.max_y;
             float pad = 1.0f;
-            if (p.shadow_blur > 0.0f &&
-                (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon)) == 0u) {
+            if (is_reveal) {
+                const float rr = p.shadow_blur;
+                if (rr <= 0.001f) continue;
+                bmin_x = std::max(bmin_x, p.shadow_offset_x - rr - 1.0f);
+                bmin_y = std::max(bmin_y, p.shadow_offset_y - rr - 1.0f);
+                bmax_x = std::min(bmax_x, p.shadow_offset_x + rr + 1.0f);
+                bmax_y = std::min(bmax_y, p.shadow_offset_y + rr + 1.0f);
+                if (bmin_x >= bmax_x || bmin_y >= bmax_y) continue;
+            } else if (p.shadow_blur > 0.0f && !is_glyph_or_icon) {
                 pad = p.shadow_blur * 3.0f + std::max(std::abs(p.shadow_offset_x), std::abs(p.shadow_offset_y)) +
                       std::max(0.0f, p.shadow_spread) + 2.0f;
             }
-            const int px0 = std::max<int>(static_cast<int>(tx0 * 16u), static_cast<int>(std::floor(p.min_x - pad)));
-            const int py0 = std::max<int>(static_cast<int>(ty0 * 16u), static_cast<int>(std::floor(p.min_y - pad)));
-            const int px1 = std::min<int>(static_cast<int>((tx1 + 1u) * 16u), static_cast<int>(std::ceil(p.max_x + pad)));
-            const int py1 = std::min<int>(static_cast<int>((ty1 + 1u) * 16u), static_cast<int>(std::ceil(p.max_y + pad)));
+            if (p.clip_index != core::INVALID_INDEX_U16 && p.clip_index < clips.size()) {
+                uint32_t curr = p.clip_index;
+                uint32_t safety = 0;
+                while (curr != core::INVALID_INDEX_U32 && curr < clips.size() && safety < 32) {
+                    ++safety;
+                    const auto& cl = clips[curr];
+                    bmin_x = std::max(bmin_x, cl.min_x);
+                    bmin_y = std::max(bmin_y, cl.min_y);
+                    bmax_x = std::min(bmax_x, cl.max_x);
+                    bmax_y = std::min(bmax_y, cl.max_y);
+                    curr = cl.parent_index;
+                }
+                if (bmin_x >= bmax_x || bmin_y >= bmax_y) continue;
+            }
+            const int px0 = std::max<int>(reg_px0, static_cast<int>(std::floor(bmin_x - pad)));
+            const int py0 = std::max<int>(reg_py0, static_cast<int>(std::floor(bmin_y - pad)));
+            const int px1 = std::min<int>(reg_px1, static_cast<int>(std::ceil(bmax_x + pad)));
+            const int py1 = std::min<int>(reg_py1, static_cast<int>(std::ceil(bmax_y + pad)));
             if (px1 <= px0 || py1 <= py0) continue;
-            const uint32_t ptx0 = static_cast<uint32_t>(px0) / 16u;
-            const uint32_t pty0 = static_cast<uint32_t>(py0) / 16u;
-            const uint32_t ptx1 = std::min(tx1, static_cast<uint32_t>(px1 - 1) / 16u);
-            const uint32_t pty1 = std::min(ty1, static_cast<uint32_t>(py1 - 1) / 16u);
-            for (uint32_t ty = pty0; ty <= pty1; ++ty) {
+
+            RegionPrimMeta meta{};
+            meta.prim_idx = pi;
+            meta.ptx0 = static_cast<uint16_t>(static_cast<uint32_t>(px0) / 16u);
+            meta.pty0 = static_cast<uint16_t>(static_cast<uint32_t>(py0) / 16u);
+            meta.ptx1 = static_cast<uint16_t>(std::min(tx1, static_cast<uint32_t>(px1 - 1) / 16u));
+            meta.pty1 = static_cast<uint16_t>(std::min(ty1, static_cast<uint32_t>(py1 - 1) / 16u));
+
+            // 空心边框内部瓦片剔除（与全屏 TileBinner 保持一致）
+            if (p.border_width > 0.0f && !is_glyph_or_icon && !is_reveal && p.shadow_blur <= 0.0f &&
+                (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter | core::PrimitiveFlags::HasInsetShadow)) == 0u) {
+                const float cap_r = std::min((p.max_x - p.min_x) * 0.5f, (p.max_y - p.min_y) * 0.5f);
+                const float max_r = std::max({p.radius_top_left, p.radius_top_right, p.radius_bottom_right, p.radius_bottom_left});
+                const float corner_reach = std::min(cap_r, std::min(max_r, cap_r) * 1.36f);
+                const float inset = p.border_width + corner_reach + 1.0f;
+                const float ix0_f = p.min_x + inset;
+                const float iy0_f = p.min_y + inset;
+                const float ix1_f = p.max_x - inset;
+                const float iy1_f = p.max_y - inset;
+                if (ix1_f - ix0_f >= 32.0f && iy1_f - iy0_f >= 32.0f) {
+                    const int htx0 = static_cast<int>(std::ceil(ix0_f / 16.0f));
+                    const int hty0 = static_cast<int>(std::ceil(iy0_f / 16.0f));
+                    const int htx1 = static_cast<int>(std::floor(ix1_f / 16.0f)) - 1;
+                    const int hty1 = static_cast<int>(std::floor(iy1_f / 16.0f)) - 1;
+                    if (htx0 <= htx1 && hty0 <= hty1) {
+                        meta.hollow = 1u;
+                        meta.htx0 = static_cast<uint16_t>(std::max<int>(0, htx0));
+                        meta.hty0 = static_cast<uint16_t>(std::max<int>(0, hty0));
+                        meta.htx1 = static_cast<uint16_t>(std::max<int>(0, htx1));
+                        meta.hty1 = static_cast<uint16_t>(std::max<int>(0, hty1));
+                    }
+                }
+            }
+            m_region_prim_meta.push_back(meta);
+
+            for (uint32_t ty = meta.pty0; ty <= meta.pty1; ++ty) {
                 const uint32_t row = (ty - ty0) * local_tx;
-                for (uint32_t tx = ptx0; tx <= ptx1; ++tx) {
-                    m_region_counts[row + (tx - tx0)]++;
+                if (meta.hollow && ty >= meta.hty0 && ty <= meta.hty1) {
+                    const uint32_t left_end = std::min<uint32_t>(meta.ptx1 + 1u, meta.htx0);
+                    for (uint32_t tx = meta.ptx0; tx < left_end; ++tx) {
+                        m_region_counts[row + (tx - tx0)]++;
+                    }
+                    const uint32_t right_start = std::max<uint32_t>(meta.ptx0, static_cast<uint32_t>(meta.htx1) + 1u);
+                    for (uint32_t tx = right_start; tx <= meta.ptx1; ++tx) {
+                        m_region_counts[row + (tx - tx0)]++;
+                    }
+                } else {
+                    for (uint32_t tx = meta.ptx0; tx <= meta.ptx1; ++tx) {
+                        m_region_counts[row + (tx - tx0)]++;
+                    }
                 }
             }
         }
 
         uint32_t total_refs = 0u;
+        m_region_write_pos.resize(local_tile_count);
         for (uint32_t ly = 0; ly < local_ty; ++ly) {
             for (uint32_t lx = 0; lx < local_tx; ++lx) {
                 const uint32_t li = ly * local_tx + lx;
                 const uint32_t tid = (ty0 + ly) * tiles_x + (tx0 + lx);
                 m_region_headers[tid].primitive_offset = total_refs;
-                m_region_headers[tid].primitive_count = m_region_counts[li];
+                m_region_headers[tid].primitive_count = static_cast<uint16_t>(std::min<uint32_t>(m_region_counts[li], 0xFFFFu));
+                m_region_write_pos[li] = total_refs;
                 total_refs += m_region_counts[li];
                 m_region_dirty_ids.push_back(tid);
             }
         }
         m_region_indices.resize(total_refs);
-        std::vector<uint32_t> write_pos(local_tile_count, 0u);
-        for (uint32_t ly = 0; ly < local_ty; ++ly) {
-            for (uint32_t lx = 0; lx < local_tx; ++lx) {
-                const uint32_t li = ly * local_tx + lx;
-                const uint32_t tid = (ty0 + ly) * tiles_x + (tx0 + lx);
-                write_pos[li] = m_region_headers[tid].primitive_offset;
-            }
-        }
-        for (uint32_t pi = 0; pi < prim_count; ++pi) {
-            const auto& p = m_primitives[pi];
-            float pad = 1.0f;
-            if (p.shadow_blur > 0.0f &&
-                (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon)) == 0u) {
-                pad = p.shadow_blur * 3.0f + std::max(std::abs(p.shadow_offset_x), std::abs(p.shadow_offset_y)) +
-                      std::max(0.0f, p.shadow_spread) + 2.0f;
-            }
-            const int px0 = std::max<int>(static_cast<int>(tx0 * 16u), static_cast<int>(std::floor(p.min_x - pad)));
-            const int py0 = std::max<int>(static_cast<int>(ty0 * 16u), static_cast<int>(std::floor(p.min_y - pad)));
-            const int px1 = std::min<int>(static_cast<int>((tx1 + 1u) * 16u), static_cast<int>(std::ceil(p.max_x + pad)));
-            const int py1 = std::min<int>(static_cast<int>((ty1 + 1u) * 16u), static_cast<int>(std::ceil(p.max_y + pad)));
-            if (px1 <= px0 || py1 <= py0) continue;
-            const uint32_t ptx0 = static_cast<uint32_t>(px0) / 16u;
-            const uint32_t pty0 = static_cast<uint32_t>(py0) / 16u;
-            const uint32_t ptx1 = std::min(tx1, static_cast<uint32_t>(px1 - 1) / 16u);
-            const uint32_t pty1 = std::min(ty1, static_cast<uint32_t>(py1 - 1) / 16u);
-            for (uint32_t ty = pty0; ty <= pty1; ++ty) {
+        for (const auto& meta : m_region_prim_meta) {
+            for (uint32_t ty = meta.pty0; ty <= meta.pty1; ++ty) {
                 const uint32_t row = (ty - ty0) * local_tx;
-                for (uint32_t tx = ptx0; tx <= ptx1; ++tx) {
-                    const uint32_t li = row + (tx - tx0);
-                    m_region_indices[write_pos[li]++] = pi;
+                if (meta.hollow && ty >= meta.hty0 && ty <= meta.hty1) {
+                    const uint32_t left_end = std::min<uint32_t>(meta.ptx1 + 1u, meta.htx0);
+                    for (uint32_t tx = meta.ptx0; tx < left_end; ++tx) {
+                        m_region_indices[m_region_write_pos[row + (tx - tx0)]++] = meta.prim_idx;
+                    }
+                    const uint32_t right_start = std::max<uint32_t>(meta.ptx0, static_cast<uint32_t>(meta.htx1) + 1u);
+                    for (uint32_t tx = right_start; tx <= meta.ptx1; ++tx) {
+                        m_region_indices[m_region_write_pos[row + (tx - tx0)]++] = meta.prim_idx;
+                    }
+                } else {
+                    for (uint32_t tx = meta.ptx0; tx <= meta.ptx1; ++tx) {
+                        m_region_indices[m_region_write_pos[row + (tx - tx0)]++] = meta.prim_idx;
+                    }
                 }
             }
         }
@@ -7024,12 +7478,12 @@ public:
         params.color_atlas_width = m_color_atlas ? m_color_atlas->get_width() : 0u;
         params.color_atlas_height = m_color_atlas ? m_color_atlas->get_height() : 0u;
         params.direct_images = m_direct_images;
-        params.mica_enabled = m_mica_enabled;
-        params.mica_grid = m_mica_grid;
+        params.mica_enabled = mica_enabled;
+        params.mica_grid = mica_grid;
         params.enable_dithering = m_config.enable_dithering;
         params.enable_font_gamma = m_config.enable_font_gamma;
         params.enable_acrylic_grain = m_config.enable_acrylic_grain;
-        params.output_bgra8 = true;
+        params.output_bgra8 = output_bgra8;
 
         cpu::CpuTileRasterizer::render(params, dst_buffer);
         m_atlas.clear_dirty_rects();
@@ -7056,6 +7510,103 @@ public:
                 out.push_back(p);
             }
         }
+    }
+
+    [[nodiscard]] bool has_overlapping_primitives_after(
+        math::Rect region_px, size_t min_prim_index) const override
+    {
+        for (size_t i = min_prim_index; i < m_primitives.size(); ++i) {
+            const auto& p = m_primitives[i];
+            float pad = 1.0f;
+            if (p.shadow_blur > 0.0f &&
+                (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon |
+                                                 core::PrimitiveFlags::IsPointerReveal)) == 0u) {
+                pad = p.shadow_blur * 3.0f + std::max(std::abs(p.shadow_offset_x), std::abs(p.shadow_offset_y)) +
+                      std::max(0.0f, p.shadow_spread) + 2.0f;
+            }
+            if (p.max_x + pad <= region_px.min_x || p.min_x - pad >= region_px.max_x ||
+                p.max_y + pad <= region_px.min_y || p.min_y - pad >= region_px.max_y) {
+                continue;
+            }
+            // 空心外描边（如无边框窗口末尾绘制的全屏 1px paint_outer_border）：
+            // 若 region_px 严格位于空心内部，不构成遮挡！
+            if (p.border_width > 0.0f && p.shadow_blur <= 0.0f &&
+                (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon |
+                                                 core::PrimitiveFlags::IsBackdropFilter | core::PrimitiveFlags::HasInsetShadow)) == 0u) {
+                const float max_r = std::max({p.radius_top_left, p.radius_top_right, p.radius_bottom_right, p.radius_bottom_left});
+                const float inset = p.border_width + max_r + 1.0f;
+                if (p.min_x + inset <= region_px.min_x && p.max_x - inset >= region_px.max_x &&
+                    p.min_y + inset <= region_px.min_y && p.max_y - inset >= region_px.max_y) {
+                    continue;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] bool capture_intersecting_backdrop_primitives(
+        math::Rect region_px, size_t max_prim_index, std::vector<core::UiPrimitive>& out) const override
+    {
+        out.clear();
+        const size_t lim = std::min(max_prim_index, m_primitives.size());
+        const auto clips = m_clip_stack.get_clips();
+        for (size_t i = 0; i < lim; ++i) {
+            core::UiPrimitive p = m_primitives[i];
+            float pad = 1.0f;
+            if (p.shadow_blur > 0.0f &&
+                (p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph | core::PrimitiveFlags::IsIcon |
+                                                 core::PrimitiveFlags::IsPointerReveal)) == 0u) {
+                pad = p.shadow_blur * 3.0f + std::max(std::abs(p.shadow_offset_x), std::abs(p.shadow_offset_y)) +
+                      std::max(0.0f, p.shadow_spread) + 2.0f;
+            }
+            if (p.max_x + pad <= region_px.min_x || p.min_x - pad >= region_px.max_x ||
+                p.max_y + pad <= region_px.min_y || p.min_y - pad >= region_px.max_y) {
+                continue;
+            }
+            if ((p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0u) {
+                out.clear();
+                return false;
+            }
+            if (p.clip_index != core::INVALID_INDEX_U16 && p.clip_index < clips.size()) {
+                // 若背景图元本身依赖裁剪链且该裁剪的内接平直区未完全覆盖 region_px，安全回退全帧
+                uint32_t curr = p.clip_index;
+                uint32_t safety = 0;
+                while (curr != core::INVALID_INDEX_U32 && curr < clips.size() && safety < 32) {
+                    ++safety;
+                    const auto& cl = clips[curr];
+                    const float cr = (cl.corner_radius > 0.001f) ? (cl.corner_radius + 0.5f) : -0.01f;
+                    if (cl.min_x + cr > region_px.min_x || cl.max_x - cr < region_px.max_x ||
+                        cl.min_y + cr > region_px.min_y || cl.max_y - cr < region_px.max_y) {
+                        out.clear();
+                        return false;
+                    }
+                    curr = cl.parent_index;
+                }
+            }
+            if (out.size() >= 64u) {
+                out.clear();
+                return false;
+            }
+            p.clip_index = core::INVALID_INDEX_U16;
+            out.push_back(p);
+        }
+        return true;
+    }
+
+    void invalidate_dirty_region(uint32_t x, uint32_t y, uint32_t w, uint32_t h) override {
+        if (w == 0u || h == 0u) return;
+        const uint32_t tiles_x = m_grid.get_num_tiles_x();
+        const uint32_t tiles_y = m_grid.get_num_tiles_y();
+        if (tiles_x == 0u || tiles_y == 0u) return;
+        if (x >= m_config.width || y >= m_config.height) return;
+        w = std::min(w, m_config.width - x);
+        h = std::min(h, m_config.height - y);
+        const uint32_t tx0 = x / 16u;
+        const uint32_t ty0 = y / 16u;
+        const uint32_t tx1 = std::min(tiles_x - 1u, (x + w - 1u) / 16u);
+        const uint32_t ty1 = std::min(tiles_y - 1u, (y + h - 1u) / 16u);
+        m_dirty_tracker.invalidate_region(tiles_x, tx0, ty0, tx1, ty1);
     }
 
     void push_raw_primitives(std::span<const core::UiPrimitive> prims) override {
@@ -7387,10 +7938,18 @@ private:
     std::vector<core::UiPrimitive> m_primitives{};
     std::vector<uint32_t> m_dirty_tile_ids{};
     std::vector<uint8_t> m_backdrop_tile_marks{};
+    struct RegionPrimMeta {
+        uint32_t prim_idx{0};
+        uint16_t ptx0{0}, pty0{0}, ptx1{0}, pty1{0};
+        uint16_t htx0{0}, hty0{0}, htx1{0}, hty1{0};
+        uint8_t hollow{0};
+    };
     std::vector<core::TileHeader> m_region_headers{};
     std::vector<uint32_t> m_region_counts{};
+    std::vector<uint32_t> m_region_write_pos{};
     std::vector<uint32_t> m_region_indices{};
     std::vector<uint32_t> m_region_dirty_ids{};
+    std::vector<RegionPrimMeta> m_region_prim_meta{};
     uint32_t m_skip_x{0}, m_skip_y{0}, m_skip_w{0}, m_skip_h{0};
     tile::BinningResult m_last_binning{};
     tile::DirtyTrackingResult m_last_dirty_result{};
@@ -8187,7 +8746,8 @@ private:
     Vec2 m_move_start_pos{100.0f, 100.0f};
     bool m_in_size_move = false;
     bool m_size_dirty_in_modal = false;
-    uint64_t m_last_size_paint_ms = 0;
+    int64_t m_last_size_paint_qpc = 0;
+    double m_qpc_inv_freq = 0.0;
     bool m_fullscreen = false;
     bool m_last_maximized = false;
     bool m_always_on_top = false;
@@ -8716,6 +9276,11 @@ FileDialogResult show_win32_dialog(const FileDialogOptions& opt) {
             flags |= FOS_PICKFOLDERS;
         } else if (opt.kind == FileDialogKind::OpenMultipleFiles) {
             flags |= FOS_ALLOWMULTISELECT;
+        }
+        if (opt.allow_in_use_files && !is_save) {
+            // 绕过系统打开文件对话框的独占锁/共享冲突校验，允许选择 hiberfil.sys 等正被占用的文件
+            flags |= FOS_NOVALIDATE | FOS_NOTESTFILECREATE | FOS_SHAREAWARE | FOS_NODEREFERENCELINKS;
+            flags &= ~FOS_FILEMUSTEXIST;
         }
         dialog->SetOptions(flags);
     }
@@ -17576,9 +18141,26 @@ Application::Application(std::unique_ptr<IPlatformBackend> backend)
             }
         }
     });
+
+    // 全局动画 / 鼠标光晕开关变更时实时刷新全部窗口
+    MotionSettings::set_on_change_callback([]() {
+        if (Application* app = Application::current()) {
+            auto wins = app->m_windows;
+            for (auto& win : wins) {
+                if (win && !win->is_closed()) {
+                    win->request_redraw();
+                    if (win->platform_window()) {
+                        win->platform_window()->invalidate();
+                    }
+                    win->request_redraw_os_popups();
+                }
+            }
+        }
+    });
 }
 
 Application::~Application() {
+    MotionSettings::set_on_change_callback(nullptr);
     {
         LightLock lock(*m_wake_mutex);
         if (m_backend_alive) *m_backend_alive = false;
@@ -17660,14 +18242,22 @@ int Application::run() {
 #else
     auto active_refresh_hz = [this]() -> uint32_t {
         uint32_t max_hz = 0;
+        bool all_cpu_sw = !m_windows.empty();
         for (const auto& win : m_windows) {
-            if (win && !win->is_closed() && win->platform_window()) {
-                uint32_t hz = win->platform_window()->refresh_rate();
-                if (hz > max_hz) max_hz = hz;
+            if (win && !win->is_closed()) {
+                if (!win->is_cpu_software_rendering()) {
+                    all_cpu_sw = false;
+                }
+                if (win->platform_window()) {
+                    uint32_t hz = win->platform_window()->refresh_rate();
+                    if (hz > max_hz) max_hz = hz;
+                }
             }
         }
         if (max_hz == 0) max_hz = 60;
-        return std::clamp(max_hz, 30u, 240u);
+        // 纯 CPU/GDI 软件渲染模式将帧率上限钳制在 60Hz，避免 144~240Hz 高刷屏下软件光栅化与 GDI BitBlt 成倍放大 CPU 占用
+        const uint32_t cap_hz = all_cpu_sw ? 60u : 240u;
+        return std::clamp(max_hz, 30u, cap_hz);
     };
 
     constexpr auto kFrameJitterTolerance = std::chrono::microseconds(500);
@@ -18009,7 +18599,7 @@ void Window::set_global_ui_scale(float scale) {
     }
 }
 
-Window::Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bool show_titlebar)
+Window::Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bool show_titlebar, bool is_popup)
     : m_id(id),
       m_platform_window(std::move(platform_window)),
       m_show_titlebar(show_titlebar) {
@@ -18054,8 +18644,10 @@ Window::Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bo
     });
     if (m_platform_window) {
         m_platform_window->set_a11y_bridge(this);
-        if (void* native = m_platform_window->get_native_handle()) {
-            kernetile::KerneTileRenderer::prewarm_gpu_async(native, false);
+        if (!is_popup && s_hardware_acceleration_enabled) {
+            if (void* native = m_platform_window->get_native_handle()) {
+                kernetile::KerneTileRenderer::prewarm_gpu_async(native, false);
+            }
         }
     }
     m_focus_manager.set_on_focus_changed([this](RenderBox*, RenderBox* next) {
@@ -18251,7 +18843,7 @@ std::unique_ptr<Window> Window::open_os_popup(Rect local_rect, std::shared_ptr<R
     if (!plat_popup) return nullptr;
 
     static uint32_t s_popup_window_id = 0x80000000u;
-    auto popup = std::make_unique<Window>(s_popup_window_id++, std::move(plat_popup), false);
+    auto popup = std::make_unique<Window>(s_popup_window_id++, std::move(plat_popup), false, true);
     popup->m_owner_window = this;
     popup->m_ui_scale = m_ui_scale;
     popup->m_backdrop = WindowBackdrop::None;
@@ -18306,6 +18898,7 @@ uint64_t Window::show_overlay(OverlayEntry entry) {
 }
 
 void Window::hide_overlay(uint64_t id) {
+    m_ripple_need_clean_old_fb = true;
     auto pit = std::find_if(m_os_popups.begin(), m_os_popups.end(),
                             [id](const ManagedOsPopup& p) { return p.id == id; });
     if (pit != m_os_popups.end()) {
@@ -18387,6 +18980,7 @@ bool Window::dismiss_auto_os_popups() {
 }
 
 void Window::dismiss_all_overlays() {
+    m_ripple_need_clean_old_fb = true;
     auto popups = std::move(m_os_popups);
     m_os_popups.clear();
     for (auto& p : popups) {
@@ -18477,11 +19071,16 @@ void Window::on_render_box_destroyed(RenderBox* box) noexcept {
 }
 
 void Window::start_theme_ripple(const Theme& old_theme, const Theme& new_theme, Vec2 origin) {
+    // 仅在上一次涟漪被打断时禁止复用含半程圆环的 target_fb；正常切换可直接 0.2ms 零开销拷贝 target_fb
+    if (m_transition_ctrl.is_ripple_active() || !m_ripple_old_fb.empty()) {
+        m_ripple_need_clean_old_fb = true;
+    }
     m_ripple_old_fb.clear();
     m_ripple_new_fb.clear();
     m_ripple_snap_w = 0;
     m_ripple_snap_h = 0;
     m_ripple_prev_radius_px = 0.0f;
+    m_direct_repaint_box = nullptr;
     m_transition_ctrl.start_theme_ripple(old_theme, new_theme, origin, size());
     request_redraw();
     if (m_platform_window) m_platform_window->invalidate();
@@ -18597,21 +19196,26 @@ void Window::ensure_renderer() {
     kernetile::RendererConfig cfg;
     cfg.width = w;
     cfg.height = h;
-    // 仅多窗口场景的辅助/浮动子窗采用紧凑图集；主窗口按 DPI 自适应（Android / 高 DPI 屏默认 2048x2048，避免 CJK 高倍率单帧溢出）
+    // 仅多窗口场景的辅助/浮动子窗采用紧凑图集；透明 OS 浮窗（右键菜单/下拉/Tooltip）无需大彩色图集，大幅降低首帧分配耗时
+    const bool is_transparent_os_popup = (m_owner_window != nullptr && m_transparent_background);
     const bool is_aux_window = (s_live_windows.size() > 1);
-    cfg.atlas_size = is_aux_window
-        ? (m_render_scale >= 2.0f ? 1024u : 512u)
-        : (m_render_scale >= 2.0f ? 2048u : 1024u);
-    cfg.color_atlas_size = is_aux_window
-        ? (m_render_scale >= 2.0f ? 1024u : 512u)
-        : (m_render_scale >= 2.0f ? 2048u : 1024u);
+    if (is_transparent_os_popup) {
+        cfg.atlas_size = (m_render_scale >= 2.0f) ? 512u : 256u;
+        cfg.color_atlas_size = 64u;
+    } else {
+        cfg.atlas_size = is_aux_window
+            ? (m_render_scale >= 2.0f ? 1024u : 512u)
+            : (m_render_scale >= 2.0f ? 2048u : 1024u);
+        cfg.color_atlas_size = is_aux_window
+            ? (m_render_scale >= 2.0f ? 1024u : 512u)
+            : (m_render_scale >= 2.0f ? 2048u : 1024u);
+    }
     cfg.enable_dithering = m_dithering_enabled;
     cfg.enable_pixel_snapping = m_pixel_snapping_enabled;
     cfg.enable_font_gamma = m_font_gamma_enabled;
     cfg.enable_acrylic_grain = m_acrylic_grain_enabled;
-    const bool is_transparent_os_popup = (m_owner_window != nullptr && m_transparent_background);
-    if (is_transparent_os_popup) {
-        // 逐像素透明 OS 浮窗统一走轻量 CPU 路径 + UpdateLayeredWindow，既兼容 D3D12 又免除每浮窗独立交换链显存开销
+    if (is_transparent_os_popup || !s_hardware_acceleration_enabled) {
+        // 逐像素透明 OS 浮窗或关闭硬件加速时统一走轻量 CPU 瓦片光栅器
         cfg.force_cpu_fallback = true;
     }
     m_renderer = kernetile::KerneTileRenderer::create(cfg);
@@ -18810,6 +19414,8 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
         std::max(1.0f, sz.x - pad * 2.0f),
         std::max(1.0f, sz.y - tb_h - pad * 2.0f)
     };
+    const bool had_layout_dirty =
+        m_root_render_box->needs_layout() || m_root_render_box->child_needs_layout();
     m_root_render_box->layout(BoxConstraints::tight(client_sz));
     if (m_owner_window && m_platform_window && !m_pending_close && !m_is_closed) {
         const Vec2 content_sz = m_root_render_box->size();
@@ -18821,7 +19427,7 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
         }
     }
     const auto t_after_layout = std::chrono::steady_clock::now();
-    if (m_event_dispatcher.mouse_tracker().is_mouse_connected()) {
+    if (had_layout_dirty && m_event_dispatcher.mouse_tracker().is_mouse_connected()) {
         m_event_dispatcher.refresh_hover_after_frame(m_root_render_box.get());
     }
 
@@ -18832,7 +19438,41 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
         m_platform_window->notify_a11y_tree_updated();
     }
 
-    // 2. 清理上一帧脏标记 (在 paint() 前清空以保留动效步进产生的新脏标)
+    // 2. 在清脏前查找本帧是否仅单个独立重绘边界标脏（供路线 1-C 通用单控件纯 CPU/GDI 局部直通重绘登记）
+    // 支持 m_root_render_box 本身就是 repaint_boundary（例如作为窗口根节点的 RenderNavigationView）
+    RenderBox* single_dirty_boundary = nullptr;
+    if (!m_compute_was_ready && !m_transparent_background && !m_needs_redraw &&
+        !m_overlay_manager.has_active_overlay() && !m_overlay_manager.needs_redraw() &&
+        !m_transition_ctrl.is_ripple_active() && !m_transition_ctrl.is_crossfade_active()) {
+        if (m_root_render_box->needs_paint()) {
+            if (!m_root_render_box->child_needs_paint() && m_root_render_box->is_repaint_boundary()) {
+                single_dirty_boundary = m_root_render_box.get();
+            }
+        } else if (m_root_render_box->child_needs_paint()) {
+            int dirty_count = 0;
+            auto find_single = [&](auto&& self, RenderBox* node) noexcept -> void {
+                if (dirty_count > 1) return;
+                if (node->needs_paint()) {
+                    single_dirty_boundary = node;
+                    ++dirty_count;
+                    return;
+                }
+                if (!node->child_needs_paint()) return;
+                for (RenderNode* ch = node->first_child(); ch != nullptr; ch = ch->next_sibling()) {
+                    if (auto* cb = ch->as_render_box()) {
+                        self(self, cb);
+                        if (dirty_count > 1) return;
+                    }
+                }
+            };
+            find_single(find_single, m_root_render_box.get());
+            if (dirty_count != 1) {
+                single_dirty_boundary = nullptr;
+            }
+        }
+    }
+
+    // 2b. 清理上一帧脏标记 (在 paint() 前清空以保留动效步进产生的新脏标)
     m_root_render_box->clear_dirty_recursive();
     if (m_titlebar_center_box) m_titlebar_center_box->clear_dirty_recursive();
     clear_redraw_flag();
@@ -18858,6 +19498,7 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
     m_last_scroll_blit = {};
     m_last_scroll_blit_safe_bg = false;
     m_direct_repaint_box = nullptr;
+    m_direct_repaint_is_generic = false;
 
     if (m_transition_ctrl.is_ripple_active() && !m_transparent_background) {
         const float radius = m_transition_ctrl.ripple_radius();
@@ -18939,6 +19580,9 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
 
         m_renderer->begin_frame();
         PaintContext ctx(m_renderer.get(), scale, m_pixel_snapping_enabled);
+        if (single_dirty_boundary) {
+            ctx.set_local_repaint_watch(single_dirty_boundary);
+        }
         paint_scene(ctx, sz, client_sz, tb_h, mica_active);
         m_renderer->end_frame();
         m_last_scroll_blit = ctx.scroll_blit_hint();
@@ -18961,12 +19605,30 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
         }
         const auto& dr = ctx.direct_repaint_candidate();
         if (dr.valid && !dr.multiple && dr.box_ptr) {
-            if (!dr.is_scroll_view || m_last_scroll_blit_safe_bg) {
+            if (dr.is_generic_widget) {
+                const kernetile::math::Rect reg_px{
+                    dr.clip_rect_px.min_x, dr.clip_rect_px.min_y,
+                    dr.clip_rect_px.max_x, dr.clip_rect_px.max_y
+                };
+                if (!m_renderer->has_overlapping_primitives_after(reg_px, dr.post_prim_count) &&
+                    m_renderer->capture_intersecting_backdrop_primitives(
+                        reg_px, dr.pre_prim_count, m_direct_backdrop_prims)) {
+                    m_direct_repaint_box = static_cast<RenderBox*>(dr.box_ptr);
+                    m_direct_repaint_rect_px = dr.screen_rect_px;
+                    m_direct_repaint_clip_px = dr.clip_rect_px;
+                    m_direct_repaint_origin_log = dr.world_origin_logical;
+                    m_direct_repaint_is_scroll = false;
+                    m_direct_repaint_is_generic = true;
+                } else {
+                    m_direct_backdrop_prims.clear();
+                }
+            } else if (!dr.is_scroll_view || m_last_scroll_blit_safe_bg) {
                 m_direct_repaint_box = static_cast<RenderBox*>(dr.box_ptr);
                 m_direct_repaint_rect_px = dr.screen_rect_px;
                 m_direct_repaint_clip_px = dr.clip_rect_px;
                 m_direct_repaint_origin_log = dr.world_origin_logical;
                 m_direct_repaint_is_scroll = dr.is_scroll_view;
+                m_direct_repaint_is_generic = false;
                 if (dr.is_scroll_view) {
                     m_renderer->capture_backdrop_primitives(
                         kernetile::math::Rect{dr.clip_rect_px.min_x, dr.clip_rect_px.min_y,
@@ -19168,29 +19830,166 @@ void Window::render_frame(bool force_full_present) {
         return dfs(dfs, root) && found_target;
     };
 
+    const bool root_dirty_matches_direct =
+        (m_direct_repaint_box == m_root_render_box.get())
+            ? (m_root_render_box->needs_paint() && !m_root_render_box->child_needs_paint())
+            : (!m_root_render_box->needs_paint() && m_root_render_box->child_needs_paint());
+
     if (!m_compute_was_ready && !force_full_present && !m_transparent_background &&
         m_direct_repaint_box != nullptr &&
         !m_needs_redraw && !m_overlay_manager.needs_redraw() && !m_overlay_manager.has_active_overlay() &&
         !m_transition_ctrl.is_ripple_active() && !m_transition_ctrl.is_crossfade_active() &&
         (!m_titlebar_center_box || (!m_titlebar_center_box->needs_paint() && !m_titlebar_center_box->needs_layout())) &&
-        !m_root_render_box->needs_paint() && !m_root_render_box->needs_layout() && !m_root_render_box->child_needs_layout() &&
-        m_root_render_box->child_needs_paint() &&
+        !m_root_render_box->needs_layout() && !m_root_render_box->child_needs_layout() &&
+        root_dirty_matches_direct &&
         is_only_dirty_repaint_boundary(m_root_render_box.get(), m_direct_repaint_box)) {
         bool dib_realloc = false;
         if (uint8_t* native_bgra = m_platform_window->acquire_native_bgra8_surface(w, h, dib_realloc)) {
             if (!dib_realloc) {
                 uint32_t dx = 0, dy = 0, dw = 0, dh = 0;
-                const bool handled = m_direct_repaint_is_scroll
-                    ? m_direct_repaint_box->try_direct_cpu_scroll_repaint(
-                        m_renderer.get(), native_bgra, w, h, scale, m_pixel_snapping_enabled,
-                        m_direct_repaint_origin_log, m_direct_repaint_clip_px,
-                        m_direct_backdrop_prims, dx, dy, dw, dh)
-                    : m_direct_repaint_box->try_direct_cpu_repaint(
-                        native_bgra, w, h, scale,
-                        m_direct_repaint_rect_px, m_direct_repaint_clip_px,
-                        dx, dy, dw, dh);
+                bool handled = false;
+                if (m_direct_repaint_is_generic) {
+                    // 路线 1-C: 通用单控件纯 CPU/GDI 局部直通重绘（彻底绕过全树 paint_scene 与全屏 4000 瓦片分箱/哈希！）
+                    Rect target_clip_px = m_direct_repaint_clip_px;
+                    Rect sub_local{};
+                    if (m_direct_repaint_box->take_local_dirty_rect_logical(sub_local) && !sub_local.is_empty()) {
+                        const Rect sub_px{
+                            std::floor((m_direct_repaint_origin_log.x + sub_local.min_x) * scale),
+                            std::floor((m_direct_repaint_origin_log.y + sub_local.min_y) * scale),
+                            std::ceil((m_direct_repaint_origin_log.x + sub_local.max_x) * scale),
+                            std::ceil((m_direct_repaint_origin_log.y + sub_local.max_y) * scale)
+                        };
+                        target_clip_px = target_clip_px.intersection(sub_px);
+                    }
+                    const int32_t rx0 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(target_clip_px.min_x)), 0, static_cast<int32_t>(w));
+                    const int32_t ry0 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(target_clip_px.min_y)), 0, static_cast<int32_t>(h));
+                    const int32_t rx1 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(target_clip_px.max_x)), rx0, static_cast<int32_t>(w));
+                    const int32_t ry1 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(target_clip_px.max_y)), ry0, static_cast<int32_t>(h));
+                    if (rx1 > rx0 && ry1 > ry0) {
+                        // 保护跨 16x16 瓦片边界但在 [rx0..rx1) x [ry0..ry1) 之外的邻接像素，杜绝边界串扰
+                        const int32_t ax0 = (rx0 / 16) * 16;
+                        const int32_t ay0 = (ry0 / 16) * 16;
+                        const int32_t ax1 = std::min<int32_t>(static_cast<int32_t>(w), ((rx1 + 15) / 16) * 16);
+                        const int32_t ay1 = std::min<int32_t>(static_cast<int32_t>(h), ((ry1 + 15) / 16) * 16);
+                        const int32_t aw = ax1 - ax0;
+                        const int32_t top_h = ry0 - ay0;
+                        const int32_t bot_h = ay1 - ry1;
+                        const int32_t left_w = rx0 - ax0;
+                        const int32_t right_w = ax1 - rx1;
+                        const int32_t mid_h = ry1 - ry0;
+
+                        thread_local std::vector<uint32_t> tl_g_top, tl_g_bot, tl_g_left, tl_g_right;
+                        if (top_h > 0) {
+                            tl_g_top.resize(static_cast<size_t>(aw) * top_h);
+                            for (int32_t y = 0; y < top_h; ++y) {
+                                std::memcpy(tl_g_top.data() + static_cast<size_t>(y) * aw,
+                                            native_bgra + (static_cast<size_t>(ay0 + y) * w + ax0) * 4u,
+                                            static_cast<size_t>(aw) * 4u);
+                            }
+                        }
+                        if (bot_h > 0) {
+                            tl_g_bot.resize(static_cast<size_t>(aw) * bot_h);
+                            for (int32_t y = 0; y < bot_h; ++y) {
+                                std::memcpy(tl_g_bot.data() + static_cast<size_t>(y) * aw,
+                                            native_bgra + (static_cast<size_t>(ry1 + y) * w + ax0) * 4u,
+                                            static_cast<size_t>(aw) * 4u);
+                            }
+                        }
+                        if (left_w > 0 && mid_h > 0) {
+                            tl_g_left.resize(static_cast<size_t>(left_w) * mid_h);
+                            for (int32_t y = 0; y < mid_h; ++y) {
+                                std::memcpy(tl_g_left.data() + static_cast<size_t>(y) * left_w,
+                                            native_bgra + (static_cast<size_t>(ry0 + y) * w + ax0) * 4u,
+                                            static_cast<size_t>(left_w) * 4u);
+                            }
+                        }
+                        if (right_w > 0 && mid_h > 0) {
+                            tl_g_right.resize(static_cast<size_t>(right_w) * mid_h);
+                            for (int32_t y = 0; y < mid_h; ++y) {
+                                std::memcpy(tl_g_right.data() + static_cast<size_t>(y) * right_w,
+                                            native_bgra + (static_cast<size_t>(ry0 + y) * w + rx1) * 4u,
+                                            static_cast<size_t>(right_w) * 4u);
+                            }
+                        }
+
+                        m_direct_repaint_box->clear_dirty_recursive();
+                        m_renderer->begin_frame();
+                        if (!m_direct_backdrop_prims.empty()) {
+                            m_renderer->push_raw_primitives(m_direct_backdrop_prims);
+                        }
+                        {
+                            PaintContext ctx(m_renderer.get(), scale, m_pixel_snapping_enabled);
+                            const float inv_s = 1.0f / std::max(0.5f, scale);
+                            const Rect clip_log{
+                                static_cast<float>(rx0) * inv_s,
+                                static_cast<float>(ry0) * inv_s,
+                                static_cast<float>(rx1) * inv_s,
+                                static_cast<float>(ry1) * inv_s
+                            };
+                            ctx.push_clip(clip_log, 0.0f);
+                            {
+                                PaintContext::OffsetScope off_scope(ctx, m_direct_repaint_origin_log);
+                                m_direct_repaint_box->paint(ctx);
+                            }
+                            ctx.pop_clip();
+                        }
+                        // 注意：绝不调用 m_renderer->end_frame()，避免触发全屏 4000+ 瓦片分箱/哈希并破坏 DirtyTracker 全屏签名
+                        if (!m_renderer->has_atlas_overflowed()) {
+                            dx = static_cast<uint32_t>(rx0);
+                            dy = static_cast<uint32_t>(ry0);
+                            dw = static_cast<uint32_t>(rx1 - rx0);
+                            dh = static_cast<uint32_t>(ry1 - ry0);
+                            m_renderer->render_region_to_bgra8(native_bgra, dx, dy, dw, dh);
+                            if (top_h > 0) {
+                                for (int32_t y = 0; y < top_h; ++y) {
+                                    std::memcpy(native_bgra + (static_cast<size_t>(ay0 + y) * w + ax0) * 4u,
+                                                tl_g_top.data() + static_cast<size_t>(y) * aw,
+                                                static_cast<size_t>(aw) * 4u);
+                                }
+                            }
+                            if (bot_h > 0) {
+                                for (int32_t y = 0; y < bot_h; ++y) {
+                                    std::memcpy(native_bgra + (static_cast<size_t>(ry1 + y) * w + ax0) * 4u,
+                                                tl_g_bot.data() + static_cast<size_t>(y) * aw,
+                                                static_cast<size_t>(aw) * 4u);
+                                }
+                            }
+                            if (left_w > 0 && mid_h > 0) {
+                                for (int32_t y = 0; y < mid_h; ++y) {
+                                    std::memcpy(native_bgra + (static_cast<size_t>(ry0 + y) * w + ax0) * 4u,
+                                                tl_g_left.data() + static_cast<size_t>(y) * left_w,
+                                                static_cast<size_t>(left_w) * 4u);
+                                }
+                            }
+                            if (right_w > 0 && mid_h > 0) {
+                                for (int32_t y = 0; y < mid_h; ++y) {
+                                    std::memcpy(native_bgra + (static_cast<size_t>(ry0 + y) * w + rx1) * 4u,
+                                                tl_g_right.data() + static_cast<size_t>(y) * right_w,
+                                                static_cast<size_t>(right_w) * 4u);
+                                }
+                            }
+                            m_renderer->invalidate_dirty_region(dx, dy, dw, dh);
+                            handled = true;
+                        } else {
+                            m_direct_repaint_box->mark_needs_paint();
+                        }
+                    }
+                } else {
+                    handled = m_direct_repaint_is_scroll
+                        ? m_direct_repaint_box->try_direct_cpu_scroll_repaint(
+                            m_renderer.get(), native_bgra, w, h, scale, m_pixel_snapping_enabled,
+                            m_direct_repaint_origin_log, m_direct_repaint_clip_px,
+                            m_direct_backdrop_prims, dx, dy, dw, dh)
+                        : m_direct_repaint_box->try_direct_cpu_repaint(
+                            native_bgra, w, h, scale,
+                            m_direct_repaint_rect_px, m_direct_repaint_clip_px,
+                            dx, dy, dw, dh);
+                }
                 // 若直通期间未触发外部其他控件标脏（如文本读数更新或页面滚动），直接局部 BitBlt 早退！
-                if (handled && !m_needs_redraw && !m_root_render_box->needs_paint() &&
+                const bool post_root_ok = (m_direct_repaint_box == m_root_render_box.get())
+                    ? (!m_root_render_box->child_needs_paint())
+                    : (!m_root_render_box->needs_paint());
+                if (handled && !m_needs_redraw && post_root_ok &&
                     !m_root_render_box->needs_layout() && !m_root_render_box->child_needs_layout() &&
                     is_only_dirty_repaint_boundary(m_root_render_box.get(), m_direct_repaint_box)) {
                     if (!m_direct_repaint_box->needs_paint() && !m_direct_repaint_box->child_needs_paint()) {
@@ -19215,16 +20014,22 @@ void Window::render_frame(bool force_full_present) {
         }
     }
 
-    // CPU/GDI 模式下主题全屏涟漪极速离屏快照路径：
-    // 动画期间旧/新主题画面静态不变，首帧仅渲染 1 次新主题快照，后续帧只对 r_prev..r_curr 增量圆环做高速拷贝与 2px 边缘抗锯齿 (< 0.3 ms/帧)
+    // CPU/GDI 模式下主题全屏涟漪离屏快照路径：
+    // 1. 首帧干净渲染旧/新主题双快照（杜绝快速连切残留半程圆环或复用已关闭菜单的旧帧缓冲）
+    // 2. 静止帧仅对 r_prev..r_curr 增量圆环做高速拷贝与 2px 边缘抗锯齿 (< 0.3 ms/帧)
+    // 3. 若过渡期间控件动画/浮层收起/交互触发标脏，复用 DirtyTracker 仅增量重绘脏瓦片并同步局部合成
     if (!m_compute_was_ready && m_transition_ctrl.is_ripple_active() && !m_transparent_background) {
+        const bool external_redraw = m_needs_redraw;
         clear_redraw_flag();
+        m_direct_repaint_box = nullptr;
+        const float prev_focus = m_transition_ctrl.mica_focus_progress();
         m_transition_ctrl.tick(m_window_focused);
+        const float focus_progress = m_transition_ctrl.mica_focus_progress();
+        const bool focus_changed = std::abs(focus_progress - prev_focus) > 1e-4f;
 
         const size_t fb_bytes = static_cast<size_t>(w) * h * 4u;
         const float tb_h = titlebar_height();
         const Vec2 client_sz{sz.x, std::max(0.0f, sz.y - tb_h)};
-        const float focus_progress = m_transition_ctrl.mica_focus_progress();
         const Rect monitor_uv = m_platform_window->monitor_uv_rect();
         bool dib_realloc = false;
         uint8_t* native_bgra = m_platform_window->acquire_native_bgra8_surface(w, h, dib_realloc);
@@ -19237,15 +20042,32 @@ void Window::render_frame(bool force_full_present) {
             std::vector<uint8_t>().swap(m_framebuffer);
         }
 
-        if (m_ripple_snap_w != w || m_ripple_snap_h != h ||
-            m_ripple_old_fb.size() != fb_bytes || m_ripple_new_fb.size() != fb_bytes) {
+        const Theme& old_theme = m_transition_ctrl.ripple_old_theme();
+        const Theme& new_theme = m_transition_ctrl.ripple_new_theme();
+        const float r_curr = m_transition_ctrl.ripple_radius() * scale;
+        const Vec2 origin = m_transition_ctrl.ripple_origin();
+        const float cx = origin.x * scale;
+        const float cy = origin.y * scale;
+        const float r_curr_inner = std::max(0.0f, r_curr - 1.0f);
+        const float r_curr_outer = r_curr + 1.0f;
+
+        const bool need_init_snap =
+            (m_ripple_snap_w != w || m_ripple_snap_h != h ||
+             m_ripple_old_fb.size() != fb_bytes || m_ripple_new_fb.size() != fb_bytes);
+        bool has_scene_dirty_rect = false;
+        uint32_t sd_x = 0, sd_y = 0, sd_w = 0, sd_h = 0;
+
+        if (need_init_snap) {
             m_root_render_box->layout(BoxConstraints::tight(client_sz));
+            if (m_event_dispatcher.mouse_tracker().is_mouse_connected()) {
+                m_event_dispatcher.refresh_hover_after_frame(m_root_render_box.get());
+            }
             m_root_render_box->clear_dirty_recursive();
             if (m_titlebar_center_box) m_titlebar_center_box->clear_dirty_recursive();
-            const Theme& old_theme = m_transition_ctrl.ripple_old_theme();
-            const Theme& new_theme = m_transition_ctrl.ripple_new_theme();
 
-            if (!dib_realloc && (native_bgra != nullptr || m_framebuffer.size() == fb_bytes)) {
+            // 正常切换直接 0.2ms 拷贝已有干净的 target_fb；仅在连切打断 / 刚关闭浮层 / DIB 重分配时重绘旧主题快照
+            if (!m_ripple_need_clean_old_fb && !dib_realloc &&
+                (native_bgra != nullptr || m_framebuffer.size() == fb_bytes)) {
                 m_ripple_old_fb.assign(target_fb, target_fb + fb_bytes);
             } else {
                 m_ripple_old_fb.assign(fb_bytes, 0);
@@ -19264,7 +20086,9 @@ void Window::render_frame(bool force_full_present) {
                 if (native_bgra) m_renderer->render_to_bgra8(m_ripple_old_fb.data());
                 else m_renderer->render_to_rgba8(m_ripple_old_fb.data());
             }
+            m_ripple_need_clean_old_fb = false;
 
+            // 干净渲染新主题快照，并让 m_renderer 的 DirtyTracker 与 m_ripple_new_fb 保持同步
             m_ripple_new_fb.assign(fb_bytes, 0);
             std::array<uint32_t, 16> new_mica_grid{};
             const bool new_mica = MaterialPainter::sample_window_backdrop(
@@ -19280,21 +20104,92 @@ void Window::render_frame(bool force_full_present) {
             m_renderer->end_frame();
             if (native_bgra) m_renderer->render_to_bgra8(m_ripple_new_fb.data());
             else m_renderer->render_to_rgba8(m_ripple_new_fb.data());
+            if (m_renderer->has_atlas_overflowed()) {
+                request_redraw();
+            }
 
             std::memcpy(target_fb, m_ripple_old_fb.data(), fb_bytes);
             m_ripple_snap_w = w;
             m_ripple_snap_h = h;
             m_ripple_prev_radius_px = 0.0f;
             force_full_present = true;
+        } else {
+            const bool scene_dirty =
+                external_redraw || focus_changed ||
+                m_root_render_box->needs_layout() || m_root_render_box->child_needs_layout() ||
+                m_root_render_box->needs_paint() || m_root_render_box->child_needs_paint() ||
+                m_overlay_manager.needs_redraw() ||
+                (m_titlebar_center_box && (m_titlebar_center_box->needs_paint() ||
+                                           m_titlebar_center_box->child_needs_paint() ||
+                                           m_titlebar_center_box->needs_layout() ||
+                                           m_titlebar_center_box->child_needs_layout()));
+            if (scene_dirty) {
+                if (m_root_render_box->needs_layout() || m_root_render_box->child_needs_layout()) {
+                    m_root_render_box->layout(BoxConstraints::tight(client_sz));
+                }
+                if (m_event_dispatcher.mouse_tracker().is_mouse_connected()) {
+                    m_event_dispatcher.refresh_hover_after_frame(m_root_render_box.get());
+                }
+                m_root_render_box->clear_dirty_recursive();
+                if (m_titlebar_center_box) m_titlebar_center_box->clear_dirty_recursive();
+
+                // 增量刷新 m_ripple_new_fb：不调用 resize，直接复用 DirtyTracker 仅重光栅脏瓦片
+                std::array<uint32_t, 16> new_mica_grid{};
+                const bool new_mica = MaterialPainter::sample_window_backdrop(
+                    m_backdrop, new_theme.is_dark, focus_progress, monitor_uv, false, new_mica_grid);
+                m_renderer->set_mica_backdrop(new_mica, new_mica_grid);
+                m_renderer->begin_frame();
+                {
+                    PaintContext ctx(m_renderer.get(), scale, m_pixel_snapping_enabled);
+                    ThemeScopeGuard new_scope(new_theme);
+                    paint_scene(ctx, sz, client_sz, tb_h, new_mica);
+                }
+                m_renderer->end_frame();
+                if (native_bgra) m_renderer->render_to_bgra8(m_ripple_new_fb.data());
+                else m_renderer->render_to_rgba8(m_ripple_new_fb.data());
+                if (m_renderer->has_atlas_overflowed()) {
+                    request_redraw();
+                }
+
+                const auto& stats = m_renderer->get_last_frame_stats();
+                if (stats.dirty_tiles > 0 &&
+                    m_renderer->get_last_dirty_bounds(sd_x, sd_y, sd_w, sd_h) &&
+                    sd_w > 0u && sd_h > 0u) {
+                    has_scene_dirty_rect = true;
+
+                    // 若脏区有任何角落在当前水波纹内圆之外，同步局部刷新 m_ripple_old_fb（不破坏 DirtyTracker）
+                    const float r_in_sq = r_curr_inner * r_curr_inner;
+                    auto corner_outside = [&](float px, float py) noexcept -> bool {
+                        const float dx = px - cx;
+                        const float dy = py - cy;
+                        return (dx * dx + dy * dy) > r_in_sq;
+                    };
+                    const float rx0_f = static_cast<float>(sd_x);
+                    const float ry0_f = static_cast<float>(sd_y);
+                    const float rx1_f = static_cast<float>(sd_x + sd_w);
+                    const float ry1_f = static_cast<float>(sd_y + sd_h);
+                    if (corner_outside(rx0_f, ry0_f) || corner_outside(rx1_f, ry0_f) ||
+                        corner_outside(rx0_f, ry1_f) || corner_outside(rx1_f, ry1_f)) {
+                        std::array<uint32_t, 16> old_mica_grid{};
+                        const bool old_mica = MaterialPainter::sample_window_backdrop(
+                            m_backdrop, old_theme.is_dark, focus_progress, monitor_uv, false, old_mica_grid);
+                        // 注意：绝不调用 set_mica_backdrop(old_mica)，否则会触发 m_dirty_tracker.reset() 导致下一帧退化为全屏重光栅！
+                        m_renderer->begin_frame();
+                        {
+                            PaintContext ctx(m_renderer.get(), scale, m_pixel_snapping_enabled);
+                            ThemeScopeGuard old_scope(old_theme);
+                            paint_scene(ctx, sz, client_sz, tb_h, old_mica);
+                        }
+                        // 注意：绝不调用 m_renderer->end_frame()，免除全屏分箱/哈希并保持 DirtyTracker 与 m_ripple_new_fb 同步
+                        m_renderer->render_region_with_mica(
+                            m_ripple_old_fb.data(), sd_x, sd_y, sd_w, sd_h,
+                            native_bgra != nullptr, old_mica, old_mica_grid);
+                    }
+                }
+            }
         }
 
-        const float r_curr = m_transition_ctrl.ripple_radius() * scale;
-        const Vec2 origin = m_transition_ctrl.ripple_origin();
-        const float cx = origin.x * scale;
-        const float cy = origin.y * scale;
         const float r_prev_inner = std::max(0.0f, m_ripple_prev_radius_px - 1.5f);
-        const float r_curr_inner = std::max(0.0f, r_curr - 1.0f);
-        const float r_curr_outer = r_curr + 1.0f;
 
         const int32_t y0 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(cy - r_curr_outer)), 0, static_cast<int32_t>(h));
         const int32_t y1 = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(cy + r_curr_outer)), 0, static_cast<int32_t>(h));
@@ -19378,6 +20273,47 @@ void Window::render_frame(bool force_full_present) {
             }
         }
 
+        // 若本帧场景局部变化（开关滑块/菜单收起/悬停等），按当前水波纹圆同步重合成脏矩形
+        int32_t pres_x0 = x0_all;
+        int32_t pres_y0 = y0;
+        int32_t pres_x1 = x1_all;
+        int32_t pres_y1 = y1;
+        if (has_scene_dirty_rect) {
+            const int32_t dx0 = std::clamp<int32_t>(static_cast<int32_t>(sd_x), 0, static_cast<int32_t>(w));
+            const int32_t dy0 = std::clamp<int32_t>(static_cast<int32_t>(sd_y), 0, static_cast<int32_t>(h));
+            const int32_t dx1 = std::clamp<int32_t>(static_cast<int32_t>(sd_x + sd_w), dx0, static_cast<int32_t>(w));
+            const int32_t dy1 = std::clamp<int32_t>(static_cast<int32_t>(sd_y + sd_h), dy0, static_cast<int32_t>(h));
+            for (int32_t y = dy0; y < dy1; ++y) {
+                const float dy = (static_cast<float>(y) + 0.5f) - cy;
+                const float dy2 = dy * dy;
+                const size_t row_byte = static_cast<size_t>(y) * w * 4u;
+                uint8_t* dst_row = target_fb + row_byte;
+                const uint8_t* old_row = m_ripple_old_fb.data() + row_byte;
+                const uint8_t* new_row = m_ripple_new_fb.data() + row_byte;
+                for (int32_t x = dx0; x < dx1; ++x) {
+                    const float dx = (static_cast<float>(x) + 0.5f) - cx;
+                    const float dist = std::sqrt(dx * dx + dy2);
+                    const float cov = std::clamp(0.5f + (r_curr - dist), 0.0f, 1.0f);
+                    const size_t off = static_cast<size_t>(x) * 4u;
+                    if (cov >= 0.999f) {
+                        std::memcpy(dst_row + off, new_row + off, 4u);
+                    } else if (cov <= 0.001f) {
+                        std::memcpy(dst_row + off, old_row + off, 4u);
+                    } else {
+                        blend_edge_px(dst_row + off, old_row + off, new_row + off, cov);
+                    }
+                }
+            }
+            if (pres_x1 <= pres_x0 || pres_y1 <= pres_y0) {
+                pres_x0 = dx0; pres_y0 = dy0; pres_x1 = dx1; pres_y1 = dy1;
+            } else {
+                pres_x0 = std::min(pres_x0, dx0);
+                pres_y0 = std::min(pres_y0, dy0);
+                pres_x1 = std::max(pres_x1, dx1);
+                pres_y1 = std::max(pres_y1, dy1);
+            }
+        }
+
         m_ripple_prev_radius_px = r_curr;
         m_transition_ctrl.settle_completed_transitions();
 
@@ -19398,20 +20334,19 @@ void Window::render_frame(bool force_full_present) {
             if (force_full_present) {
                 if (native_bgra) m_platform_window->present_native_bgra8_region(w, h, 0, 0, w, h);
                 else m_platform_window->present_rgba8(m_framebuffer.data(), w, h);
-            } else if (x1_all > x0_all && y1 > y0) {
+            } else if (pres_x1 > pres_x0 && pres_y1 > pres_y0) {
                 if (native_bgra) {
                     m_platform_window->present_native_bgra8_region(
                         w, h,
-                        static_cast<uint32_t>(x0_all), static_cast<uint32_t>(y0),
-                        static_cast<uint32_t>(x1_all - x0_all), static_cast<uint32_t>(y1 - y0));
+                        static_cast<uint32_t>(pres_x0), static_cast<uint32_t>(pres_y0),
+                        static_cast<uint32_t>(pres_x1 - pres_x0), static_cast<uint32_t>(pres_y1 - pres_y0));
                 } else {
                     m_platform_window->present_rgba8_region(
                         m_framebuffer.data(), w, h,
-                        static_cast<uint32_t>(x0_all), static_cast<uint32_t>(y0),
-                        static_cast<uint32_t>(x1_all - x0_all), static_cast<uint32_t>(y1 - y0));
+                        static_cast<uint32_t>(pres_x0), static_cast<uint32_t>(pres_y0),
+                        static_cast<uint32_t>(pres_x1 - pres_x0), static_cast<uint32_t>(pres_y1 - pres_y0));
                 }
             }
-            request_redraw();
         }
         return;
     } else if (!m_ripple_old_fb.empty() || !m_ripple_new_fb.empty()) {
@@ -19420,8 +20355,12 @@ void Window::render_frame(bool force_full_present) {
         m_ripple_snap_w = 0;
         m_ripple_snap_h = 0;
         m_ripple_prev_radius_px = 0.0f;
+        m_ripple_need_clean_old_fb = false;
+        m_renderer->resize(w, h);
+        force_full_present = true;
     }
 
+    m_ripple_need_clean_old_fb = false;
     record_scene_primitives(sz, scale);
     if (m_is_closed || m_pending_close || !m_renderer || !m_platform_window) {
         return;
@@ -19704,7 +20643,15 @@ void Window::handle_platform_event(const PlatformEvent& pe_in) {
 
     const float tb_h = titlebar_height();
     if (!m_overlay_manager.has_modal_overlay()) {
-        if (route_titlebar_event(pe, tb_h)) return;
+        if (route_titlebar_event(pe, tb_h)) {
+            // 点击标题栏空白处或窗口按钮（非居中标题栏控件区）时，文本编辑框立即失焦
+            if (pe.type == PlatformEventType::PointerDown) {
+                if (RenderBox* cur = m_focus_manager.focused_node(); cur && cur->as_text_input_client()) {
+                    m_focus_manager.clear_focus();
+                }
+            }
+            return;
+        }
     }
 
     const Vec2 client_pos{pe.position.x - m_popup_content_pad, pe.position.y - tb_h - m_popup_content_pad};
@@ -19762,16 +20709,36 @@ void Window::handle_platform_event(const PlatformEvent& pe_in) {
         }
         case PlatformEventType::PointerDown: {
             // 独立 OS 浮窗外部点击自动关闭（点击宿主窗口任意位置均视为浮窗外部）
+            // 左键关闭浮窗后吞掉事件防误触；右键关闭旧浮窗后继续向下派发，使表格/列表右键切行可一步弹出新菜单
+            bool dismissed_popup = false;
             if (dismiss_auto_os_popups()) {
-                return;
+                dismissed_popup = true;
             }
             // 浮层外部点击自动关闭与模态遮罩判定
-            if (m_overlay_manager.has_active_overlay()) {
+            if (!dismissed_popup && m_overlay_manager.has_active_overlay()) {
                 if (m_overlay_manager.process_outside_clicks_on_down(pe.position)) {
                     request_redraw();
                     if (m_platform_window) m_platform_window->invalidate();
-                    return;
+                    dismissed_popup = true;
                 }
+            }
+            if (dismissed_popup && pe.button != PointerButton::Secondary) {
+                // 关闭浮窗的同时，如果点击位置不在当前聚焦的文本编辑框内，则让编辑框立即失焦
+                if (RenderBox* cur = m_focus_manager.focused_node(); cur && cur->as_text_input_client()) {
+                    HitTestResult blur_hit = m_event_dispatcher.perform_hit_test(
+                        m_root_render_box.get(), client_pos, pe.device_kind);
+                    bool hit_cur = false;
+                    for (const auto& entry : blur_hit.path()) {
+                        if (entry.target == cur) {
+                            hit_cur = true;
+                            break;
+                        }
+                    }
+                    if (!hit_cur) {
+                        m_focus_manager.clear_focus();
+                    }
+                }
+                return;
             }
 
             // 按下节点焦点转移 (兼容 Overlay 与主树同一 HitTest 路径；命中不可聚焦浮层控件如选区水滴手柄时不清除现有焦点)
@@ -20741,7 +21708,7 @@ void RenderRouterView::rebuild_page(RouteDirection dir, bool animate) {
     m_active_transition = tr;
     m_active_direction = dir;
 
-    if (animate && tr != RouteTransition::None && m_transition_duration > 0.005f) {
+    if (animate && MotionSettings::animations_enabled() && tr != RouteTransition::None && m_transition_duration > 0.005f) {
         m_anim.set_duration(m_transition_duration);
         m_anim.reset();
         m_anim.forward(0.0f);
@@ -21897,6 +22864,10 @@ float RenderDecoratedBox::resolve_effective_corner_radius() const noexcept {
 }
 
 void RenderDecoratedBox::paint(PaintContext& context) {
+    if (m_data.pointer_reveal && !is_repaint_boundary()) {
+        set_repaint_boundary(true);
+    }
+    const size_t pre_prims = context.recorded_primitive_count();
     const Rect base_rect = bounds();
     const float effective_r = resolve_effective_corner_radius();
     const BoxPaintResult res = active_style().paint_background(
@@ -21920,6 +22891,9 @@ void RenderDecoratedBox::paint(PaintContext& context) {
     }
     if (m_data.clip_content) {
         context.pop_clip();
+    }
+    if (m_data.pointer_reveal) {
+        context.register_local_widget_repaint(this, base_rect, pre_prims, context.recorded_primitive_count());
     }
 }
 
@@ -22107,7 +23081,8 @@ void FluentBoxStyle::set_tactile_press(bool enabled, float press_scale, float ti
 }
 
 void FluentBoxStyle::on_pointer_enter(const BoxData& data, StyleHost& host) {
-    if (data.pointer_reveal || (data.theme_card && data.has_on_click)) {
+    const bool reveal_on = data.pointer_reveal && MotionSettings::effective_pointer_reveal_enabled();
+    if (reveal_on || (data.theme_card && data.has_on_click)) {
         m_hover_spring.rebind(m_hover_spring.value(), m_hover_spring.velocity(), 1.0f);
         m_has_hover_tick = false;
         host.request_paint();
@@ -22119,15 +23094,27 @@ void FluentBoxStyle::on_pointer_enter(const BoxData& data, StyleHost& host) {
 }
 
 void FluentBoxStyle::on_pointer_hover(PointF local_pos, Vec2 box_size, const BoxData& data, StyleHost& host) {
-    if (data.pointer_reveal) {
+    bool dirty = false;
+    if (data.pointer_reveal && MotionSettings::effective_pointer_reveal_enabled()) {
         if (m_hover_spring.target() < 0.5f) {
             m_hover_spring.rebind(m_hover_spring.value(), m_hover_spring.velocity(), 1.0f);
             m_has_hover_tick = false;
+            dirty = true;
         }
-        host.request_paint();
+        if (!m_has_last_reveal_pos ||
+            std::abs(local_pos.x - m_last_reveal_pos.x) >= 1.5f ||
+            std::abs(local_pos.y - m_last_reveal_pos.y) >= 1.5f) {
+            m_has_last_reveal_pos = true;
+            m_last_reveal_pos = local_pos;
+            dirty = true;
+        }
     }
     if (m_tactile_press.enabled()) {
-        m_tactile_press.on_move(local_pos, box_size);
+        if (m_tactile_press.on_move(local_pos, box_size)) {
+            dirty = true;
+        }
+    }
+    if (dirty) {
         host.request_paint();
     }
 }
@@ -22147,6 +23134,7 @@ void FluentBoxStyle::on_pointer_up(const BoxData& /*data*/, StyleHost& host) {
 }
 
 void FluentBoxStyle::on_pointer_exit(const BoxData& data, StyleHost& host) {
+    m_has_last_reveal_pos = false;
     if (data.pointer_reveal || (data.theme_card && data.has_on_click)) {
         m_hover_spring.rebind(m_hover_spring.value(), m_hover_spring.velocity(), 0.0f);
         m_has_hover_tick = false;
@@ -22165,6 +23153,7 @@ void FluentBoxStyle::on_pointer_cancel(const BoxData& data, StyleHost& host) {
 void FluentBoxStyle::reset_hover() {
     m_hover_spring.reset(0.0f);
     m_has_hover_tick = false;
+    m_has_last_reveal_pos = false;
 }
 
 BoxPaintResult FluentBoxStyle::paint_background(
@@ -22274,7 +23263,7 @@ BoxPaintResult FluentBoxStyle::paint_background(
     }
 
     // Fluent 2 原生指针跟随柔光 Reveal（仅在悬停时柔和点亮表面与边框，零抖动）
-    if (data.pointer_reveal && hover_k > 0.005f) {
+    if (data.pointer_reveal && theme.resolve_pointer_reveal(std::nullopt) && hover_k > 0.005f) {
         const float radius = std::clamp(std::max(paint_rect.width(), paint_rect.height()) * 0.55f, 90.0f, 180.0f);
         const Color surf_glow = theme.is_dark
             ? Color{1.0f, 1.0f, 1.0f, 0.045f * hover_k}
@@ -23062,11 +24051,16 @@ void RenderButton::perform_layout() {
 }
 
 void RenderButton::paint(PaintContext& context) {
+    if (!is_repaint_boundary()) {
+        set_repaint_boundary(true);
+    }
+    const size_t pre_prims = context.recorded_primitive_count();
     if (!m_style) {
         m_style = StyleRegistry::create<IButtonStyle, FluentButtonStyle>();
     }
     m_style->paint(context, bounds(), m_data, effective_state(), m_style_config,
                    ThemeContext::current(), material_override(), m_child_box.get(), *this);
+    context.register_local_widget_repaint(this, bounds(), pre_prims, context.recorded_primitive_count());
 }
 
 void RenderButton::apply_custom_overrides(std::optional<Color> bg,
@@ -23789,8 +24783,8 @@ void FluentButtonStyle::on_event(const ButtonStyleEvent& ev,
                 }
                 if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) &&
                     (!m_reveal_active ||
-                     std::abs(m_reveal_pos.x - ev.local_pos.x) > 0.01f ||
-                     std::abs(m_reveal_pos.y - ev.local_pos.y) > 0.01f)) {
+                     std::abs(m_reveal_pos.x - ev.local_pos.x) >= 1.5f ||
+                     std::abs(m_reveal_pos.y - ev.local_pos.y) >= 1.5f)) {
                     m_reveal_active = true;
                     m_reveal_pos = ev.local_pos;
                     need_paint = true;
@@ -23815,7 +24809,7 @@ void FluentButtonStyle::on_event(const ButtonStyleEvent& ev,
         case ButtonStyleEvent::Kind::PressDown:
             if (!state.is_disabled && !state.is_loading) {
                 m_tactile_press.on_down(ev.local_pos, ev.bounds_size);
-                if (cfg.enable_ripple) {
+                if (cfg.enable_ripple && MotionSettings::animations_enabled()) {
                     begin_ripple(ev.local_pos, ev.bounds_size, cfg, state, theme, host);
                 }
                 host.request_paint();
@@ -23828,7 +24822,7 @@ void FluentButtonStyle::on_event(const ButtonStyleEvent& ev,
             break;
 
         case ButtonStyleEvent::Kind::Activate:
-            if (!state.is_disabled && !state.is_loading && cfg.enable_ripple) {
+            if (!state.is_disabled && !state.is_loading && cfg.enable_ripple && MotionSettings::animations_enabled()) {
                 begin_ripple(Vec2{ev.bounds_size.x * 0.5f, ev.bounds_size.y * 0.5f},
                              ev.bounds_size, cfg, state, theme, host);
             }
@@ -23970,14 +24964,19 @@ void FluentButtonStyle::paint(PaintContext& context,
 
     // 1. 推进水波纹与触感按压弹簧动效
     if (m_ripple_active) {
-        const float dt = std::clamp(FrameClock::global().dt(), 1.0f / 240.0f, 0.1f);
-        const bool r_active = m_ripple_radius_tween.tick(dt);
-        const bool o_active = m_ripple_opacity_tween.tick(dt);
-        m_ripple_radius = m_ripple_radius_tween.current_value();
-        m_ripple_opacity = m_ripple_opacity_tween.current_value();
-        m_ripple_active = r_active || o_active;
-        if (m_ripple_active) {
-            host.request_paint();
+        if (!MotionSettings::animations_enabled()) {
+            m_ripple_active = false;
+            m_ripple_opacity = 0.0f;
+        } else {
+            const float dt = std::clamp(FrameClock::global().dt(), 1.0f / 240.0f, 0.1f);
+            const bool r_active = m_ripple_radius_tween.tick(dt);
+            const bool o_active = m_ripple_opacity_tween.tick(dt);
+            m_ripple_radius = m_ripple_radius_tween.current_value();
+            m_ripple_opacity = m_ripple_opacity_tween.current_value();
+            m_ripple_active = r_active || o_active;
+            if (m_ripple_active) {
+                host.request_paint();
+            }
         }
     }
     if (m_tactile_press.update()) {
@@ -27503,6 +28502,17 @@ void RenderComboBoxPopup::setup_behavior() {
 }
 
 void RenderComboBoxPopup::update_open_animation() {
+    if (!MotionSettings::animations_enabled()) {
+        if (m_closing) {
+            m_open_progress = 0.0f;
+            if (auto cb = std::move(m_on_close_finished)) {
+                cb();
+            }
+        } else {
+            m_open_progress = 1.0f;
+        }
+        return;
+    }
     const auto now = std::chrono::steady_clock::now();
     if (m_closing) {
         const float elapsed = std::chrono::duration<float>(now - m_close_start).count();
@@ -28441,6 +29451,13 @@ void FluentComboBoxStyle::update_animations(const ComboBoxInteractiveState& stat
     const auto now = std::chrono::steady_clock::now();
     const float target_open = state.is_open ? 1.0f : 0.0f;
     const float target_chevron = state.is_pressed ? 1.5f : 0.0f;
+
+    if (!MotionSettings::animations_enabled()) {
+        m_open_anim = target_open;
+        m_chevron_offset = target_chevron;
+        m_last_anim_time = now;
+        return;
+    }
 
     if (m_last_anim_time.time_since_epoch().count() == 0) {
         m_last_anim_time = now;
@@ -29833,6 +30850,14 @@ bool FluentContentDialogStyle::paint(PaintContext& ctx,
     float smoke_alpha = 1.0f;
 
     if (m_closing || state.is_closing) {
+        if (!MotionSettings::animations_enabled()) {
+            m_closing = true;
+            if (!m_close_finished) {
+                m_close_finished = true;
+                return true;
+            }
+            return false;
+        }
         if (!m_closing) {
             m_closing = true;
             m_close_start = now;
@@ -29849,6 +30874,11 @@ bool FluentContentDialogStyle::paint(PaintContext& ctx,
             m_close_finished = true;
             return true;
         }
+    } else if (!MotionSettings::animations_enabled()) {
+        scale_factor = 1.0f;
+        alpha = 1.0f;
+        smoke_alpha = 1.0f;
+        m_open_progress = 1.0f;
     } else {
         const float elapsed = std::chrono::duration<float>(now - m_open_start).count();
         const float t_scale = std::clamp(elapsed / 0.25f, 0.0f, 1.0f);
@@ -30270,9 +31300,7 @@ void RenderDataGrid::rebuild_row_order_preserve_sort() {
             return asc ? (sa < sb) : (sa > sb);
         });
     }
-    const float body_h = std::max(0.0f, size().y - header_height());
-    const float total_h = static_cast<float>(m_rows.size()) * m_style_config.row_height;
-    m_scroll.physics().set_max_scroll(std::max(0.0f, total_h - body_h));
+    update_reserved_scroll_gutters();
     mark_needs_paint();
 }
 
@@ -30403,8 +31431,8 @@ bool RenderDataGrid::step_expand_recursive(const std::vector<DataGridRow>& list,
             const std::string key = row_anim_key(r, path);
             const float cur = get_expand_anim(key, r.is_expanded());
             if (std::abs(cur - target) > 0.008f) {
-                set_expand_anim(key, cur + (target - cur) * k);
-                moving = true;
+                set_expand_anim(key, (k >= 0.999f) ? target : (cur + (target - cur) * k));
+                if (k < 0.999f) moving = true;
                 changed = true;
             } else if (cur != target) {
                 set_expand_anim(key, target);
@@ -30422,7 +31450,7 @@ bool RenderDataGrid::step_expand_animations() {
     const auto now = std::chrono::steady_clock::now();
     const float dt = std::clamp(std::chrono::duration<float>(now - m_last_expand_time).count(), 0.001f, 0.05f);
     m_last_expand_time = now;
-    const float k = 1.0f - std::exp(-dt * 18.0f);
+    const float k = MotionSettings::animations_enabled() ? (1.0f - std::exp(-dt * 18.0f)) : 1.0f;
     bool changed = false;
     std::vector<size_t> path;
     const bool moving = step_expand_recursive(m_tree_rows, path, k, changed);
@@ -30547,8 +31575,7 @@ void RenderDataGrid::flatten_tree_rows(bool preserve_selection) {
         m_row_tops.clear();
     }
 
-    const float body_h = std::max(0.0f, size().y - header_height());
-    m_scroll.physics().set_max_scroll(std::max(0.0f, total_content_height() - body_h));
+    update_reserved_scroll_gutters();
     mark_needs_paint();
 }
 
@@ -30745,14 +31772,50 @@ void RenderDataGrid::perform_layout() {
     }
     set_size(m_style->measure(m_style_config, m_constraints));
     if (!m_user_resized) compute_column_widths();
-    float body_h = std::max(0.0f, size().y - header_height());
-    float total_h = total_content_height();
-    m_scroll.physics().set_viewport_extent(body_h);
-    m_scroll.physics().set_max_scroll(std::max(0.0f, total_h - body_h));
-    update_hscroll_bounds();
+    update_reserved_scroll_gutters();
+}
+
+void RenderDataGrid::update_reserved_scroll_gutters() noexcept {
+    const float full_body_w = std::max(1.0f, size().x - 2.0f);
+    const float full_body_h = std::max(0.0f, size().y - header_height() - 2.0f);
+    const float total_h = total_content_height();
+
+    auto vis_cols = visible_col_indices();
+    float total_w = 0.0f;
+    for (size_t c : vis_cols) {
+        total_w += (c < m_col_widths.size()) ? m_col_widths[c] : 120.0f;
+    }
+    m_total_col_width = total_w;
+
+    m_reserved_right = 0.0f;
+    m_reserved_bottom = 0.0f;
+    if (m_style_config.scrollbar_mode == ScrollBarLayoutMode::ReserveSpace) {
+        constexpr float kGutter = WinUIScrollBar::kTrackWidth + WinUIScrollBar::kRightMargin + 2.0f;
+        bool need_v = (total_h > full_body_h + 0.5f);
+        bool need_h = (total_w > full_body_w + 0.5f);
+        if (need_v && !need_h && (total_w > std::max(1.0f, full_body_w - kGutter) + 0.5f)) {
+            need_h = true;
+        }
+        if (need_h && !need_v && (total_h > std::max(0.0f, full_body_h - kGutter) + 0.5f)) {
+            need_v = true;
+        }
+        m_reserved_right = need_v ? kGutter : 0.0f;
+        m_reserved_bottom = need_h ? kGutter : 0.0f;
+    }
+
+    const float eff_w = std::max(1.0f, full_body_w - m_reserved_right);
+    const float eff_h = std::max(0.0f, full_body_h - m_reserved_bottom);
+    m_scroll.physics().set_viewport_extent(eff_h);
+    m_scroll.physics().set_max_scroll(std::max(0.0f, total_h - eff_h));
+    m_hscroll.set_viewport_extent(eff_w);
+    m_hscroll.set_max_scroll(std::max(0.0f, total_w - eff_w));
 }
 
 void RenderDataGrid::paint(PaintContext& ctx) {
+    if (!is_repaint_boundary()) {
+        set_repaint_boundary(true);
+    }
+    const size_t pre_prims = ctx.recorded_primitive_count();
     const bool anim_exp_changed = step_expand_animations();
     if (anim_exp_changed) {
         flatten_tree_rows(true);
@@ -30843,10 +31906,54 @@ void RenderDataGrid::paint(PaintContext& ctx) {
         .scroll_x = m_hscroll.offset(),
         .max_scroll_x = m_hscroll.max_scroll(),
         .total_content_width = m_total_col_width,
-        .hscrollbar = &m_hbar
+        .hscrollbar = &m_hbar,
+        .reserved_right = m_reserved_right,
+        .reserved_bottom = m_reserved_bottom
     };
 
     m_style->paint(ctx, size(), m_style_config, state, ThemeContext::current(), *this);
+    ctx.register_local_widget_repaint(this, bounds(), pre_prims, ctx.recorded_primitive_count());
+}
+
+bool RenderDataGrid::take_local_dirty_rect_logical(Rect& out_local_rect) noexcept {
+    if (!m_has_hover_only_dirty) return false;
+    m_has_hover_only_dirty = false;
+    const Rect body_vp = body_rect();
+    if (body_vp.is_empty()) return false;
+    const float row_h = std::max(24.0f, m_style_config.row_height);
+    auto row_y_range = [&](int vi, float& y0, float& y1) -> bool {
+        if (vi < 0 || static_cast<size_t>(vi) >= m_order.size()) return false;
+        float top = static_cast<float>(vi) * row_h;
+        float h = row_h;
+        if (!m_row_tops.empty() && static_cast<size_t>(vi) < m_row_tops.size()) {
+            top = m_row_tops[static_cast<size_t>(vi)];
+            if (static_cast<size_t>(vi) + 1 < m_row_tops.size()) {
+                h = std::max(1.0f, m_row_tops[static_cast<size_t>(vi) + 1] - top);
+            }
+        }
+        y0 = body_vp.min_y + top - m_scroll.offset() - 2.0f;
+        y1 = body_vp.min_y + top + h - m_scroll.offset() + 2.0f;
+        return true;
+    };
+    float min_y = body_vp.max_y, max_y = body_vp.min_y;
+    float ry0 = 0.0f, ry1 = 0.0f;
+    bool any = false;
+    if (row_y_range(m_prev_hovered_vis_row, ry0, ry1)) {
+        min_y = std::min(min_y, ry0);
+        max_y = std::max(max_y, ry1);
+        any = true;
+    }
+    if (row_y_range(m_hovered_vis_row, ry0, ry1)) {
+        min_y = std::min(min_y, ry0);
+        max_y = std::max(max_y, ry1);
+        any = true;
+    }
+    if (!any) return false;
+    min_y = std::clamp(min_y, body_vp.min_y, body_vp.max_y);
+    max_y = std::clamp(max_y, min_y, body_vp.max_y);
+    if (max_y <= min_y) return false;
+    out_local_rect = Rect{body_vp.min_x, min_y, body_vp.max_x, max_y};
+    return true;
 }
 
 std::vector<size_t> RenderDataGrid::visible_col_indices() const {
@@ -30931,15 +32038,7 @@ void RenderDataGrid::compute_column_widths() {
 }
 
 void RenderDataGrid::update_hscroll_bounds() noexcept {
-    auto vis_cols = visible_col_indices();
-    float total_w = 0.0f;
-    for (size_t c : vis_cols) {
-        total_w += (c < m_col_widths.size()) ? m_col_widths[c] : 120.0f;
-    }
-    m_total_col_width = total_w;
-    const float avail_w = std::max(1.0f, size().x - 2.0f);
-    m_hscroll.set_viewport_extent(avail_w);
-    m_hscroll.set_max_scroll(std::max(0.0f, total_w - avail_w));
+    update_reserved_scroll_gutters();
 }
 
 Rect RenderDataGrid::hscroll_viewport() const noexcept {
@@ -31143,14 +32242,14 @@ void RenderDataGrid::setup_behavior() {
     auto select_body_row = [this](int hr, const KeyModifiers& mods) {
         if (hr < 0 || hr >= static_cast<int>(m_order.size())) return;
         size_t orig = m_order[static_cast<size_t>(hr)];
-        if (mods.primary_shortcut()) {
+        if (m_multi_select && mods.primary_shortcut()) {
             if (orig < m_selected_mask.size()) {
                 bool next = !m_selected_mask[orig];
                 m_selected_mask[orig] = next;
                 m_selected_count += next ? 1 : (m_selected_count > 0 ? -1 : 0);
             }
             m_selected_orig_row = static_cast<int>(orig);
-        } else if (mods.shift && m_anchor_vis_row >= 0) {
+        } else if (m_multi_select && mods.shift && m_anchor_vis_row >= 0) {
             int lo = std::min(m_anchor_vis_row, hr);
             int hi = std::max(m_anchor_vis_row, hr);
             std::fill(m_selected_mask.begin(), m_selected_mask.end(), false);
@@ -31307,10 +32406,16 @@ void RenderDataGrid::setup_behavior() {
         int hr = (hdiv >= 0) ? -1 : hit_body_row(e.local_position);
         cursor_shape = (hdiv >= 0) ? CursorShape::ResizeEW : CursorShape::Arrow;
         if (hdiv != m_hover_divider || hc != m_hovered_col || hr != m_hovered_vis_row) {
+            const bool row_hover_only = (hdiv == m_hover_divider && hc == m_hovered_col && hr != m_hovered_vis_row);
+            const int prev_hr = m_hovered_vis_row;
             m_hover_divider = hdiv;
             m_hovered_col = hc;
             m_hovered_vis_row = hr;
             mark_needs_paint();
+            if (row_hover_only) {
+                m_prev_hovered_vis_row = prev_hr;
+                m_has_hover_only_dirty = true;
+            }
         }
     };
 
@@ -31423,7 +32528,7 @@ void RenderDataGrid::setup_behavior() {
             m_drag_start_x = m_drag_cur_x = e.local_position.x;
             return;
         }
-        if (e.local_position.y > hh) {
+        if (m_multi_select && e.local_position.y > hh) {
             m_marquee_tracking = true;
             m_marquee_active = false;
             m_marquee_has_tick = false;
@@ -31493,6 +32598,216 @@ void RenderDataGrid::setup_behavior() {
         m_hbar.handle_pointer_exit();
         m_scroll.handle_pointer_cancel();
     };
+
+    on_key_event = [this](const KeyEvent& e) -> KeyEventResult {
+        if (!e.is_down() || m_order.empty()) return KeyEventResult::Ignored;
+
+        auto is_selectable = [this](size_t vi) -> bool {
+            if (vi >= m_order.size()) return false;
+            size_t orig = m_order[vi];
+            if (!m_row_visuals.empty() && orig < m_row_visuals.size() &&
+                (m_row_visuals[orig].is_group_header || m_row_visuals[orig].collapsing)) {
+                return false;
+            }
+            return true;
+        };
+
+        auto current_vis_row = [this]() -> int {
+            if (m_selected_orig_row < 0) return -1;
+            for (size_t v = 0; v < m_order.size(); ++v) {
+                if (static_cast<int>(m_order[v]) == m_selected_orig_row) return static_cast<int>(v);
+            }
+            return -1;
+        };
+
+        auto move_to_vis = [this, &is_selectable](int target_vi, int step_dir) -> bool {
+            const int n = static_cast<int>(m_order.size());
+            if (n <= 0) return false;
+            int vi = std::clamp(target_vi, 0, n - 1);
+            while (vi >= 0 && vi < n && !is_selectable(static_cast<size_t>(vi))) {
+                vi += (step_dir >= 0) ? 1 : -1;
+            }
+            if (vi < 0 || vi >= n) return false;
+            select_vis_row_single(static_cast<size_t>(vi));
+            scroll_vis_row_into_view(static_cast<size_t>(vi), false);
+            return true;
+        };
+
+        // 1. 方向键 / Home / End / PageUp / PageDown 导航
+        if (e.logical_key == LogicalKey::arrow_down) {
+            int cur = current_vis_row();
+            return move_to_vis(cur < 0 ? 0 : cur + 1, 1) ? KeyEventResult::Handled : KeyEventResult::Ignored;
+        }
+        if (e.logical_key == LogicalKey::arrow_up) {
+            int cur = current_vis_row();
+            return move_to_vis(cur < 0 ? static_cast<int>(m_order.size()) - 1 : cur - 1, -1)
+                ? KeyEventResult::Handled : KeyEventResult::Ignored;
+        }
+        if (e.logical_key == LogicalKey::home) {
+            return move_to_vis(0, 1) ? KeyEventResult::Handled : KeyEventResult::Ignored;
+        }
+        if (e.logical_key == LogicalKey::end) {
+            return move_to_vis(static_cast<int>(m_order.size()) - 1, -1)
+                ? KeyEventResult::Handled : KeyEventResult::Ignored;
+        }
+        if (e.logical_key == LogicalKey::page_down || e.logical_key == LogicalKey::page_up) {
+            const float body_h = std::max(1.0f, body_rect().height() - m_reserved_bottom);
+            const int page_rows = std::max(1, static_cast<int>(body_h / std::max(16.0f, m_style_config.row_height)));
+            int cur = current_vis_row();
+            int dir = (e.logical_key == LogicalKey::page_down) ? 1 : -1;
+            int target = (cur < 0) ? 0 : (cur + dir * page_rows);
+            return move_to_vis(target, dir) ? KeyEventResult::Handled : KeyEventResult::Ignored;
+        }
+
+        // 2. Type-Ahead 字母/数字快速首字母跳转（对齐 Windows 原生任务管理器）
+        if (!e.modifiers.ctrl && !e.modifiers.alt) {
+            char ch = 0;
+            if (e.character.size() == 1) {
+                unsigned char uc = static_cast<unsigned char>(e.character[0]);
+                if (uc >= 0x21 && uc <= 0x7E) {
+                    ch = static_cast<char>(uc);
+                }
+            }
+            if (ch == 0) {
+                uint64_t kid = e.logical_key.key_id;
+                if ((kid >= 'a' && kid <= 'z') || (kid >= 'A' && kid <= 'Z') || (kid >= '0' && kid <= '9')) {
+                    ch = static_cast<char>(kid);
+                }
+            }
+            if (ch != 0) {
+                if (jump_to_typeahead_char(ch)) {
+                    return KeyEventResult::Handled;
+                }
+            }
+        }
+        return KeyEventResult::Ignored;
+    };
+}
+
+void RenderDataGrid::select_vis_row_single(size_t vis_row) {
+    if (vis_row >= m_order.size()) return;
+    const size_t orig = m_order[vis_row];
+    if (orig >= m_selected_mask.size()) return;
+    if (!m_row_visuals.empty() && orig < m_row_visuals.size() &&
+        (m_row_visuals[orig].is_group_header || m_row_visuals[orig].collapsing)) {
+        return;
+    }
+    std::fill(m_selected_mask.begin(), m_selected_mask.end(), false);
+    m_selected_mask[orig] = true;
+    m_selected_count = 1;
+    m_selected_orig_row = static_cast<int>(orig);
+    if (m_style) m_style->on_selection_changed(*this);
+    mark_needs_paint();
+    if (m_on_row_selected) m_on_row_selected(orig);
+}
+
+void RenderDataGrid::scroll_vis_row_into_view(size_t vis_row, bool center_if_far) noexcept {
+    if (vis_row >= m_order.size()) return;
+    const float body_h = std::max(0.0f, body_rect().height() - m_reserved_bottom);
+    if (body_h <= 1.0f) return;
+    const float top = row_top_y(vis_row);
+    const float bot = row_bottom_y(vis_row);
+    const float cur = m_scroll.offset();
+    const float max_s = std::max(0.0f, total_content_height() - body_h);
+    if (top >= cur && bot <= cur + body_h) return;
+
+    float target = cur;
+    if (center_if_far) {
+        target = std::max(0.0f, top - body_h * 0.25f);
+    } else if (top < cur) {
+        target = top;
+    } else {
+        target = bot - body_h;
+    }
+    m_scroll.physics().jump_to(std::clamp(target, 0.0f, max_s));
+    mark_needs_paint();
+}
+
+bool RenderDataGrid::jump_to_typeahead_char(char ch) {
+    if (m_order.empty()) return false;
+    auto to_lower_ch = [](char c) noexcept -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    const char low_ch = to_lower_ch(ch);
+    const auto now = std::chrono::steady_clock::now();
+    const bool expired = m_typeahead_buf.empty() ||
+                         std::chrono::duration_cast<std::chrono::milliseconds>(now - m_typeahead_time).count() > 750;
+    m_typeahead_time = now;
+
+    bool cycle_same_single = false;
+    if (expired) {
+        m_typeahead_buf.assign(1, low_ch);
+    } else if (m_typeahead_buf.size() == 1 && m_typeahead_buf[0] == low_ch) {
+        // 连续按同一个字母（例如连续按 k），循环跳到下一个 k 开头的行
+        cycle_same_single = true;
+    } else {
+        m_typeahead_buf.push_back(low_ch);
+    }
+
+    // 确定用于匹配的列（优先第 0 个可见列）
+    auto vis_cols = visible_col_indices();
+    const size_t match_col = vis_cols.empty() ? 0u : vis_cols[0];
+
+    int cur_vis = -1;
+    if (m_selected_orig_row >= 0) {
+        for (size_t v = 0; v < m_order.size(); ++v) {
+            if (static_cast<int>(m_order[v]) == m_selected_orig_row) {
+                cur_vis = static_cast<int>(v);
+                break;
+            }
+        }
+    }
+
+    auto row_matches = [&](size_t vi, const std::string& prefix) -> bool {
+        if (vi >= m_order.size()) return false;
+        size_t orig = m_order[vi];
+        if (!m_row_visuals.empty() && orig < m_row_visuals.size() &&
+            (m_row_visuals[orig].is_group_header || m_row_visuals[orig].collapsing)) {
+            return false;
+        }
+        if (orig >= m_rows.size() || match_col >= m_rows[orig].size()) return false;
+        const std::string& cell = m_rows[orig][match_col];
+        // 跳过前导空格
+        size_t start = 0;
+        while (start < cell.size() && (cell[start] == ' ' || cell[start] == '\t')) ++start;
+        if (cell.size() - start < prefix.size()) return false;
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            if (to_lower_ch(cell[start + i]) != prefix[i]) return false;
+        }
+        return true;
+    };
+
+    const size_t n = m_order.size();
+    // 循环查找：同字母连按从 cur_vis + 1 开始；新前缀从 cur_vis（或 0）开始
+    size_t start_vi = 0;
+    if (cycle_same_single && cur_vis >= 0) {
+        start_vi = (static_cast<size_t>(cur_vis) + 1) % n;
+    } else if (!cycle_same_single && m_typeahead_buf.size() == 1 && cur_vis >= 0 && row_matches(static_cast<size_t>(cur_vis), m_typeahead_buf)) {
+        start_vi = (static_cast<size_t>(cur_vis) + 1) % n;
+    }
+
+    auto find_from = [&](const std::string& prefix, size_t from) -> int {
+        for (size_t step = 0; step < n; ++step) {
+            size_t vi = (from + step) % n;
+            if (row_matches(vi, prefix)) return static_cast<int>(vi);
+        }
+        return -1;
+    };
+
+    int hit = find_from(m_typeahead_buf, start_vi);
+    if (hit < 0 && m_typeahead_buf.size() > 1) {
+        // 多字符前缀未命中时回退到单字符匹配（类似 Explorer 行为）
+        m_typeahead_buf.assign(1, low_ch);
+        size_t fb_start = (cur_vis >= 0) ? ((static_cast<size_t>(cur_vis) + 1) % n) : 0;
+        hit = find_from(m_typeahead_buf, fb_start);
+    }
+
+    if (hit >= 0) {
+        select_vis_row_single(static_cast<size_t>(hit));
+        scroll_vis_row_into_view(static_cast<size_t>(hit), true);
+        return true;
+    }
+    return false;
 }
 
 } // namespace ktui
@@ -31678,7 +32993,7 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
     if (state.primary_vis_row >= 0) {
         const size_t p_idx = static_cast<size_t>(state.primary_vis_row);
         float target_y = has_row_tops ? (*state.row_tops)[p_idx] : static_cast<float>(p_idx) * row_h;
-        if (!m_sel_anim_init || state.expand_anim_active) {
+        if (!m_sel_anim_init || state.expand_anim_active || !MotionSettings::animations_enabled()) {
             m_sel_anim_y = target_y;
             m_sel_anim_init = true;
             m_has_sel_time = false;
@@ -31849,12 +33164,18 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
 
     // 2. O(1)/O(log N) 视口虚拟化数据行绘制
     Rect body_vp = state.body_rect;
+    Rect content_vp = Rect::from_xywh(
+        body_vp.min_x,
+        body_vp.min_y,
+        std::max(0.0f, body_vp.width() - state.reserved_right),
+        std::max(0.0f, body_vp.height() - state.reserved_bottom));
     float scroll_y = state.scroll ? std::round(state.scroll->offset()) : 0.0f;
     if (state.scroll) {
-        ScrollableController::push_feathered_clip(
-            ctx, body_vp, 4.0f, state.scroll->physics(), config.edge_feather, config.feather_size);
+        ScrollableController::push_feathered_clip_2d(
+            ctx, content_vp, 4.0f, state.scroll->physics(), state.scroll_x, state.max_scroll_x,
+            config.edge_feather, config.feather_size);
     } else {
-        ctx.push_clip(body_vp, 4.0f);
+        ctx.push_clip(content_vp, 4.0f);
     }
 
     size_t first = 0;
@@ -32027,11 +33348,16 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
     ctx.pop_clip();
 
     if (state.scroll) {
+        const Rect vbar_vp = Rect::from_xywh(
+            body_vp.min_x,
+            body_vp.min_y,
+            body_vp.width(),
+            std::max(0.0f, body_vp.height() - state.reserved_bottom));
         ctx.push_clip(body_vp, 4.0f);
         float total_h = (state.total_content_height > 0.0f)
             ? state.total_content_height
             : static_cast<float>(state.rows.size()) * row_h;
-        state.scroll->paint_scrollbar(ctx, body_vp, total_h, theme);
+        state.scroll->paint_scrollbar(ctx, vbar_vp, total_h, theme);
         ctx.pop_clip();
     }
 
@@ -32947,7 +34273,7 @@ float FluentExpanderStyle::header_height(const ExpanderData& data,
 
 void FluentExpanderStyle::sync_expanded(bool expanded, bool immediate, StyleHost& host) {
     m_target_expanded = expanded;
-    if (immediate) {
+    if (immediate || !MotionSettings::animations_enabled()) {
         m_expand_anim = expanded ? 1.0f : 0.0f;
         m_anim_time = {};
     } else {
@@ -32958,6 +34284,14 @@ void FluentExpanderStyle::sync_expanded(bool expanded, bool immediate, StyleHost
 
 void FluentExpanderStyle::update_animation(StyleHost& host) {
     float target = m_target_expanded ? 1.0f : 0.0f;
+    if (!MotionSettings::animations_enabled()) {
+        if (m_expand_anim != target) {
+            m_expand_anim = target;
+            m_anim_time = {};
+            host.request_layout();
+        }
+        return;
+    }
     if (std::abs(m_expand_anim - target) <= 0.004f) {
         if (m_expand_anim != target) {
             m_expand_anim = target;
@@ -34225,8 +35559,8 @@ void FluentHyperlinkButtonStyle::on_event(const HyperlinkButtonStyleEvent& ev,
                 }
                 if (theme.resolve_pointer_reveal(cfg.enable_pointer_reveal) &&
                     (!m_reveal_active ||
-                     std::abs(m_reveal_pos.x - ev.local_pos.x) > 0.01f ||
-                     std::abs(m_reveal_pos.y - ev.local_pos.y) > 0.01f)) {
+                     std::abs(m_reveal_pos.x - ev.local_pos.x) >= 1.5f ||
+                     std::abs(m_reveal_pos.y - ev.local_pos.y) >= 1.5f)) {
                     m_reveal_active = true;
                     m_reveal_pos = ev.local_pos;
                     need_paint = true;
@@ -36861,13 +38195,14 @@ void FluentMenuBarStyle::paint(PaintContext& ctx,
         m_last_anim_time = now;
         m_has_anim_time = true;
 
-        if (!m_pill_init) {
+        if (!m_pill_init || !MotionSettings::animations_enabled()) {
             m_pill_x = tr.min_x;
             m_pill_y = tr.min_y;
             m_pill_w = tr.width();
             m_pill_h = tr.height();
             m_pill_alpha = 1.0f;
             m_pill_init = true;
+            if (!MotionSettings::animations_enabled()) m_has_anim_time = false;
         } else {
             float k = 1.0f - std::exp(-dt * 26.0f);
             if (std::abs(m_pill_x - tr.min_x) > 0.15f || std::abs(m_pill_y - tr.min_y) > 0.15f ||
@@ -36891,18 +38226,24 @@ void FluentMenuBarStyle::paint(PaintContext& ctx,
             }
         }
     } else if (m_pill_alpha > 0.01f) {
-        auto now = std::chrono::steady_clock::now();
-        float dt = m_has_anim_time
-            ? std::clamp(std::chrono::duration<float>(now - m_last_anim_time).count(), 0.001f, 0.05f)
-            : (1.0f / 60.0f);
-        m_last_anim_time = now;
-        m_has_anim_time = true;
-        m_pill_alpha *= std::exp(-dt * 22.0f);
-        if (m_pill_alpha < 0.01f) {
+        if (!MotionSettings::animations_enabled()) {
             m_pill_alpha = 0.0f;
             m_pill_init = false;
+            m_has_anim_time = false;
         } else {
-            animating = true;
+            auto now = std::chrono::steady_clock::now();
+            float dt = m_has_anim_time
+                ? std::clamp(std::chrono::duration<float>(now - m_last_anim_time).count(), 0.001f, 0.05f)
+                : (1.0f / 60.0f);
+            m_last_anim_time = now;
+            m_has_anim_time = true;
+            m_pill_alpha *= std::exp(-dt * 22.0f);
+            if (m_pill_alpha < 0.01f) {
+                m_pill_alpha = 0.0f;
+                m_pill_init = false;
+            } else {
+                animating = true;
+            }
         }
     } else {
         m_has_anim_time = false;
@@ -37640,9 +38981,9 @@ Vec2 FluentMenuFlyoutStyle::measure_ideal_size(
     bool has_leading_col,
     const std::vector<std::shared_ptr<RenderBox>>& custom_boxes,
     const std::vector<std::shared_ptr<RenderBox>>& trailing_boxes) const {
-    float max_w = 172.0f;
+    float max_w = 164.0f;
     float total_h = 8.0f;
-    const float leading = has_leading_col ? 26.0f : 0.0f;
+    const float leading = has_leading_col ? 24.0f : 0.0f;
 
     for (size_t i = 0; i < items.size(); ++i) {
         const auto& it = items[i];
@@ -37651,11 +38992,11 @@ Vec2 FluentMenuFlyoutStyle::measure_ideal_size(
             continue;
         }
         if (i < custom_boxes.size() && custom_boxes[i]) {
-            custom_boxes[i]->layout(BoxConstraints::loose(Vec2{320.0f, 260.0f}), true);
-            float cw = custom_boxes[i]->size().x + 20.0f;
-            float ch = (it.custom_height() > 0.0f) ? it.custom_height() : (custom_boxes[i]->size().y + 8.0f);
+            custom_boxes[i]->layout(BoxConstraints::loose(Vec2{320.0f, 240.0f}), true);
+            float cw = custom_boxes[i]->size().x + 14.0f;
+            float ch = (it.custom_height() > 0.0f) ? it.custom_height() : (custom_boxes[i]->size().y + 6.0f);
             max_w = std::max(max_w, cw);
-            total_h += std::max(28.0f, ch);
+            total_h += std::max(26.0f, ch);
             continue;
         }
         float row_h = kItemH;
@@ -37663,17 +39004,17 @@ Vec2 FluentMenuFlyoutStyle::measure_ideal_size(
         float trail_w = 0.0f;
         if (i < trailing_boxes.size() && trailing_boxes[i]) {
             trailing_boxes[i]->layout(BoxConstraints::loose(Vec2{200.0f, 60.0f}), true);
-            trail_w = trailing_boxes[i]->size().x + 20.0f;
-            row_h = std::max(kItemH, trailing_boxes[i]->size().y + 8.0f);
+            trail_w = trailing_boxes[i]->size().x + 16.0f;
+            row_h = std::max(kItemH, trailing_boxes[i]->size().y + 6.0f);
         } else if (!it.sub_items().empty()) {
-            trail_w = 24.0f;
+            trail_w = 22.0f;
         } else if (!it.shortcut().empty()) {
-            trail_w = TextMeasure::measure_width(it.shortcut(), 11.5f) + 28.0f;
+            trail_w = TextMeasure::measure_width(it.shortcut(), 11.5f) + 22.0f;
         }
-        max_w = std::max(max_w, 24.0f + leading + lw + trail_w + 16.0f);
+        max_w = std::max(max_w, 16.0f + leading + lw + trail_w + 16.0f);
         total_h += row_h;
     }
-    return Vec2{std::ceil(std::min(max_w, 360.0f)), std::ceil(total_h)};
+    return Vec2{std::ceil(std::min(max_w, 350.0f)), std::ceil(total_h)};
 }
 
 MenuFlyoutLayoutResult FluentMenuFlyoutStyle::layout(
@@ -37694,12 +39035,12 @@ MenuFlyoutLayoutResult FluentMenuFlyoutStyle::layout(
             continue;
         }
         if (i < custom_boxes.size() && custom_boxes[i]) {
-            float avail_w = std::max(40.0f, out.size.x - 20.0f);
-            custom_boxes[i]->layout(BoxConstraints{avail_w, avail_w, 0.0f, 260.0f}, true);
-            float ch = (it.custom_height() > 0.0f) ? it.custom_height() : (custom_boxes[i]->size().y + 8.0f);
-            ch = std::max(28.0f, ch);
+            float avail_w = std::max(40.0f, out.size.x - 14.0f);
+            custom_boxes[i]->layout(BoxConstraints{avail_w, avail_w, 0.0f, 240.0f}, true);
+            float ch = (it.custom_height() > 0.0f) ? it.custom_height() : (custom_boxes[i]->size().y + 6.0f);
+            ch = std::max(26.0f, ch);
             float wy = y + std::max(0.0f, (ch - custom_boxes[i]->size().y) * 0.5f);
-            custom_boxes[i]->set_offset(Vec2{10.0f, std::round(wy)});
+            custom_boxes[i]->set_offset(Vec2{7.0f, std::round(wy)});
             out.row_rects[i] = Rect::from_xywh(4.0f, y, std::max(0.0f, out.size.x - 8.0f), ch);
             y += ch;
             continue;
@@ -37707,8 +39048,8 @@ MenuFlyoutLayoutResult FluentMenuFlyoutStyle::layout(
         float row_h = kItemH;
         if (i < trailing_boxes.size() && trailing_boxes[i]) {
             trailing_boxes[i]->layout(BoxConstraints::loose(Vec2{200.0f, 60.0f}), true);
-            row_h = std::max(kItemH, trailing_boxes[i]->size().y + 8.0f);
-            float tx = out.size.x - 12.0f - trailing_boxes[i]->size().x;
+            row_h = std::max(kItemH, trailing_boxes[i]->size().y + 4.0f);
+            float tx = out.size.x - 10.0f - trailing_boxes[i]->size().x;
             float ty = y + (row_h - trailing_boxes[i]->size().y) * 0.5f;
             trailing_boxes[i]->set_offset(Vec2{std::round(tx), std::round(ty)});
         }
@@ -37759,7 +39100,7 @@ void FluentMenuFlyoutStyle::paint(PaintContext& ctx,
     FluentPopupSurface::paint_panel(ctx, theme, Rect::from_xywh(0.0f, 0.0f, size.x, anim_h), alpha);
 
     ctx.push_clip(Rect::from_xywh(4.0f, 4.0f, std::max(0.0f, size.x - 8.0f), std::max(0.0f, anim_h - 8.0f)), 4.0f);
-    const float leading = has_leading_col ? 26.0f : 0.0f;
+    const float leading = has_leading_col ? 24.0f : 0.0f;
 
     for (int i = 0; i < static_cast<int>(items.size()); ++i) {
         const size_t ui = static_cast<size_t>(i);
@@ -37789,11 +39130,11 @@ void FluentMenuFlyoutStyle::paint(PaintContext& ctx,
 
         Color tc = it.disabled() ? dis_col : text_col;
         if (has_leading_col) {
-            Rect icon_r = Rect::from_xywh(14.0f, std::round(y + (rh - 15.0f) * 0.5f), 15.0f, 15.0f);
+            Rect icon_r = Rect::from_xywh(12.0f, std::round(y + (rh - 15.0f) * 0.5f), 15.0f, 15.0f);
             if (it.is_radio()) {
                 if (it.checked()) {
-                    ctx.draw_rect(Rect::from_xywh(18.5f, std::round(y + (rh - 6.0f) * 0.5f), 6.0f, 6.0f),
-                                  accent, 3.0f, 0.0f);
+                    ctx.draw_rect(Rect::from_xywh(16.5f, std::round(y + (rh - 5.5f) * 0.5f), 5.5f, 5.5f),
+                                  accent, 2.75f, 0.0f);
                 }
             } else if (it.is_checkable() && it.checked()) {
                 static constexpr const char* kCheckSvg =
@@ -37806,11 +39147,11 @@ void FluentMenuFlyoutStyle::paint(PaintContext& ctx,
 
         Vec2 lsz = TextMeasure::measure(it.label(), 13.0f);
         ctx.draw_text(it.label(),
-                      PointF{std::round(12.0f + leading), std::round(y + (rh - lsz.y) * 0.5f)},
+                      PointF{std::round(11.0f + leading), std::round(y + (rh - lsz.y) * 0.5f)},
                       13.0f, tc);
 
         if (!it.sub_items().empty()) {
-            Rect cr = Rect::from_xywh(size.x - 24.0f, y, 16.0f, rh);
+            Rect cr = Rect::from_xywh(size.x - 22.0f, y, 15.0f, rh);
             fluent_icons::draw_centered(ctx, fluent_icons::kChevronRight, cr, 10.0f, it.disabled() ? dis_col : muted_col);
         } else if (ui < trailing_boxes.size() && trailing_boxes[ui]) {
             PaintContext::OffsetScope scope(ctx, trailing_boxes[ui]->offset());
@@ -37818,7 +39159,7 @@ void FluentMenuFlyoutStyle::paint(PaintContext& ctx,
         } else if (!it.shortcut().empty()) {
             Vec2 ssz = TextMeasure::measure(it.shortcut(), 11.5f);
             ctx.draw_text(it.shortcut(),
-                          PointF{std::round(size.x - 14.0f - ssz.x), std::round(y + (rh - ssz.y) * 0.5f)},
+                          PointF{std::round(size.x - 13.0f - ssz.x), std::round(y + (rh - ssz.y) * 0.5f)},
                           11.5f, it.disabled() ? dis_col : muted_col);
         }
     }
@@ -37987,7 +39328,45 @@ NavigationViewItem NavigationViewItem::separator() {
 
 namespace ktui {
 
+bool RenderNavigationView::take_local_dirty_rect_logical(Rect& out_local_rect) noexcept {
+    if (!m_pane_local_dirty || m_submenu_popup.is_open()) {
+        return false;
+    }
+    const NavigationPaneDisplayMode eff = compute_effective_mode(size().x);
+    if (eff == NavigationPaneDisplayMode::Top || is_overlay_pane(eff)) {
+        return false;
+    }
+    const float target_anim = m_data.is_pane_open ? 1.0f : 0.0f;
+    if (std::abs(m_pane_open_anim - target_anim) > 0.001f || m_menu_scroll_ctrl.physics().is_animating()) {
+        return false;
+    }
+    const float pane_w = std::ceil(current_pane_width(eff)) + 1.0f;
+    m_painting_pane_only = true;
+    if (m_pane_reveal_only_dirty && m_has_reveal_cursor && m_had_prev_reveal_y) {
+        constexpr float kRevealPad = 112.0f;
+        const float y0 = std::max(0.0f, std::floor(std::min(m_prev_reveal_y, m_reveal_cursor.y) - kRevealPad));
+        const float y1 = std::min(size().y, std::ceil(std::max(m_prev_reveal_y, m_reveal_cursor.y) + kRevealPad));
+        if (y1 > y0) {
+            out_local_rect = Rect::from_xywh(0.0f, y0, pane_w, y1 - y0);
+            return true;
+        }
+    }
+    out_local_rect = Rect::from_xywh(0.0f, 0.0f, pane_w, size().y);
+    return true;
+}
+
 void RenderNavigationView::paint(PaintContext& ctx) {
+    const bool pane_only = m_painting_pane_only;
+    m_painting_pane_only = false;
+    m_pane_local_dirty = false;
+    m_pane_reveal_only_dirty = false;
+    if (m_has_reveal_cursor) {
+        m_prev_reveal_y = m_reveal_cursor.y;
+        m_had_prev_reveal_y = true;
+    } else {
+        m_had_prev_reveal_y = false;
+    }
+
     update_animations();
 
     if (!m_style) {
@@ -38050,12 +39429,25 @@ void RenderNavigationView::paint(PaintContext& ctx) {
         }
     };
 
-    m_style->paint_content_area(ctx, state, tokens, theme);
+    if (!pane_only) {
+        m_style->paint_content_area(ctx, state, tokens, theme);
+    }
 
+    const size_t pre_pane_prims = ctx.recorded_primitive_count();
     if (eff == NavigationPaneDisplayMode::Top) {
         m_style->paint_top_nav(ctx, state, tokens, theme, *this);
     } else {
         m_style->paint_left_pane(ctx, state, tokens, theme, *this);
+        if (!pane_only && !is_overlay_pane(eff) && !m_submenu_popup.is_open()) {
+            const float target_anim = m_data.is_pane_open ? 1.0f : 0.0f;
+            if (std::abs(m_pane_open_anim - target_anim) <= 0.001f && !m_menu_scroll_ctrl.physics().is_animating()) {
+                ctx.register_local_widget_repaint(
+                    this,
+                    Rect::from_xywh(0.0f, 0.0f, std::ceil(pane_w) + 1.0f, size().y),
+                    pre_pane_prims,
+                    ctx.recorded_primitive_count());
+            }
+        }
     }
 }
 
@@ -38355,8 +39747,8 @@ void RenderNavigationView::setup_behavior() {
                 const bool over_nav = (e.local_position.y <= 44.0f || cb != ChromeButton::None || top_idx >= 0);
                 if (over_nav) {
                     if (!m_has_reveal_cursor ||
-                        std::abs(m_reveal_cursor.x - e.local_position.x) > 0.01f ||
-                        std::abs(m_reveal_cursor.y - e.local_position.y) > 0.01f) {
+                        std::abs(m_reveal_cursor.x - e.local_position.x) >= 1.5f ||
+                        std::abs(m_reveal_cursor.y - e.local_position.y) >= 1.5f) {
                         m_has_reveal_cursor = true;
                         m_reveal_cursor = e.local_position;
                         need_paint = true;
@@ -38395,31 +39787,41 @@ void RenderNavigationView::setup_behavior() {
         }
         bool hov_settings = (r_footer && r_idx >= 0 && r_idx < static_cast<int>(m_footer_rows.size()) &&
                              m_footer_rows[static_cast<size_t>(r_idx)].is_settings);
-        bool need_paint = (cb != m_hovered_chrome || r_idx != m_hovered_row ||
-                           r_footer != m_hovered_in_footer || hov_settings != m_settings_hovered);
-        if (need_paint) {
+        bool hover_changed = (cb != m_hovered_chrome || r_idx != m_hovered_row ||
+                              r_footer != m_hovered_in_footer || hov_settings != m_settings_hovered);
+        bool need_paint = hover_changed;
+        if (hover_changed) {
             m_hovered_chrome = cb;
             m_hovered_row = r_idx;
             m_hovered_in_footer = r_footer;
             m_settings_hovered = hov_settings;
             m_last_anim_time = std::chrono::steady_clock::now();
         }
+        bool reveal_changed = false;
         if (ThemeContext::current().resolve_pointer_reveal(m_data.enable_pointer_reveal) && !e.is_touch()) {
             const bool over_nav = (e.local_position.x <= pane_w || cb != ChromeButton::None || r_idx >= 0);
             if (over_nav) {
                 if (!m_has_reveal_cursor ||
-                    std::abs(m_reveal_cursor.x - e.local_position.x) > 0.01f ||
-                    std::abs(m_reveal_cursor.y - e.local_position.y) > 0.01f) {
+                    std::abs(m_reveal_cursor.x - e.local_position.x) >= 1.5f ||
+                    std::abs(m_reveal_cursor.y - e.local_position.y) >= 1.5f) {
                     m_has_reveal_cursor = true;
                     m_reveal_cursor = e.local_position;
+                    reveal_changed = true;
                     need_paint = true;
                 }
             } else if (m_has_reveal_cursor) {
                 m_has_reveal_cursor = false;
+                reveal_changed = true;
                 need_paint = true;
             }
         }
         if (need_paint) {
+            m_pane_local_dirty = true;
+            if (!hover_changed && reveal_changed && m_has_reveal_cursor) {
+                m_pane_reveal_only_dirty = true;
+            } else {
+                m_pane_reveal_only_dirty = false;
+            }
             mark_needs_paint();
         }
     };
@@ -38450,6 +39852,8 @@ void RenderNavigationView::setup_behavior() {
             m_last_anim_time = std::chrono::steady_clock::now();
         }
         if (was_hover || was_reveal) {
+            m_pane_local_dirty = true;
+            m_pane_reveal_only_dirty = false;
             mark_needs_paint();
         }
     };
@@ -38722,7 +40126,17 @@ void RenderNavigationView::update_animations() {
 
     // 1. 面板展开/收起动画 (200ms)
     float target_open = m_data.is_pane_open ? 1.0f : 0.0f;
-    if (std::abs(m_pane_open_anim - target_open) > 0.004f) {
+    if (!MotionSettings::animations_enabled()) {
+        if (m_pane_open_anim != target_open) {
+            m_pane_open_anim = target_open;
+            NavigationPaneDisplayMode eff = compute_effective_mode(size().x);
+            if (eff == NavigationPaneDisplayMode::Left && m_content_box) {
+                Rect body = compute_content_body_rect(size().x, size().y, eff);
+                m_content_box->layout(BoxConstraints::tight(Vec2{std::max(0.0f, body.width()), std::max(0.0f, body.height())}));
+                m_content_box->set_offset(Vec2{body.min_x, body.min_y});
+            }
+        }
+    } else if (std::abs(m_pane_open_anim - target_open) > 0.004f) {
         m_pane_open_anim += (target_open - m_pane_open_anim) * std::min(1.0f, dt * 18.0f);
         if (std::abs(m_pane_open_anim - target_open) <= 0.004f) {
             m_pane_open_anim = target_open;
@@ -38761,7 +40175,9 @@ void RenderNavigationView::update_animations() {
         for (auto& kv : m_expand_anims) {
             if (kv.first == id) {
                 found = true;
-                if (std::abs(kv.second - target) > 0.004f) {
+                if (!MotionSettings::animations_enabled()) {
+                    kv.second = target;
+                } else if (std::abs(kv.second - target) > 0.004f) {
                     kv.second += (target - kv.second) * (1.0f - std::exp(-dt * 18.0f));
                     if (std::abs(kv.second - target) <= 0.004f) kv.second = target;
                     animating = true;
@@ -39836,6 +41252,16 @@ void FluentNavigationViewStyle::reset_pill() noexcept {
 }
 
 bool FluentNavigationViewStyle::tick_visual_animations(float dt, bool settings_hovered) noexcept {
+    if (!MotionSettings::animations_enabled()) {
+        if (m_pill_initialized) {
+            m_pill_head = m_pill_target_pos;
+            m_pill_tail = m_pill_target_pos;
+            m_pill_size = m_pill_target_size;
+        }
+        m_settings_gear_angle = m_settings_spin_base + (settings_hovered ? 0.314f : 0.0f);
+        m_page_enter_progress = 1.0f;
+        return false;
+    }
     bool animating = false;
 
     if (m_pill_initialized) {
@@ -41991,6 +43417,7 @@ void RenderPivot::set_properties(std::vector<PivotItem> items,
                         float item_spacing,
                         bool equal_width,
                         bool show_divider,
+                        PivotOverflowMode overflow_mode,
                         Fn<WidgetPtr(int)> content_builder,
                         Fn<void(int)> on_selection_changed) {
     bool items_changed = (m_items.size() != items.size());
@@ -42012,6 +43439,7 @@ void RenderPivot::set_properties(std::vector<PivotItem> items,
     m_item_spacing = std::max(0.0f, item_spacing);
     m_equal_width = equal_width;
     m_show_divider = show_divider;
+    m_overflow_mode = overflow_mode;
     m_content_builder = std::move(content_builder);
     m_on_selected = std::move(on_selection_changed);
 
@@ -42046,6 +43474,7 @@ void RenderPivot::set_selected_index(int idx) {
     if (m_selected != clamped) {
         trigger_slide_anim(m_selected, clamped);
         m_selected = clamped;
+        ensure_selected_visible();
         if (m_content_builder) rebuild_active_content();
         mark_needs_layout();
     }
@@ -42059,6 +43488,7 @@ void RenderPivot::select(int idx) {
     if (clamped != m_selected) {
         trigger_slide_anim(m_selected, clamped);
         m_selected = clamped;
+        ensure_selected_visible();
         if (m_content_builder) rebuild_active_content();
         mark_needs_layout();
         if (m_on_selected) m_on_selected(m_selected);
@@ -42068,14 +43498,17 @@ void RenderPivot::select(int idx) {
 void RenderPivot::perform_layout() {
     const Theme& theme = ThemeContext::current();
     PivotData d{m_items, m_width, m_height, m_font_size, m_item_spacing, m_equal_width, m_show_divider,
-                static_cast<bool>(m_content_builder) || static_cast<bool>(m_active_content_box)};
+                static_cast<bool>(m_content_builder) || static_cast<bool>(m_active_content_box),
+                m_overflow_mode};
     if (m_style) {
         m_strip_layout = m_style->layout_strip(d, m_constraints, theme);
     } else {
         m_strip_layout = PivotStripLayout{};
         m_strip_layout.width = m_constraints.constrain_width(m_width > 0.0f ? m_width : 64.0f);
+        m_strip_layout.content_width = m_strip_layout.width;
         m_strip_layout.strip_total_h = 40.0f;
     }
+    clamp_scroll();
     const float w = m_strip_layout.width;
 
     if (m_active_content_box) {
@@ -42088,18 +43521,18 @@ void RenderPivot::perform_layout() {
         if (eff_m_h > 0.0f) {
             avail_h = std::max(0.0f, eff_m_h - content_top);
         }
+        const bool fill_h = (eff_m_h > 0.0f) ||
+            (std::isfinite(m_constraints.max_height) && m_constraints.min_height >= m_constraints.max_height - 0.5f);
         BoxConstraints cc{
-            0.0f, w,
-            0.0f, avail_h
+            w, w,
+            fill_h ? avail_h : 0.0f, avail_h
         };
         m_active_content_box->layout(cc, true);
         m_active_content_box->set_offset(Vec2{0.0f, content_top});
 
         float h = (eff_m_h > 0.0f)
             ? eff_m_h
-            : ((std::isfinite(m_constraints.max_height) && m_constraints.min_height >= m_constraints.max_height - 0.5f)
-                   ? m_constraints.max_height
-                   : (content_top + m_active_content_box->size().y));
+            : (fill_h ? m_constraints.max_height : (content_top + m_active_content_box->size().y));
         set_size(m_constraints.constrain(Vec2{w, h}));
     } else {
         float h = (m_height > 0.0f) ? std::max(m_height, m_strip_layout.strip_total_h) : m_strip_layout.strip_total_h;
@@ -42146,8 +43579,8 @@ void RenderPivot::paint(PaintContext& ctx) {
 
     if (m_style) {
         PivotData d{m_items, m_width, m_height, m_font_size, m_item_spacing, m_equal_width, m_show_divider,
-                    static_cast<bool>(m_active_content_box)};
-        PivotInteractiveState st{m_selected, m_hovered, m_pressed};
+                    static_cast<bool>(m_active_content_box), m_overflow_mode};
+        PivotInteractiveState st{m_selected, m_hovered, m_pressed, m_scroll_x};
         m_style->paint_strip(ctx, size(), d, st, m_strip_layout, theme, *this);
     }
 
@@ -42190,6 +43623,7 @@ void RenderPivot::trigger_slide_anim(int old_idx, int new_idx) noexcept {
 void RenderPivot::setup_behavior() {
     m_header_tap.allow_pointer_predicate = [this](const PointerEvent& e) {
         if (e.button != PointerButton::Primary) return false;
+        if (hit_scroll_arrow(e.local_position) != 0) return true;
         int idx = hit_item(e.local_position);
         return idx >= 0 && idx < static_cast<int>(m_items.size()) && !m_items[static_cast<size_t>(idx)].disabled();
     };
@@ -42202,6 +43636,13 @@ void RenderPivot::setup_behavior() {
         m_arena_tap_active = false;
         m_pressed = -1;
         if (e.is_touch()) m_hovered = -1;
+        int arrow = hit_scroll_arrow(e.local_position);
+        if (arrow != 0) {
+            float step = std::max(120.0f, m_strip_layout.width * 0.45f);
+            m_scroll_x = std::clamp(m_scroll_x + static_cast<float>(arrow) * step, 0.0f, max_scroll_x());
+            mark_needs_paint();
+            return;
+        }
         int idx = hit_item(e.local_position);
         if (idx >= 0 && idx < static_cast<int>(m_items.size()) && !m_items[static_cast<size_t>(idx)].disabled()) {
             select(idx);
@@ -42247,13 +43688,27 @@ void RenderPivot::setup_behavior() {
     add_recognizer(&m_swipe_drag);
 
     on_pointer_hover = [this](PointerEvent& e) {
-        int h = hit_item(e.local_position);
+        int arrow = hit_scroll_arrow(e.local_position);
+        int h = (arrow != 0) ? -1 : hit_item(e.local_position);
+        bool en = (arrow != 0) ||
+                  (h >= 0 && h < static_cast<int>(m_items.size()) && !m_items[static_cast<size_t>(h)].disabled());
+        cursor_shape = en ? CursorShape::PointingHand : CursorShape::Defer;
         if (h != m_hovered) {
             m_hovered = h;
-            bool en = (h >= 0 && h < static_cast<int>(m_items.size()) && !m_items[static_cast<size_t>(h)].disabled());
-            cursor_shape = en ? CursorShape::PointingHand : CursorShape::Defer;
             mark_needs_paint();
         }
+    };
+    on_pointer_scroll = [this](PointerEvent& e) {
+        if (!is_strip_scrollable()) return;
+        if (e.local_position.y < 0.0f || e.local_position.y > m_strip_layout.strip_total_h) return;
+        float delta = (std::abs(e.delta.x) > 0.01f) ? -e.delta.x : -e.delta.y;
+        if (std::abs(delta) < 0.01f) return;
+        float next = std::clamp(m_scroll_x + delta * 48.0f, 0.0f, max_scroll_x());
+        if (std::abs(next - m_scroll_x) > 0.1f) {
+            m_scroll_x = next;
+            mark_needs_paint();
+        }
+        e.stop_propagation();
     };
     on_pointer_exit = [this](PointerEvent&) {
         if (m_hovered != -1 || m_pressed != -1) {
@@ -42427,7 +43882,7 @@ ResolvedPivotStyle PivotStyleResolver::resolve(const Theme& theme) noexcept {
 
 float FluentPivotStyle::item_content_width(const PivotItem& it, float font_size) {
     float w = TextMeasure::measure_width(it.header(), font_size);
-    if (!it.svg_path().empty()) w += 19.0f;
+    if (!it.svg_path().empty()) w += std::round(font_size) + 6.0f;
     return w;
 }
 
@@ -42436,11 +43891,13 @@ PivotStripLayout FluentPivotStyle::layout_strip(
     const BoxConstraints& constraints,
     const Theme& /*theme*/) const {
     PivotStripLayout out;
-    const float row_h = std::max(32.0f, std::ceil(data.font_size + 18.0f));
+    // WinUI 3 PivotHeaderItem 规范：行高 >= 40dp，左右各 12dp 内边距，大气通透
+    const float row_h = std::max(40.0f, std::ceil(data.font_size + 22.0f));
+    const float item_hpad = 24.0f;
 
     float natural_w = 0.0f;
     for (size_t i = 0; i < data.items.size(); ++i) {
-        natural_w += std::ceil(item_content_width(data.items[i], data.font_size)) + 16.0f;
+        natural_w += std::ceil(item_content_width(data.items[i], data.font_size)) + item_hpad;
         if (i + 1 < data.items.size()) natural_w += data.item_spacing;
     }
 
@@ -42473,6 +43930,7 @@ PivotStripLayout FluentPivotStyle::layout_strip(
                 out.ind_spans.push_back({r.min_x + (r.width() - cw) * 0.5f, r.max_y, cw});
                 x += iw + data.item_spacing;
             }
+            out.content_width = w;
             out.strip_total_h = row_h;
             return out;
         }
@@ -42490,7 +43948,24 @@ PivotStripLayout FluentPivotStyle::layout_strip(
             out.ind_spans.push_back({r.min_x + (r.width() - cw) * 0.5f, r.max_y, cw});
             y = ry + row_h;
         }
+        out.content_width = w;
         out.strip_total_h = y;
+        return out;
+    }
+
+    if (data.overflow_mode == PivotOverflowMode::Scroll) {
+        float x = 0.0f;
+        for (size_t i = 0; i < n; ++i) {
+            float cw = item_content_width(data.items[i], data.font_size);
+            float iw = std::max(40.0f, std::ceil(cw) + item_hpad);
+            Rect r = Rect::from_xywh(x, 0.0f, iw, row_h);
+            out.item_rects.push_back(r);
+            float span_w = std::max(16.0f, std::min(iw - 8.0f, cw));
+            out.ind_spans.push_back({r.min_x + (r.width() - span_w) * 0.5f, r.max_y, span_w});
+            x += iw + data.item_spacing;
+        }
+        out.content_width = std::max(0.0f, x - data.item_spacing);
+        out.strip_total_h = row_h;
         return out;
     }
 
@@ -42498,23 +43973,30 @@ PivotStripLayout FluentPivotStyle::layout_strip(
     float y = 0.0f;
     for (size_t i = 0; i < n; ++i) {
         float cw = item_content_width(data.items[i], data.font_size);
-        float iw = std::min(std::ceil(cw) + 16.0f, std::max(48.0f, w));
+        float iw = std::min(std::ceil(cw) + item_hpad, std::max(48.0f, w));
         if (x > 0.0f && x + iw > w + 0.5f) {
             x = 0.0f;
             y += row_h + 2.0f;
         }
         Rect r = Rect::from_xywh(x, y, iw, row_h);
         out.item_rects.push_back(r);
-        float span_w = std::max(14.0f, std::min(iw - 8.0f, cw));
+        float span_w = std::max(16.0f, std::min(iw - 8.0f, cw));
         out.ind_spans.push_back({r.min_x + (r.width() - span_w) * 0.5f, r.max_y, span_w});
         x += iw + data.item_spacing;
     }
+    out.content_width = w;
     out.strip_total_h = y + row_h;
     return out;
 }
 
 void FluentPivotStyle::on_selection_changed(int old_idx, int new_idx, bool has_content, StyleHost& host) {
     if (old_idx >= 0 && new_idx >= 0 && old_idx != new_idx) {
+        if (!MotionSettings::animations_enabled()) {
+            m_content_slide_x = 0.0f;
+            m_has_last_frame = false;
+            host.request_paint();
+            return;
+        }
         if (has_content) {
             m_content_slide_x = (new_idx > old_idx ? 1.0f : -1.0f) * 14.0f;
         }
@@ -42546,7 +44028,7 @@ void FluentPivotStyle::paint_strip(PaintContext& ctx,
     bool animating = false;
     if (state.selected_index >= 0 && state.selected_index < static_cast<int>(strip_layout.ind_spans.size())) {
         const auto& target = strip_layout.ind_spans[static_cast<size_t>(state.selected_index)];
-        if (!m_ind_init) {
+        if (!m_ind_init || !MotionSettings::animations_enabled()) {
             m_ind_x = target.x;
             m_ind_y = target.y;
             m_ind_w = target.w;
@@ -42564,7 +44046,9 @@ void FluentPivotStyle::paint_strip(PaintContext& ctx,
             m_ind_w = target.w;
         }
     }
-    if (std::abs(m_content_slide_x) > 0.2f) {
+    if (!MotionSettings::animations_enabled()) {
+        m_content_slide_x = 0.0f;
+    } else if (std::abs(m_content_slide_x) > 0.2f) {
         m_content_slide_x *= std::exp(-dt * 20.0f);
         animating = true;
     } else {
@@ -42573,52 +44057,86 @@ void FluentPivotStyle::paint_strip(PaintContext& ctx,
     if (animating) host.request_paint();
     else m_has_last_frame = false;
 
-    // 2. 可选底部分割细线
-    if (data.show_divider || data.has_content) {
-        Color div_c = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.07f} : Color{0.0f, 0.0f, 0.0f, 0.07f};
+    // 2. 可选底部分割细线 (WinUI 3 极细 1px 淡线)
+    if (data.show_divider) {
+        Color div_c = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.06f} : Color{0.0f, 0.0f, 0.0f, 0.06f};
         ctx.draw_rect(Rect::from_xywh(0.0f, strip_layout.strip_total_h - 1.0f, w, 1.0f), div_c, 0.0f, 0.0f);
     }
 
-    // 3. 页签文字与 Hover 柔和衬底
-    Color active_c   = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.96f} : Color{0.0f, 0.0f, 0.0f, 0.92f};
-    Color hover_c    = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.88f} : Color{0.0f, 0.0f, 0.0f, 0.84f};
-    Color idle_c     = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.60f} : Color{0.0f, 0.0f, 0.0f, 0.58f};
+    // 3. WinUI 3 PivotHeaderItem：纯透明无底块，仅通过清晰的文字对比度与字重表达状态
+    Color active_c   = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.98f} : Color{0.0f, 0.0f, 0.0f, 0.95f};
+    Color hover_c    = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.86f} : Color{0.0f, 0.0f, 0.0f, 0.84f};
+    Color pressed_c  = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.50f} : Color{0.0f, 0.0f, 0.0f, 0.48f};
+    Color idle_c     = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.56f} : Color{0.0f, 0.0f, 0.0f, 0.54f};
     Color disabled_c = theme.colors.text_disabled;
 
-    for (size_t i = 0; i < data.items.size() && i < strip_layout.item_rects.size(); ++i) {
-        int idx = static_cast<int>(i);
-        const auto& it = data.items[i];
-        const Rect& ir = strip_layout.item_rects[i];
-        bool is_sel = (idx == state.selected_index);
-        bool is_hov = (!it.disabled() && idx == state.hovered_index);
-        bool is_prs = (!it.disabled() && idx == state.pressed_index);
+    const bool is_scrollable = (data.overflow_mode == PivotOverflowMode::Scroll) &&
+                               (strip_layout.content_width > w + 0.5f);
+    const float max_scroll = is_scrollable ? std::max(0.0f, strip_layout.content_width - w) : 0.0f;
+    const float scroll_x = is_scrollable ? std::clamp(state.scroll_x, 0.0f, max_scroll) : 0.0f;
 
-        if (is_hov || is_prs) {
-            Color hbg = is_prs ? theme.colors.subtle_fill_tertiary : theme.colors.subtle_fill_secondary;
-            ctx.draw_rect(Rect::from_xywh(ir.min_x, ir.min_y + 2.0f, ir.width(), std::max(0.0f, ir.height() - 6.0f)),
-                          hbg, 4.0f, 0.0f);
-        }
-
-        Color fg = it.disabled() ? disabled_c : (is_sel ? active_c : (is_hov ? hover_c : idle_c));
-        FontWeight fw = is_sel ? FontWeight::SemiBold : FontWeight::Regular;
-
-        Vec2 ts = TextMeasure::measure(it.header(), data.font_size);
-        float content_w = ts.x + (it.svg_path().empty() ? 0.0f : 19.0f);
-        float sx = std::round(ir.min_x + (ir.width() - content_w) * 0.5f);
-        float cy = std::round(ir.min_y + (ir.height() - 3.0f - ts.y) * 0.5f);
-
-        if (!it.svg_path().empty()) {
-            Rect icr = Rect::from_xywh(sx, std::round(ir.min_y + (ir.height() - 17.0f) * 0.5f), 14.0f, 14.0f);
-            SvgEngine::draw_svg_path(ctx, it.svg_path(), 24.0f, 24.0f, icr, fg);
-            sx += 19.0f;
-        }
-        ctx.draw_text(it.header(), PointF{sx, cy}, data.font_size, fg, fw);
+    if (is_scrollable) {
+        ctx.push_clip(Rect::from_xywh(0.0f, 0.0f, w, strip_layout.strip_total_h), 0.0f);
     }
+    {
+        PaintContext::OffsetScope scroll_scope(ctx, Vec2{-scroll_x, 0.0f});
+        for (size_t i = 0; i < data.items.size() && i < strip_layout.item_rects.size(); ++i) {
+            int idx = static_cast<int>(i);
+            const auto& it = data.items[i];
+            const Rect& ir = strip_layout.item_rects[i];
+            if (is_scrollable && (ir.max_x < scroll_x - 4.0f || ir.min_x > scroll_x + w + 4.0f)) {
+                continue;
+            }
+            bool is_sel = (idx == state.selected_index);
+            bool is_hov = (!it.disabled() && idx == state.hovered_index);
+            bool is_prs = (!it.disabled() && idx == state.pressed_index);
 
-    // 4. WinUI 3 Pivot 滑动主题色下划线指示条
-    if (m_ind_init && m_ind_w > 0.5f) {
-        const Rect lead = Rect::from_xywh(m_ind_x, m_ind_y - 3.0f, m_ind_w, 2.5f);
-        ctx.draw_rect(lead, resolved_style.accent, 1.25f, 0.0f);
+            Color fg = it.disabled()
+                ? disabled_c
+                : (is_prs ? pressed_c : (is_sel ? active_c : (is_hov ? hover_c : idle_c)));
+            FontWeight fw = is_sel ? FontWeight::SemiBold : FontWeight::Regular;
+
+            const float icon_sz = std::round(std::clamp(data.font_size - 2.0f, 13.0f, 18.0f));
+            const float icon_adv = it.svg_path().empty() ? 0.0f : (icon_sz + 6.0f);
+            Vec2 ts = TextMeasure::measure(it.header(), data.font_size);
+            float content_w = ts.x + icon_adv;
+            float sx = std::round(ir.min_x + (ir.width() - content_w) * 0.5f);
+            float cy = std::round(ir.min_y + (ir.height() - 3.0f - ts.y) * 0.5f);
+
+            if (!it.svg_path().empty()) {
+                Rect icr = Rect::from_xywh(sx, std::round(ir.min_y + (ir.height() - 3.0f - icon_sz) * 0.5f), icon_sz, icon_sz);
+                SvgEngine::draw_svg_path(ctx, it.svg_path(), 24.0f, 24.0f, icr, fg);
+                sx += icon_adv;
+            }
+            ctx.draw_text(it.header(), PointF{sx, cy}, data.font_size, fg, fw);
+        }
+
+        // 4. WinUI 3 PivotHeaderItemSelectedPipe：3px 圆角主题色滑动指示条
+        if (m_ind_init && m_ind_w > 0.5f) {
+            const Rect lead = Rect::from_xywh(m_ind_x, m_ind_y - 3.0f, m_ind_w, 3.0f);
+            ctx.draw_rect(lead, resolved_style.accent, 1.5f, 0.0f);
+        }
+    }
+    if (is_scrollable) {
+        ctx.pop_clip();
+        // 左右溢出滚动按钮提示
+        const float btn_w = 24.0f;
+        const float btn_h = std::max(24.0f, strip_layout.strip_total_h - 6.0f);
+        const float btn_y = (strip_layout.strip_total_h - btn_h) * 0.5f;
+        Color pill_bg = theme.is_dark ? Color{0.14f, 0.15f, 0.18f, 0.90f} : Color{0.96f, 0.96f, 0.97f, 0.92f};
+        Color chev_c  = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.85f} : Color{0.0f, 0.0f, 0.0f, 0.78f};
+        if (scroll_x > 1.0f) {
+            Rect lb = Rect::from_xywh(0.0f, btn_y, btn_w, btn_h);
+            ctx.draw_rect(lb, pill_bg, 4.0f, 0.0f);
+            Rect ic = Rect::from_xywh(lb.min_x + 5.0f, lb.min_y + (btn_h - 14.0f) * 0.5f, 14.0f, 14.0f);
+            SvgEngine::draw_svg_path(ctx, "M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z", 24.0f, 24.0f, ic, chev_c);
+        }
+        if (scroll_x < max_scroll - 1.0f) {
+            Rect rb = Rect::from_xywh(w - btn_w, btn_y, btn_w, btn_h);
+            ctx.draw_rect(rb, pill_bg, 4.0f, 0.0f);
+            Rect ic = Rect::from_xywh(rb.min_x + 5.0f, rb.min_y + (btn_h - 14.0f) * 0.5f, 14.0f, 14.0f);
+            SvgEngine::draw_svg_path(ctx, "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z", 24.0f, 24.0f, ic, chev_c);
+        }
     }
 }
 
@@ -42878,7 +44396,7 @@ Vec2 FluentProgressBarStyle::measure(const ProgressBarData& data,
 
 void FluentProgressBarStyle::on_value_changed(float new_value, bool animate, StyleHost& host) {
     float clamped = std::clamp(new_value, 0.0f, 1.0f);
-    if (!animate) {
+    if (!animate || !MotionSettings::animations_enabled()) {
         m_displayed_val = clamped;
     } else {
         m_last_anim_time = std::chrono::steady_clock::now();
@@ -42902,6 +44420,13 @@ void FluentProgressBarStyle::on_disabled_changed(bool disabled, StyleHost& host)
 void FluentProgressBarStyle::update_animations(const ProgressBarData& data,
                                                const ProgressBarInteractiveState& state,
                                                StyleHost& host) {
+    if (!MotionSettings::animations_enabled()) {
+        m_last_anim_time = {};
+        if (!data.indeterminate) {
+            m_displayed_val = data.value;
+        }
+        return;
+    }
     auto now = std::chrono::steady_clock::now();
     if (m_last_anim_time.time_since_epoch().count() == 0) {
         m_last_anim_time = now;
@@ -43264,7 +44789,7 @@ Vec2 FluentProgressRingStyle::measure(const ProgressRingData& data,
 
 void FluentProgressRingStyle::on_value_changed(float new_value, bool animate, StyleHost& host) {
     float clamped = std::clamp(new_value, 0.0f, 1.0f);
-    if (!animate) {
+    if (!animate || !MotionSettings::animations_enabled()) {
         m_displayed_val = clamped;
     } else {
         m_last_anim_time = std::chrono::steady_clock::now();
@@ -43289,8 +44814,11 @@ void FluentProgressRingStyle::on_disabled_changed(bool disabled, StyleHost& host
 void FluentProgressRingStyle::update_animations(const ProgressRingData& data,
                                                 const ProgressRingInteractiveState& state,
                                                 StyleHost& host) {
-    if (state.is_disabled) {
+    if (state.is_disabled || !MotionSettings::animations_enabled()) {
         m_last_anim_time = {};
+        if (!data.indeterminate) {
+            m_displayed_val = data.value;
+        }
         return;
     }
     auto now = std::chrono::steady_clock::now();
@@ -44095,7 +45623,7 @@ void FluentRadioButtonStyle::update_animations(const RadioButtonData& data,
     const float target_press = state.is_pressed ? 1.0f : 0.0f;
     const float target_check = data.checked ? 1.0f : 0.0f;
 
-    if (!m_initialized) {
+    if (!m_initialized || !MotionSettings::animations_enabled()) {
         m_initialized = true;
         m_check_progress = target_check;
         m_hover_progress = target_hover;
@@ -44357,23 +45885,25 @@ void FluentRadioCardStyle::paint(PaintContext& ctx,
                                  StyleHost& host) {
     const auto style = RadioStyleResolver::resolve(cfg, state, theme);
 
-    if (!m_initialized) {
+    if (!m_initialized || !MotionSettings::animations_enabled()) {
         m_initialized = true;
         sync_targets_immediate(data, state);
     }
 
-    const auto now = std::chrono::steady_clock::now();
-    float dt = 0.0f;
-    if (m_last_tick_time.time_since_epoch().count() != 0) {
-        dt = std::clamp(std::chrono::duration<float>(now - m_last_tick_time).count(), 0.0f, 0.1f);
-    }
-    m_last_tick_time = now;
+    if (MotionSettings::animations_enabled()) {
+        const auto now = std::chrono::steady_clock::now();
+        float dt = 0.0f;
+        if (m_last_tick_time.time_since_epoch().count() != 0) {
+            dt = std::clamp(std::chrono::duration<float>(now - m_last_tick_time).count(), 0.0f, 0.1f);
+        }
+        m_last_tick_time = now;
 
-    bool active = false;
-    active |= step_track(m_border_from, m_border_to, m_border_val, m_border_elapsed, kBorderDurSec, dt);
-    active |= step_track(m_dot_from, m_dot_to, m_dot_val, m_dot_elapsed, kDotDurSec, dt);
-    active |= step_track(m_checked_from, m_checked_to, m_checked_val, m_checked_elapsed, kLabelDurSec, dt);
-    if (active) host.request_paint();
+        bool active = false;
+        active |= step_track(m_border_from, m_border_to, m_border_val, m_border_elapsed, kBorderDurSec, dt);
+        active |= step_track(m_dot_from, m_dot_to, m_dot_val, m_dot_elapsed, kDotDurSec, dt);
+        active |= step_track(m_checked_from, m_checked_to, m_checked_val, m_checked_elapsed, kLabelDurSec, dt);
+        if (active) host.request_paint();
+    }
 
     ctx.draw_rect(bounds, style.background, style.corner_radius, 0.0f);
     const Color border_col = lerp_color(style.border_idle, style.accent, m_border_val);
@@ -44564,32 +46094,63 @@ void RenderScrollView::perform_layout() {
     float target_w = m_width > 0.0f ? m_constraints.constrain_width(m_width)
                                     : (std::isfinite(m_constraints.max_width) ? m_constraints.max_width : 240.0f);
 
-    float child_h = 0.0f;
-    float child_w = target_w;
-    if (auto* child = (first_child() ? first_child()->as_render_box() : nullptr)) {
+    auto* child = (first_child() ? first_child()->as_render_box() : nullptr);
+    auto layout_child = [&](float avail_w) -> Vec2 {
+        if (!child) return Vec2{avail_w, 0.0f};
         BoxConstraints child_c;
-        child_c.min_width = target_w;
-        child_c.max_width = m_horizontal_scroll ? std::numeric_limits<float>::infinity() : target_w;
+        child_c.min_width = avail_w;
+        child_c.max_width = m_horizontal_scroll ? std::numeric_limits<float>::infinity() : avail_w;
         child_c.min_height = 0.0f;
         child_c.max_height = std::numeric_limits<float>::infinity();
         child->layout(child_c);
         child->set_offset(Vec2{0.0f, 0.0f});
-        child_w = child->size().x;
-        child_h = child->size().y;
-    }
-    m_content_width = child_w;
-    m_content_height = child_h;
+        return child->size();
+    };
+
+    Vec2 csz = layout_child(target_w);
+    float child_w = csz.x;
+    float child_h = csz.y;
 
     float desired_h = m_height > 0.0f ? m_height : child_h;
     if (m_max_height > 0.0f) {
         desired_h = std::min(desired_h, m_max_height);
     }
     float final_h = m_constraints.constrain_height(desired_h);
+
+    m_reserved_right = 0.0f;
+    m_reserved_bottom = 0.0f;
+    if (m_scrollbar_mode == ScrollBarLayoutMode::ReserveSpace) {
+        constexpr float kGutter = WinUIScrollBar::kTrackWidth + WinUIScrollBar::kRightMargin + 2.0f;
+        bool need_v = (child_h > final_h + 0.5f);
+        bool need_h = m_horizontal_scroll && (child_w > target_w + 0.5f);
+        if (need_h && !need_v && (child_h > std::max(0.0f, final_h - kGutter) + 0.5f)) {
+            need_v = true;
+        }
+        m_reserved_right = need_v ? kGutter : 0.0f;
+        m_reserved_bottom = need_h ? kGutter : 0.0f;
+        if (need_v && !m_horizontal_scroll && child) {
+            const float content_w = std::max(0.0f, target_w - m_reserved_right);
+            csz = layout_child(content_w);
+            child_w = csz.x;
+            child_h = csz.y;
+            desired_h = m_height > 0.0f ? m_height : child_h;
+            if (m_max_height > 0.0f) {
+                desired_h = std::min(desired_h, m_max_height);
+            }
+            final_h = m_constraints.constrain_height(desired_h);
+        }
+    }
+
+    m_content_width = child_w;
+    m_content_height = child_h;
+
     set_size(Vec2{target_w, final_h});
-    m_scroll.physics().set_viewport_extent(final_h);
-    m_scroll.physics().set_max_scroll(std::max(0.0f, m_content_height - final_h));
-    m_hscroll.set_viewport_extent(target_w);
-    m_hscroll.set_max_scroll(std::max(0.0f, m_content_width - target_w));
+    const float vp_w = std::max(0.0f, target_w - m_reserved_right);
+    const float vp_h = std::max(0.0f, final_h - m_reserved_bottom);
+    m_scroll.physics().set_viewport_extent(vp_h);
+    m_scroll.physics().set_max_scroll(std::max(0.0f, m_content_height - vp_h));
+    m_hscroll.set_viewport_extent(vp_w);
+    m_hscroll.set_max_scroll(std::max(0.0f, m_content_width - vp_w));
     if (m_child_box) {
         m_child_box->set_offset(Vec2{-std::round(m_hscroll.offset()), -std::round(m_scroll.offset())});
     }
@@ -44655,18 +46216,24 @@ void RenderScrollView::paint(PaintContext& ctx) {
     }
 
     Rect vp = Rect::from_xywh(0.0f, 0.0f, size().x, size().y);
+    Rect content_vp = Rect::from_xywh(
+        0.0f, 0.0f,
+        std::max(0.0f, size().x - m_reserved_right),
+        std::max(0.0f, size().y - m_reserved_bottom));
     ScrollViewData data{
         m_content_height,
-        size().y,
+        content_vp.height(),
         m_scroll.offset(),
         m_scroll.max_scroll(),
         m_edge_feather,
-        m_feather_size
+        m_feather_size,
+        m_hscroll.offset(),
+        m_hscroll.max_scroll()
     };
 
     const size_t pre_prim_count = ctx.renderer() ? ctx.renderer()->recorded_primitive_count() : 0u;
     IScrollViewStyle& st = active_style();
-    st.push_content_clip(ctx, vp, data, m_scroll.physics());
+    st.push_content_clip(ctx, content_vp, data, m_scroll.physics());
     bool eligible_direct_scroll = false;
     if (m_child_box) {
         // 物理像素整数对齐滚动平移：确保内容与文字随滚动整物理像素同步移动，杜绝子像素抖动并支持 Scroll-Blit 零误差搬移
@@ -44804,7 +46371,8 @@ bool RenderScrollView::try_direct_cpu_scroll_repaint(
     const Theme& theme = ThemeContext::current();
     IScrollViewStyle& st = active_style();
     ScrollViewData data{
-        m_content_height, size().y, m_scroll.offset(), m_scroll.max_scroll(), m_edge_feather, m_feather_size
+        m_content_height, size().y, m_scroll.offset(), m_scroll.max_scroll(), m_edge_feather, m_feather_size,
+        m_hscroll.offset(), m_hscroll.max_scroll()
     };
 
     thread_local std::vector<uint8_t> tl_guard_top;
@@ -45118,8 +46686,9 @@ void FluentScrollViewStyle::push_content_clip(
     const Rect& viewport,
     const ScrollViewData& data,
     const SmoothScrollPhysics& physics) const {
-    ScrollableController::push_feathered_clip(
-        ctx, viewport, 0.0f, physics, data.edge_feather, data.feather_size);
+    ScrollableController::push_feathered_clip_2d(
+        ctx, viewport, 0.0f, physics, data.h_scroll_offset, data.h_max_scroll,
+        data.edge_feather, data.feather_size);
 }
 
 void FluentScrollViewStyle::pop_content_clip(PaintContext& ctx) const {
@@ -45662,12 +47231,13 @@ void FluentSegmentedControlStyle::paint(PaintContext& ctx,
     m_has_last_frame = true;
 
     const Rect target = segment_rect(data.selected_index, sz, data);
-    if (!m_pill_init) {
+    if (!m_pill_init || !MotionSettings::animations_enabled()) {
         m_pill_x = target.min_x;
         m_pill_y = target.min_y;
         m_pill_w = target.width();
         m_pill_h = target.height();
         m_pill_init = true;
+        if (!MotionSettings::animations_enabled()) m_has_last_frame = false;
     } else if (std::abs(m_pill_x - target.min_x) > 0.15f || std::abs(m_pill_y - target.min_y) > 0.15f ||
                std::abs(m_pill_w - target.width()) > 0.15f || std::abs(m_pill_h - target.height()) > 0.15f) {
         const float k = 1.0f - std::exp(-dt * 24.0f);
@@ -45918,7 +47488,28 @@ bool RenderSettingsCard::hit_test_touch(HitTestResult& result, PointF local_posi
     return true;
 }
 
+bool RenderSettingsCard::take_local_dirty_rect_logical(Rect& out_local_rect) noexcept {
+    if (!m_reveal_only_dirty || !m_pointer_active || !m_had_prev_paint_pointer) {
+        return false;
+    }
+    constexpr float kRevealPad = 144.0f;
+    const float x0 = std::max(0.0f, std::floor(std::min(m_prev_paint_pointer_pos.x, m_pointer_pos.x) - kRevealPad));
+    const float y0 = std::max(0.0f, std::floor(std::min(m_prev_paint_pointer_pos.y, m_pointer_pos.y) - kRevealPad));
+    const float x1 = std::min(size().x, std::ceil(std::max(m_prev_paint_pointer_pos.x, m_pointer_pos.x) + kRevealPad));
+    const float y1 = std::min(size().y, std::ceil(std::max(m_prev_paint_pointer_pos.y, m_pointer_pos.y) + kRevealPad));
+    if (x1 <= x0 || y1 <= y0) return false;
+    out_local_rect = Rect::from_xywh(x0, y0, x1 - x0, y1 - y0);
+    return true;
+}
+
 void RenderSettingsCard::paint(PaintContext& ctx) {
+    if (!is_repaint_boundary()) {
+        set_repaint_boundary(true);
+    }
+    m_reveal_only_dirty = false;
+    m_had_prev_paint_pointer = m_pointer_active;
+    m_prev_paint_pointer_pos = m_pointer_pos;
+    const size_t pre_prims = ctx.recorded_primitive_count();
     if (!m_style) {
         m_style = StyleRegistry::create<ISettingsCardStyle, FluentSettingsCardStyle>();
     }
@@ -45931,6 +47522,7 @@ void RenderSettingsCard::paint(PaintContext& ctx) {
         .pointer_local_pos = m_pointer_pos
     };
     m_style->paint(ctx, bounds(), m_data, state, m_style_config, m_metrics, m_content_box.get(), ThemeContext::current());
+    ctx.register_local_widget_repaint(this, bounds(), pre_prims, ctx.recorded_primitive_count());
 }
 
 void RenderSettingsCard::setup_behavior() {
@@ -45966,17 +47558,20 @@ void RenderSettingsCard::setup_behavior() {
     on_pointer_enter = [this](PointerEvent&) {
         if (m_data.is_click_enabled && !m_data.disabled) {
             m_hovered = true;
+            m_reveal_only_dirty = false;
             mark_needs_paint();
         }
     };
     on_pointer_hover = [this](PointerEvent& e) {
         if (e.device_kind != PointerDeviceKind::Touch &&
             ThemeContext::current().resolve_pointer_reveal(m_style_config.enable_pointer_reveal) && !m_data.disabled) {
-            if (!m_pointer_active ||
-                std::abs(m_pointer_pos.x - e.local_position.x) > 0.01f ||
-                std::abs(m_pointer_pos.y - e.local_position.y) > 0.01f) {
+            const bool was_active = m_pointer_active;
+            if (!was_active ||
+                std::abs(m_pointer_pos.x - e.local_position.x) >= 1.5f ||
+                std::abs(m_pointer_pos.y - e.local_position.y) >= 1.5f) {
                 m_pointer_active = true;
                 m_pointer_pos = e.local_position;
+                m_reveal_only_dirty = was_active;
                 mark_needs_paint();
             }
         }
@@ -45984,6 +47579,7 @@ void RenderSettingsCard::setup_behavior() {
     on_pointer_exit = [this](PointerEvent&) {
         bool need_paint = m_pointer_active;
         m_pointer_active = false;
+        m_reveal_only_dirty = false;
         if (m_hovered || m_pressed) {
             m_hovered = false;
             m_pressed = false;
@@ -46184,8 +47780,8 @@ void RenderSettingsExpander::setup_behavior() {
             e.device_kind != PointerDeviceKind::Touch) {
             if (over_hdr) {
                 if (!m_pointer_in_header ||
-                    std::abs(m_pointer_pos.x - e.local_position.x) > 0.01f ||
-                    std::abs(m_pointer_pos.y - e.local_position.y) > 0.01f) {
+                    std::abs(m_pointer_pos.x - e.local_position.x) >= 1.5f ||
+                    std::abs(m_pointer_pos.y - e.local_position.y) >= 1.5f) {
                     m_pointer_in_header = true;
                     m_pointer_pos = e.local_position;
                     need_paint = true;
@@ -46610,6 +48206,13 @@ void FluentSettingsExpanderStyle::sync_expanded(bool expanded, bool immediate, S
 
 void FluentSettingsExpanderStyle::update_animation(StyleHost& host) {
     float target = m_target_expanded ? 1.0f : 0.0f;
+    if (!MotionSettings::animations_enabled()) {
+        if (m_expand_anim != target) {
+            m_expand_anim = target;
+            host.request_layout();
+        }
+        return;
+    }
     if (std::abs(m_expand_anim - target) < 0.004f) {
         m_expand_anim = target;
         return;
@@ -47398,6 +49001,13 @@ void FluentSliderStyle::update_animations(const SliderInteractiveState& state, S
     const auto now = std::chrono::steady_clock::now();
     const float target_hover = (state.is_hovered || state.is_dragging) ? 1.0f : 0.0f;
     const float target_press = (state.is_pressed || state.is_dragging) ? 1.0f : 0.0f;
+
+    if (!MotionSettings::animations_enabled()) {
+        m_hover_progress = target_hover;
+        m_press_progress = target_press;
+        m_last_anim_time = now;
+        return;
+    }
 
     if (m_last_anim_time.time_since_epoch().count() == 0) {
         m_last_anim_time = now;
@@ -48810,6 +50420,12 @@ TabViewStripLayout FluentTabViewStyle::layout_strip(
 
 void FluentTabViewStyle::on_tab_switched(int old_idx, int new_idx, StyleHost& host) {
     if (old_idx >= 0 && new_idx >= 0 && old_idx != new_idx) {
+        if (!MotionSettings::animations_enabled()) {
+            m_content_slide_x = 0.0f;
+            m_has_anim_time = false;
+            host.request_paint();
+            return;
+        }
         m_content_slide_x = (new_idx > old_idx ? 1.0f : -1.0f) * 18.0f;
         m_last_anim_time = std::chrono::steady_clock::now();
         m_has_anim_time = true;
@@ -48841,7 +50457,7 @@ void FluentTabViewStyle::paint(PaintContext& ctx,
     bool animating = false;
     if (selected_index >= 0 && selected_index < static_cast<int>(strip.tab_rects.size())) {
         const Rect& target = strip.tab_rects[static_cast<size_t>(selected_index)];
-        if (!m_ind_init) {
+        if (!m_ind_init || !MotionSettings::animations_enabled()) {
             m_ind_x = target.min_x;
             m_ind_y = target.min_y;
             m_ind_w = target.width();
@@ -48862,7 +50478,9 @@ void FluentTabViewStyle::paint(PaintContext& ctx,
             m_ind_h = target.height();
         }
     }
-    if (std::abs(m_content_slide_x) > 0.2f) {
+    if (!MotionSettings::animations_enabled()) {
+        m_content_slide_x = 0.0f;
+    } else if (std::abs(m_content_slide_x) > 0.2f) {
         m_content_slide_x *= std::exp(-dt * 20.0f);
         animating = true;
     } else {
@@ -53225,23 +54843,29 @@ void FluentTextBoxStyle::on_focus_changed(bool focused, StyleHost& host) {
         m_focus_line_tween.start(m_focus_line_tween.current_value(), 1.0f, kAfterDurationSec, Easing::EaseOutCubic);
         m_before_from = m_before_progress;
         m_before_to = 1.0f;
-        m_before_elapsed = 0.0f;
         m_after_from = m_after_scale;
         m_after_to = 1.0f;
-        m_after_elapsed = 0.0f;
         m_placeholder_from = m_placeholder_opacity;
         m_placeholder_to = 0.0f;
-        m_placeholder_elapsed = 0.0f;
     } else {
         m_focus_line_tween.start(m_focus_line_tween.current_value(), 0.0f, kBeforeDurationSec, Easing::EaseOutCubic);
         m_before_from = m_before_progress;
         m_before_to = 0.0f;
-        m_before_elapsed = 0.0f;
         m_after_from = m_after_scale;
         m_after_to = 0.0f;
-        m_after_elapsed = 0.0f;
         m_placeholder_from = m_placeholder_opacity;
         m_placeholder_to = 1.0f;
+    }
+    if (!MotionSettings::animations_enabled()) {
+        m_before_progress = m_before_to;
+        m_before_elapsed = kBeforeDurationSec;
+        m_after_scale = m_after_to;
+        m_after_elapsed = kAfterDurationSec;
+        m_placeholder_opacity = m_placeholder_to;
+        m_placeholder_elapsed = kPlaceholderDurationSec;
+    } else {
+        m_before_elapsed = 0.0f;
+        m_after_elapsed = 0.0f;
         m_placeholder_elapsed = 0.0f;
     }
     m_last_tick_time = std::chrono::steady_clock::now();
@@ -53271,7 +54895,7 @@ void FluentTextBoxStyle::paint(PaintContext& context,
     }
     m_last_tick_time = now;
 
-    if (!m_bg_initialized) {
+    if (!m_bg_initialized || !MotionSettings::animations_enabled()) {
         m_bg_initialized = true;
         m_bg_from = style.background;
         m_bg_to = style.background;
@@ -53285,45 +54909,56 @@ void FluentTextBoxStyle::paint(PaintContext& context,
     }
 
     bool any_anim_active = false;
-    if (m_bg_elapsed < kBgDurationSec) {
-        m_bg_elapsed = std::min(kBgDurationSec, m_bg_elapsed + dt);
-        float t = kCurveBg.evaluate(m_bg_elapsed / kBgDurationSec);
-        m_bg_current = lerp_color(m_bg_from, m_bg_to, t);
-        if (m_bg_elapsed < kBgDurationSec) any_anim_active = true;
-    } else {
+    if (!MotionSettings::animations_enabled()) {
         m_bg_current = m_bg_to;
-    }
-
-    if (m_focus_line_tween.is_active()) {
-        if (dt > 0.0f) m_focus_line_tween.tick(dt);
-        if (m_focus_line_tween.is_active()) any_anim_active = true;
-    }
-
-    if (m_before_elapsed < kBeforeDurationSec) {
-        m_before_elapsed = std::min(kBeforeDurationSec, m_before_elapsed + dt);
-        float t = kCurveBefore.evaluate(m_before_elapsed / kBeforeDurationSec);
-        m_before_progress = m_before_from + (m_before_to - m_before_from) * t;
-        if (m_before_elapsed < kBeforeDurationSec) any_anim_active = true;
-    } else {
+        m_bg_elapsed = kBgDurationSec;
         m_before_progress = m_before_to;
-    }
-
-    if (m_after_elapsed < kAfterDurationSec) {
-        m_after_elapsed = std::min(kAfterDurationSec, m_after_elapsed + dt);
-        float t = kCurveAfter.evaluate(m_after_elapsed / kAfterDurationSec);
-        m_after_scale = m_after_from + (m_after_to - m_after_from) * t;
-        if (m_after_elapsed < kAfterDurationSec) any_anim_active = true;
-    } else {
+        m_before_elapsed = kBeforeDurationSec;
         m_after_scale = m_after_to;
-    }
-
-    if (m_placeholder_elapsed < kPlaceholderDurationSec) {
-        m_placeholder_elapsed = std::min(kPlaceholderDurationSec, m_placeholder_elapsed + dt);
-        float t = kCurveAfter.evaluate(m_placeholder_elapsed / kPlaceholderDurationSec);
-        m_placeholder_opacity = m_placeholder_from + (m_placeholder_to - m_placeholder_from) * t;
-        if (m_placeholder_elapsed < kPlaceholderDurationSec) any_anim_active = true;
-    } else {
+        m_after_elapsed = kAfterDurationSec;
         m_placeholder_opacity = m_placeholder_to;
+        m_placeholder_elapsed = kPlaceholderDurationSec;
+    } else {
+        if (m_bg_elapsed < kBgDurationSec) {
+            m_bg_elapsed = std::min(kBgDurationSec, m_bg_elapsed + dt);
+            float t = kCurveBg.evaluate(m_bg_elapsed / kBgDurationSec);
+            m_bg_current = lerp_color(m_bg_from, m_bg_to, t);
+            if (m_bg_elapsed < kBgDurationSec) any_anim_active = true;
+        } else {
+            m_bg_current = m_bg_to;
+        }
+
+        if (m_focus_line_tween.is_active()) {
+            if (dt > 0.0f) m_focus_line_tween.tick(dt);
+            if (m_focus_line_tween.is_active()) any_anim_active = true;
+        }
+
+        if (m_before_elapsed < kBeforeDurationSec) {
+            m_before_elapsed = std::min(kBeforeDurationSec, m_before_elapsed + dt);
+            float t = kCurveBefore.evaluate(m_before_elapsed / kBeforeDurationSec);
+            m_before_progress = m_before_from + (m_before_to - m_before_from) * t;
+            if (m_before_elapsed < kBeforeDurationSec) any_anim_active = true;
+        } else {
+            m_before_progress = m_before_to;
+        }
+
+        if (m_after_elapsed < kAfterDurationSec) {
+            m_after_elapsed = std::min(kAfterDurationSec, m_after_elapsed + dt);
+            float t = kCurveAfter.evaluate(m_after_elapsed / kAfterDurationSec);
+            m_after_scale = m_after_from + (m_after_to - m_after_from) * t;
+            if (m_after_elapsed < kAfterDurationSec) any_anim_active = true;
+        } else {
+            m_after_scale = m_after_to;
+        }
+
+        if (m_placeholder_elapsed < kPlaceholderDurationSec) {
+            m_placeholder_elapsed = std::min(kPlaceholderDurationSec, m_placeholder_elapsed + dt);
+            float t = kCurveAfter.evaluate(m_placeholder_elapsed / kPlaceholderDurationSec);
+            m_placeholder_opacity = m_placeholder_from + (m_placeholder_to - m_placeholder_from) * t;
+            if (m_placeholder_elapsed < kPlaceholderDurationSec) any_anim_active = true;
+        } else {
+            m_placeholder_opacity = m_placeholder_to;
+        }
     }
 
     if (any_anim_active) {
@@ -53584,6 +55219,13 @@ void RenderToast::paint(PaintContext& ctx) {
     const float h = size().y;
 
     if (m_closing) {
+        if (!MotionSettings::animations_enabled()) {
+            if (!m_close_dispatched) {
+                m_close_dispatched = true;
+                if (m_on_finish_close) m_on_finish_close();
+            }
+            return;
+        }
         float t = std::clamp(std::chrono::duration<float>(now - m_close_start).count() / 0.18f, 0.0f, 1.0f);
         float accel = t * t;
         alpha = 1.0f - t;
@@ -53602,17 +55244,23 @@ void RenderToast::paint(PaintContext& ctx) {
             return;
         }
     } else {
-        float t = std::clamp(std::chrono::duration<float>(now - m_open_start).count() / 0.22f, 0.0f, 1.0f);
-        float ease = 1.0f - std::pow(1.0f - t, 3.0f);
-        alpha = std::clamp(t * 1.4f, 0.0f, 1.0f);
-        if (m_is_os_popup) {
-            if (m_desc.placement == ToastPlacement::BottomCenter) slide_y = (1.0f - ease) * (h + 24.0f);
-            else slide_x = (1.0f - ease) * (w + 24.0f);
+        if (!MotionSettings::animations_enabled()) {
+            alpha = 1.0f;
+            slide_x = 0.0f;
+            slide_y = 0.0f;
         } else {
-            if (m_desc.placement == ToastPlacement::BottomCenter) slide_y = (1.0f - ease) * 18.0f;
-            else slide_x = (1.0f - ease) * 32.0f;
+            float t = std::clamp(std::chrono::duration<float>(now - m_open_start).count() / 0.22f, 0.0f, 1.0f);
+            float ease = 1.0f - std::pow(1.0f - t, 3.0f);
+            alpha = std::clamp(t * 1.4f, 0.0f, 1.0f);
+            if (m_is_os_popup) {
+                if (m_desc.placement == ToastPlacement::BottomCenter) slide_y = (1.0f - ease) * (h + 24.0f);
+                else slide_x = (1.0f - ease) * (w + 24.0f);
+            } else {
+                if (m_desc.placement == ToastPlacement::BottomCenter) slide_y = (1.0f - ease) * 18.0f;
+                else slide_x = (1.0f - ease) * 32.0f;
+            }
+            if (t < 1.0f) mark_needs_paint();
         }
-        if (t < 1.0f) mark_needs_paint();
 
         // 自动倒计时 (悬停时暂停，鼠标离开继续，悬停态不空转重绘)
         if (m_desc.duration_sec > 0.0f && !m_hovered) {
@@ -53626,7 +55274,7 @@ void RenderToast::paint(PaintContext& ctx) {
 
     if (m_pos_animating) {
         float diff = m_target_y - m_current_y;
-        if (std::abs(diff) < 0.35f) {
+        if (!MotionSettings::animations_enabled() || std::abs(diff) < 0.35f) {
             m_current_y = m_target_y;
             m_pos_animating = false;
         } else {
@@ -53931,6 +55579,83 @@ void RenderToast::setup_behavior() {
 
 namespace ktui {
 
+namespace {
+
+struct ToastTextLayout {
+    float width{340.0f};
+    float height{52.0f};
+    float text_x{42.0f};
+    float text_w{260.0f};
+    float title_line_h{19.0f};
+    float msg_line_h{18.0f};
+    std::vector<std::string> title_lines;
+    std::vector<std::string> msg_lines;
+};
+
+ToastTextLayout compute_toast_layout(const ToastDesc& data) {
+    constexpr float kLeftPad = 42.0f;
+    constexpr float kRightPad = 38.0f;
+    constexpr float kTopPad = 13.0f;
+    constexpr float kBottomPad = 14.0f;
+    constexpr float kTitleFont = 13.5f;
+    constexpr float kMsgFont = 12.5f;
+    constexpr float kTitleLineH = 19.0f;
+    constexpr float kMsgLineH = 18.0f;
+    constexpr float kTitleMsgGap = 4.0f;
+    constexpr float kActionTopGap = 8.0f;
+    constexpr float kActionH = 24.0f;
+
+    ToastTextLayout out;
+    out.text_x = kLeftPad;
+    out.title_line_h = kTitleLineH;
+    out.msg_line_h = kMsgLineH;
+
+    // 测量单行自然宽度，允许在合理区间内自适应加宽，超长文本再自动折行
+    float natural_text_w = 0.0f;
+    if (!data.title.empty()) {
+        natural_text_w = std::max(natural_text_w, TextMeasure::measure_width(data.title, kTitleFont));
+    }
+    if (!data.message.empty()) {
+        natural_text_w = std::max(natural_text_w, TextMeasure::measure_width(data.message, kMsgFont));
+    }
+    if (!data.action_text.empty()) {
+        natural_text_w = std::max(natural_text_w, TextMeasure::measure_width(data.action_text, 12.0f) + 18.0f);
+    }
+
+    const float base_w = (data.width > 0.0f) ? data.width : 340.0f;
+    const float min_w = std::clamp(std::min(base_w, 280.0f), 220.0f, 340.0f);
+    const float max_w = std::clamp(std::max(base_w, 440.0f), min_w, 560.0f);
+    const float needed_w = std::ceil(natural_text_w + kLeftPad + kRightPad + 4.0f);
+    out.width = std::clamp(needed_w, min_w, max_w);
+    out.text_w = std::max(80.0f, out.width - kLeftPad - kRightPad);
+
+    if (!data.title.empty()) {
+        out.title_lines = TextMeasure::wrap_lines(data.title, kTitleFont, out.text_w);
+    }
+    if (!data.message.empty()) {
+        out.msg_lines = TextMeasure::wrap_lines(data.message, kMsgFont, out.text_w);
+    }
+
+    float cur_h = kTopPad;
+    if (!out.title_lines.empty()) {
+        cur_h += static_cast<float>(out.title_lines.size()) * kTitleLineH;
+    }
+    if (!out.title_lines.empty() && !out.msg_lines.empty()) {
+        cur_h += kTitleMsgGap;
+    }
+    if (!out.msg_lines.empty()) {
+        cur_h += static_cast<float>(out.msg_lines.size()) * kMsgLineH;
+    }
+    if (!data.action_text.empty()) {
+        cur_h += kActionTopGap + kActionH;
+    }
+    cur_h += kBottomPad;
+    out.height = std::max(52.0f, std::ceil(cur_h));
+    return out;
+}
+
+} // namespace
+
 ResolvedToastStyle ToastStyleResolver::resolve(const Theme& theme) noexcept {
     ResolvedToastStyle style;
     style.background = theme.colors.background;
@@ -53949,11 +55674,8 @@ ResolvedToastStyle ToastStyleResolver::resolve(const Theme& theme) noexcept {
 }
 
 Vec2 FluentToastStyle::measure(const ToastDesc& data, const Theme& /*theme*/) const {
-    float w = std::clamp(data.width > 0.0f ? data.width : 340.0f, 260.0f, 460.0f);
-    bool has_both = !data.title.empty() && !data.message.empty();
-    float h = has_both ? 70.0f : 52.0f;
-    if (!data.action_text.empty()) h += 30.0f;
-    return Vec2{w, h};
+    const ToastTextLayout layout = compute_toast_layout(data);
+    return Vec2{layout.width, layout.height};
 }
 
 ToastHitRegions FluentToastStyle::compute_hit_regions(
@@ -54046,7 +55768,14 @@ void FluentToastStyle::paint(PaintContext& ctx,
     ctx.draw_elevation_shadow(panel, 8.0f, theme.is_dark, 32.0f, alpha);
 
     // 2. WinUI 3 标准重度模糊亚克力卡片底板 + 极细 1px 描边
-    ctx.draw_backdrop_blur(panel, bg, 8.0f, 44.0f);
+    if (ctx.os_popup_surface()) {
+        Color solid_bg = theme.is_dark
+            ? Color{38.0f / 255.0f, 40.0f / 255.0f, 46.0f / 255.0f, 0.96f * alpha}
+            : Color{249.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 0.97f * alpha};
+        ctx.draw_rect(panel, solid_bg, 8.0f, 0.0f);
+    } else {
+        ctx.draw_backdrop_blur(panel, bg, 8.0f, 44.0f);
+    }
     ctx.draw_rect(panel, border, 8.0f, 1.0f);
 
     // 3. 左侧语义徽标圆点 + 图标
@@ -54055,18 +55784,26 @@ void FluentToastStyle::paint(PaintContext& ctx,
     Color glyph_fg = theme.is_dark ? Color{0.06f, 0.08f, 0.12f, alpha} : Color{1.0f, 1.0f, 1.0f, alpha};
     paint_severity_glyph(ctx, data.severity, badge_r, glyph_fg);
 
-    // 4. 标题与正文
-    float text_x = panel.min_x + 42.0f;
-    float text_w = std::max(40.0f, w - 42.0f - 36.0f);
-    ctx.push_clip(Rect::from_xywh(text_x, panel.min_y + 8.0f, text_w, h - 16.0f), 0.0f);
+    // 4. 标题与正文（自适应多行自动折行）
+    const ToastTextLayout layout = compute_toast_layout(data);
+    float text_x = panel.min_x + layout.text_x;
+    float text_w = std::max(40.0f, w - layout.text_x - 38.0f);
+    ctx.push_clip(Rect::from_xywh(text_x, panel.min_y + 8.0f, text_w, std::max(0.0f, h - 16.0f)), 0.0f);
     float cur_y = panel.min_y + 13.0f;
-    if (!data.title.empty()) {
-        ctx.draw_text(data.title, PointF{std::round(text_x), std::round(cur_y)}, 13.5f, title_col);
-        cur_y += 20.0f;
+    for (const auto& line : layout.title_lines) {
+        if (!line.empty()) {
+            ctx.draw_text(line, PointF{std::round(text_x), std::round(cur_y)}, 13.5f, title_col);
+        }
+        cur_y += layout.title_line_h;
     }
-    if (!data.message.empty()) {
-        ctx.draw_text(data.message, PointF{std::round(text_x), std::round(cur_y)}, 12.5f, msg_col);
-        cur_y += 20.0f;
+    if (!layout.title_lines.empty() && !layout.msg_lines.empty()) {
+        cur_y += 4.0f;
+    }
+    for (const auto& line : layout.msg_lines) {
+        if (!line.empty()) {
+            ctx.draw_text(line, PointF{std::round(text_x), std::round(cur_y)}, 12.5f, msg_col);
+        }
+        cur_y += layout.msg_line_h;
     }
     ctx.pop_clip();
 
@@ -54505,7 +56242,7 @@ void FluentToggleSwitchStyle::on_event(const ToggleSwitchStyleEvent& ev,
     switch (ev.kind) {
         case ToggleSwitchStyleEvent::Kind::CheckedChanged: {
             const float target = ev.checked ? 1.0f : 0.0f;
-            if (!ev.animate || !m_anim_initialized) {
+            if (!ev.animate || !m_anim_initialized || !MotionSettings::animations_enabled()) {
                 m_anim_initialized = true;
                 m_from = target;
                 m_to = target;
@@ -54618,7 +56355,11 @@ void FluentToggleSwitchStyle::paint(PaintContext& ctx,
     m_last_tick_time = now;
 
     if (!state.is_dragging) {
-        if (m_elapsed < kDurationSec) {
+        if (!MotionSettings::animations_enabled()) {
+            m_elapsed = kDurationSec;
+            m_bounce_val = m_to;
+            m_effect_val = m_to;
+        } else if (m_elapsed < kDurationSec) {
             m_elapsed = std::min(kDurationSec, m_elapsed + dt);
             const float norm = m_elapsed / kDurationSec;
             const float b_t = kBounceCurve.evaluate(norm);
@@ -55266,6 +57007,10 @@ void RenderTreeView::perform_layout() {
 }
 
 void RenderTreeView::paint(PaintContext& ctx) {
+    if (!is_repaint_boundary()) {
+        set_repaint_boundary(true);
+    }
+    const size_t pre_prims = ctx.recorded_primitive_count();
     if (!m_style) {
         m_style = StyleRegistry::create<ITreeViewStyle, FluentTreeViewStyle>();
     }
@@ -55297,6 +57042,7 @@ void RenderTreeView::paint(PaintContext& ctx) {
     ps.find_checkbox = [this](const std::string& id) -> RenderCheckbox* { return find_checkbox(id); };
 
     m_style->paint(ctx, bounds(), ps, m_style_config, ThemeContext::current(), *this);
+    ctx.register_local_widget_repaint(this, bounds(), pre_prims, ctx.recorded_primitive_count());
 }
 
 void RenderTreeView::compute_column_widths() {
@@ -55418,8 +57164,8 @@ bool RenderTreeView::step_expand_recursive(const std::vector<TreeViewNode>& list
             const float target = n.is_expanded() ? 1.0f : 0.0f;
             const float cur = get_expand_anim(n.id(), n.is_expanded());
             if (std::abs(cur - target) > 0.008f) {
-                set_expand_anim(n.id(), cur + (target - cur) * k);
-                moving = true;
+                set_expand_anim(n.id(), (k >= 0.999f) ? target : (cur + (target - cur) * k));
+                if (k < 0.999f) moving = true;
                 changed = true;
             } else if (cur != target) {
                 set_expand_anim(n.id(), target);
@@ -55436,7 +57182,7 @@ bool RenderTreeView::step_expand_animations() {
     const auto now = std::chrono::steady_clock::now();
     const float dt = std::clamp(std::chrono::duration<float>(now - m_last_expand_time).count(), 0.001f, 0.05f);
     m_last_expand_time = now;
-    const float k = 1.0f - std::exp(-dt * 18.0f);
+    const float k = MotionSettings::animations_enabled() ? (1.0f - std::exp(-dt * 18.0f)) : 1.0f;
     bool changed = false;
     const bool moving = step_expand_recursive(m_nodes, k, changed);
     m_expand_anim_active = moving;
@@ -55842,7 +57588,7 @@ void FluentTreeViewStyle::paint(PaintContext& ctx,
         }
     }
     if (sel_target_y >= 0.0f) {
-        if (!m_sel_anim_init || ps.expand_anim_changed || ps.expand_anim_active) {
+        if (!m_sel_anim_init || ps.expand_anim_changed || ps.expand_anim_active || !MotionSettings::animations_enabled()) {
             m_sel_anim_y = sel_target_y;
             m_sel_anim_init = true;
             m_has_sel_time = false;
@@ -56298,6 +58044,10 @@ bool RenderVirtualList::hit_test_touch(HitTestResult& result, PointF position) {
 }
 
 void RenderVirtualList::paint(PaintContext& ctx) {
+    if (!is_repaint_boundary()) {
+        set_repaint_boundary(true);
+    }
+    const size_t pre_prims = ctx.recorded_primitive_count();
     const bool animating = m_scroll.update_frame();
     if (std::abs(m_scroll.offset() - m_last_synced_offset) > 1e-5f) {
         sync_visible_window();
@@ -56328,6 +58078,7 @@ void RenderVirtualList::paint(PaintContext& ctx) {
     ctx.push_clip(inner_vp, clip_r);
     m_scroll.paint_scrollbar(ctx, theme);
     ctx.pop_clip();
+    ctx.register_local_widget_repaint(this, b, pre_prims, ctx.recorded_primitive_count());
 }
 
 void RenderVirtualList::clear_pool() {
@@ -74174,6 +75925,22 @@ bool call_dwm_def_window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
     return false;
 }
 
+void query_frameless_resize_insets(float dpi_scale, int& out_x, int& out_y) noexcept {
+    using GetSystemMetricsForDpiFn = int(WINAPI*)(int, UINT);
+    static auto fn = reinterpret_cast<GetSystemMetricsForDpiFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+    const UINT dpi = static_cast<UINT>(std::lround(std::max(0.5f, dpi_scale) * 96.0f));
+    if (fn) {
+        const int pad = fn(SM_CXPADDEDBORDER, dpi);
+        out_x = fn(SM_CXSIZEFRAME, dpi) + pad;
+        out_y = fn(SM_CYSIZEFRAME, dpi) + pad;
+    } else {
+        const int pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+        out_x = GetSystemMetrics(SM_CXSIZEFRAME) + pad;
+        out_y = GetSystemMetrics(SM_CYSIZEFRAME) + pad;
+    }
+}
+
 void apply_frameless_dwm_chrome(HWND hwnd, bool maximized, bool dark_mode_enabled) {
     if (!hwnd) return;
     HMODULE dwm = get_dwm_module();
@@ -74300,6 +76067,11 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
             AdjustWindowRectEx(&adj, style, FALSE, ex_style);
             phys_w = adj.right - adj.left;
             phys_h = adj.bottom - adj.top;
+        } else if (m_resizable && !m_is_popup && !m_transparent) {
+            int fx = 0, fy = 0;
+            query_frameless_resize_insets(m_dpi_scale, fx, fy);
+            phys_w += fx * 2;
+            phys_h += fy;
         }
 
         int pos_x = x;
@@ -74327,6 +76099,19 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
         // 直接设置 WS_EX_ACCEPTFILES 启用 OS 文件拖放，避免启动时静态加载 shell32.dll (+20MB 内存)
         LONG_PTR cur_ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, cur_ex | WS_EX_ACCEPTFILES);
+
+        // 允许标准权限资源管理器向管理员权限窗口拖放文件 (Win32 UIPI 消息过滤白名单)
+        if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+            using ChangeWindowMessageFilterExFn = BOOL(WINAPI*)(HWND, UINT, DWORD, void*);
+            if (auto fn_filter = reinterpret_cast<ChangeWindowMessageFilterExFn>(
+                    GetProcAddress(u32, "ChangeWindowMessageFilterEx"))) {
+                constexpr DWORD kMsgFltAllow = 1;
+                constexpr UINT kWmCopyGlobalData = 0x0049;
+                fn_filter(m_hwnd, WM_DROPFILES, kMsgFltAllow, nullptr);
+                fn_filter(m_hwnd, WM_COPYDATA, kMsgFltAllow, nullptr);
+                fn_filter(m_hwnd, kWmCopyGlobalData, kMsgFltAllow, nullptr);
+            }
+        }
     }
 }
 
@@ -74380,6 +76165,11 @@ void Win32Window::set_size(Vec2 new_size) {
         AdjustWindowRectEx(&adj, style, FALSE, ex_style);
         phys_w = adj.right - adj.left;
         phys_h = adj.bottom - adj.top;
+    } else if (m_resizable && !m_is_popup && !m_transparent) {
+        int fx = 0, fy = 0;
+        query_frameless_resize_insets(m_dpi_scale, fx, fy);
+        phys_w += fx * 2;
+        phys_h += fy;
     }
     SetWindowPos(m_hwnd, nullptr, 0, 0, phys_w, phys_h,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -74946,18 +76736,26 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
 
         case WM_NCACTIVATE:
             if (!m_decorated) {
+                if (m_resizable && !m_is_popup && !m_transparent) {
+                    // 保留 DWM 外延透明缩放边框时，通过 lparam = -1 通知系统更新激活态但不重绘经典标题栏
+                    return DefWindowProcW(m_hwnd, msg, wparam, static_cast<LPARAM>(-1));
+                }
                 return TRUE; // 对齐 CUI.Core：禁止系统绘制原生非客户区激活标题栏
             }
             break;
 
         case WM_NCPAINT:
             if (!m_decorated) {
+                if (m_resizable && !m_is_popup && !m_transparent) {
+                    // 交由 DWM 绘制左/右/下 8px 透明外延缩放边框；若吞掉 WM_NCPAINT 会导致外延区未初始化而显示大白边
+                    break;
+                }
                 return 0; // 对齐 CUI.Core：禁止系统绘制原生非客户区边框
             }
             break;
 
         case WM_SYNCPAINT:
-            if (!m_decorated) {
+            if (!m_decorated && !(m_resizable && !m_is_popup && !m_transparent)) {
                 return 0;
             }
             break;
@@ -75114,11 +76912,22 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
             }
             if (wparam != SIZE_MINIMIZED && width > 0 && height > 0 && m_on_paint) {
                 if (m_in_size_move) {
-                    // 拖动边框缩放期间节流至 ~35fps，避免高频 WM_SIZE 反复触发 SwapChain::ResizeBuffers 与全屏 GPU 重绘
-                    const uint64_t now_ms = GetTickCount64();
-                    constexpr uint64_t min_interval_ms = 28u;
-                    if (now_ms - m_last_size_paint_ms >= min_interval_ms) {
-                        m_last_size_paint_ms = now_ms;
+                    // 按显示器原生刷新率 (60/120/144Hz+) 用 QPC 高精度节拍实时重绘，彻底消除拖动边框时的 32fps 卡顿感
+                    if (m_qpc_inv_freq <= 0.0) {
+                        LARGE_INTEGER freq{};
+                        if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+                            m_qpc_inv_freq = 1.0 / static_cast<double>(freq.QuadPart);
+                        }
+                    }
+                    LARGE_INTEGER now_qpc{};
+                    QueryPerformanceCounter(&now_qpc);
+                    const double target_hz = static_cast<double>(std::clamp(m_refresh_rate, 60u, 240u));
+                    const double min_interval_sec = 0.85 / target_hz;
+                    const double elapsed_sec = (m_last_size_paint_qpc > 0 && m_qpc_inv_freq > 0.0)
+                        ? static_cast<double>(now_qpc.QuadPart - m_last_size_paint_qpc) * m_qpc_inv_freq
+                        : min_interval_sec;
+                    if (elapsed_sec >= min_interval_sec) {
+                        m_last_size_paint_qpc = now_qpc.QuadPart;
                         m_size_dirty_in_modal = false;
                         m_on_paint();
                     } else {
@@ -75136,9 +76945,10 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
             m_in_size_move = true;
             m_size_dirty_in_modal = false;
             m_move_start_pos = m_position;
-            // 启动 60Hz 模态驱动定时器，防止拖动标题栏或按住缩放边框不动时主循环阻塞导致界面/动画卡死
+            // 启动匹配显示器刷新率的兜底定时器，仅补绘被节拍合并的最后一帧，避免空转重绘与 WM_SIZE 争抢
             constexpr UINT_PTR kModalSizeMoveTimerId = 0x5A1Eu;
-            SetTimer(m_hwnd, kModalSizeMoveTimerId, 16u, nullptr);
+            const UINT period_ms = std::max<UINT>(8u, 1000u / std::clamp(m_refresh_rate, 60u, 144u));
+            SetTimer(m_hwnd, kModalSizeMoveTimerId, period_ms, nullptr);
             return 0;
         }
         case WM_EXITSIZEMOVE: {
@@ -75161,9 +76971,11 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
         case WM_TIMER: {
             constexpr UINT_PTR kModalSizeMoveTimerId = 0x5A1Eu;
             if (wparam == kModalSizeMoveTimerId && m_in_size_move && !IsIconic(m_hwnd)) {
-                if (m_on_paint) {
+                if (m_size_dirty_in_modal && m_on_paint) {
                     m_size_dirty_in_modal = false;
-                    m_last_size_paint_ms = GetTickCount64();
+                    LARGE_INTEGER now_qpc{};
+                    QueryPerformanceCounter(&now_qpc);
+                    m_last_size_paint_qpc = now_qpc.QuadPart;
                     m_on_paint();
                     ValidateRect(m_hwnd, nullptr);
                 }
@@ -75187,6 +76999,11 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
                 MicaBackdropEngine::invalidate_wallpaper();
                 if (!IsIconic(m_hwnd) && m_on_paint) {
                     m_on_paint();
+                }
+            } else if (wparam == SPI_SETCLIENTAREAANIMATION || wparam == SPI_SETANIMATION || wparam == 0) {
+                BOOL client_anim = TRUE;
+                if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &client_anim, 0)) {
+                    MotionSettings::set_system_animations_enabled(client_anim != FALSE);
                 }
             }
             break;
@@ -75275,13 +77092,22 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
                     return DefWindowProcW(m_hwnd, msg, wparam, lparam);
                 }
                 if (wparam == TRUE) {
+                    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
                     if (IsZoomed(m_hwnd)) {
-                        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
                         HMONITOR hmon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
                         MONITORINFO mi{sizeof(mi)};
                         if (GetMonitorInfoW(hmon, &mi)) {
                             params->rgrc[0] = mi.rcWork;
                         }
+                        return 0;
+                    }
+                    if (m_resizable && !m_is_popup && !m_transparent) {
+                        // 保留 Windows 10/11 原生 DWM 透明外延缩放边框（左/右/下向外扩展约 8~12px），
+                        // 拓宽边框拖拽范围的同时不向内覆盖窗口滚动条；顶部维持 orig_top 避免出现原生标题栏条带。
+                        const LONG orig_top = params->rgrc[0].top;
+                        DefWindowProcW(m_hwnd, msg, wparam, lparam);
+                        params->rgrc[0].top = orig_top;
+                        return 0;
                     }
                     return 0;
                 }
@@ -75292,10 +77118,17 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
             const float s = (m_dpi_scale > 0.0f) ? m_dpi_scale : 1.0f;
-            mmi->ptMinTrackSize.x = static_cast<LONG>(std::lround(m_min_size.x * s));
-            mmi->ptMinTrackSize.y = static_cast<LONG>(std::lround(m_min_size.y * s));
-            mmi->ptMaxTrackSize.x = static_cast<LONG>(std::min<double>(32767.0, std::lround(m_max_size.x * s)));
-            mmi->ptMaxTrackSize.y = static_cast<LONG>(std::min<double>(32767.0, std::lround(m_max_size.y * s)));
+            int extra_w = 0, extra_h = 0;
+            if (!m_decorated && m_resizable && !m_is_popup && !m_transparent) {
+                int fx = 0, fy = 0;
+                query_frameless_resize_insets(s, fx, fy);
+                extra_w = fx * 2;
+                extra_h = fy;
+            }
+            mmi->ptMinTrackSize.x = static_cast<LONG>(std::lround(m_min_size.x * s)) + extra_w;
+            mmi->ptMinTrackSize.y = static_cast<LONG>(std::lround(m_min_size.y * s)) + extra_h;
+            mmi->ptMaxTrackSize.x = static_cast<LONG>(std::min<double>(32767.0, std::lround(m_max_size.x * s) + extra_w));
+            mmi->ptMaxTrackSize.y = static_cast<LONG>(std::min<double>(32767.0, std::lround(m_max_size.y * s) + extra_h));
             if (!m_decorated) {
                 HMONITOR hmon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
                 MONITORINFO mi{sizeof(mi)};
@@ -75312,6 +77145,32 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
             if (!m_decorated && m_titlebar_hit_test) {
                 POINT pt{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
                 ScreenToClient(m_hwnd, &pt);
+                if (m_resizable && !m_is_popup && !m_transparent && !IsZoomed(m_hwnd)) {
+                    RECT cr{};
+                    if (GetClientRect(m_hwnd, &cr)) {
+                        const int cw = cr.right - cr.left;
+                        const int ch = cr.bottom - cr.top;
+                        const bool out_l = pt.x < 0;
+                        const bool out_r = pt.x >= cw;
+                        const bool out_t = pt.y < 0;
+                        const bool out_b = pt.y >= ch;
+                        if (out_l || out_r || out_t || out_b) {
+                            const int corner = std::max(16, static_cast<int>(std::lround(16.0f * m_dpi_scale)));
+                            const bool near_l = out_l || pt.x < corner;
+                            const bool near_r = out_r || pt.x >= cw - corner;
+                            const bool near_t = out_t || pt.y < corner;
+                            const bool near_b = out_b || pt.y >= ch - corner;
+                            if (near_t && near_l) return HTTOPLEFT;
+                            if (near_t && near_r) return HTTOPRIGHT;
+                            if (near_b && near_l) return HTBOTTOMLEFT;
+                            if (near_b && near_r) return HTBOTTOMRIGHT;
+                            if (out_l) return HTLEFT;
+                            if (out_r) return HTRIGHT;
+                            if (out_t) return HTTOP;
+                            if (out_b) return HTBOTTOM;
+                        }
+                    }
+                }
                 const float inv_dpi = (m_dpi_scale > 0.0f) ? (1.0f / m_dpi_scale) : 1.0f;
                 TitlebarHitTest ht = m_titlebar_hit_test(PointF{static_cast<float>(pt.x) * inv_dpi,
                                                                 static_cast<float>(pt.y) * inv_dpi});
@@ -75419,8 +77278,20 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
             }
             break;
         }
-        case WM_NCLBUTTONDOWN: {
-            if (!m_decorated && (wparam == HTCLOSE || wparam == HTMAXBUTTON || wparam == HTMINBUTTON)) {
+        case WM_NCLBUTTONDOWN:
+        case WM_NCRBUTTONDOWN: {
+            if (Win32Backend::instance()) {
+                PlatformEvent pe{};
+                pe.type = PlatformEventType::PointerDown;
+                pe.window_handle = static_cast<void*>(m_hwnd);
+                pe.device_kind = PointerDeviceKind::Mouse;
+                pe.button = (msg == WM_NCRBUTTONDOWN) ? PointerButton::Secondary : PointerButton::Primary;
+                pe.position = Vec2{-9999.0f, -9999.0f};
+                pe.timestamp_ms = GetTickCount64();
+                Win32Backend::instance()->dispatch_platform_event(pe);
+            }
+            if (msg == WM_NCLBUTTONDOWN && !m_decorated &&
+                (wparam == HTCLOSE || wparam == HTMAXBUTTON || wparam == HTMINBUTTON)) {
                 return 0; // 吞掉默认绘制，防止系统在自绘标题栏上重绘旧版原生按钮
             }
             break;
@@ -75468,6 +77339,14 @@ bool Win32Backend::init() {
 
     // 动态启用 DPI 感知：Win10 Per-Monitor V2/V1 -> Win8.1 shcore -> Win7 SetProcessDPIAware
     enable_process_dpi_awareness();
+
+    // 同步 Windows 辅助功能「动画效果」系统开关 (SPI_GETCLIENTAREAANIMATION)
+    {
+        BOOL client_anim = TRUE;
+        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &client_anim, 0)) {
+            MotionSettings::set_system_animations_enabled(client_anim != FALSE);
+        }
+    }
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = static_wnd_proc;
@@ -75518,6 +77397,14 @@ void Win32Backend::poll_events() {
             m_quit_requested = true;
             break;
         }
+        // 合并队列中连续同窗口同按键状态的 WM_MOUSEMOVE，避免 500~1000Hz 高回报率鼠标每帧触发数十次冗余全树 HitTest
+        if (msg.message == WM_MOUSEMOVE) {
+            MSG next_msg;
+            while (PeekMessageW(&next_msg, msg.hwnd, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_NOREMOVE)) {
+                if (next_msg.wParam != msg.wParam) break;
+                PeekMessageW(&msg, msg.hwnd, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE);
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -75534,17 +77421,27 @@ void Win32Backend::wait_events(uint32_t timeout_ms) {
             m_quit_requested = true;
             return;
         }
+        if (msg.message == WM_MOUSEMOVE) {
+            MSG next_msg;
+            while (PeekMessageW(&next_msg, msg.hwnd, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_NOREMOVE)) {
+                if (next_msg.wParam != msg.wParam) break;
+                PeekMessageW(&msg, msg.hwnd, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE);
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
         poll_events();
     } else {
+        // 帧间隔休眠期间忽略纯 WM_MOUSEMOVE 唤醒（按键/点击/滚轮/系统消息仍 0 延迟立即唤醒），
+        // 避免 500~1000Hz 高回报率鼠标在一帧内反复打断休眠执行数十次无效全树 HitTest！
+        constexpr DWORD kWakeMaskNoMove = QS_ALLINPUT & ~QS_MOUSEMOVE;
         if (m_wait_timer) {
             LARGE_INTEGER due_time{};
             due_time.QuadPart = -static_cast<LONGLONG>(timeout_ms) * 10000LL;
             SetWaitableTimer(m_wait_timer, &due_time, 0, nullptr, nullptr, FALSE);
-            MsgWaitForMultipleObjectsEx(1, &m_wait_timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            MsgWaitForMultipleObjectsEx(1, &m_wait_timer, INFINITE, kWakeMaskNoMove, MWMO_INPUTAVAILABLE);
         } else {
-            MsgWaitForMultipleObjectsEx(0, nullptr, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            MsgWaitForMultipleObjectsEx(0, nullptr, timeout_ms, kWakeMaskNoMove, MWMO_INPUTAVAILABLE);
         }
         poll_events();
     }
@@ -75645,7 +77542,14 @@ LRESULT CALLBACK Win32Backend::static_wnd_proc(HWND hwnd, UINT msg, WPARAM wpara
     }
 
     if (win) {
-        if (s_instance) {
+        const bool is_forwarded_msg =
+            (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
+            msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED ||
+            msg == WM_KEYDOWN || msg == WM_KEYUP ||
+            msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP ||
+            msg == WM_KILLFOCUS ||
+            (msg >= 0x0245u && msg <= 0x024Cu);
+        if (s_instance && is_forwarded_msg) {
             // 处理统一输入事件转发
             PlatformEvent pe{};
             pe.window_handle = static_cast<void*>(hwnd);
@@ -78512,19 +80416,50 @@ float clip_coverage(float2 p, uint index) {
             alpha *= saturate(0.5 - cd);
         }
         [branch]
-        if ((clip.flags & 6u) != 0u) {
-            if ((clip.flags & 2u) != 0u) {
-                float top_f = float(clip.reserved & 65535u) / 16.0;
-                if (top_f > 0.05) {
-                    float u = saturate((p.y - clip.bounds.y) / top_f);
-                    alpha *= u * u * (3.0 - 2.0 * u);
+        if ((clip.flags & 30u) != 0u) {
+            if ((clip.flags & 24u) == 0u) {
+                if ((clip.flags & 2u) != 0u) {
+                    float top_f = float(clip.reserved & 65535u) / 16.0;
+                    if (top_f > 0.05) {
+                        float u = saturate((p.y - clip.bounds.y) / top_f);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
                 }
-            }
-            if ((clip.flags & 4u) != 0u) {
-                float bot_f = float(clip.reserved >> 16u) / 16.0;
-                if (bot_f > 0.05) {
-                    float u = saturate((clip.bounds.w - p.y) / bot_f);
-                    alpha *= u * u * (3.0 - 2.0 * u);
+                if ((clip.flags & 4u) != 0u) {
+                    float bot_f = float(clip.reserved >> 16u) / 16.0;
+                    if (bot_f > 0.05) {
+                        float u = saturate((clip.bounds.w - p.y) / bot_f);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
+                }
+            } else {
+                if ((clip.flags & 2u) != 0u) {
+                    float top_f = float(clip.reserved & 255u) * 0.5;
+                    if (top_f > 0.05) {
+                        float u = saturate((p.y - clip.bounds.y) / top_f);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
+                }
+                if ((clip.flags & 4u) != 0u) {
+                    float bot_f = float((clip.reserved >> 8u) & 255u) * 0.5;
+                    if (bot_f > 0.05) {
+                        float u = saturate((clip.bounds.w - p.y) / bot_f);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
+                }
+                if ((clip.flags & 8u) != 0u) {
+                    float left_f = float((clip.reserved >> 16u) & 255u) * 0.5;
+                    if (left_f > 0.05) {
+                        float u = saturate((p.x - clip.bounds.x) / left_f);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
+                }
+                if ((clip.flags & 16u) != 0u) {
+                    float right_f = float((clip.reserved >> 24u) & 255u) * 0.5;
+                    if (right_f > 0.05) {
+                        float u = saturate((clip.bounds.z - p.x) / right_f);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
                 }
             }
         }
@@ -81490,19 +83425,50 @@ fn clip_coverage(p: vec2f, first_clip: u32) -> f32 {
             }
             alpha *= clamp(0.5 - cd, 0.0, 1.0);
         }
-        if ((clip.flags & 6u) != 0u) {
-            if ((clip.flags & 2u) != 0u) {
-                let top_f = f32(clip.reserved & 65535u) / 16.0;
-                if (top_f > 0.05) {
-                    let u = clamp((p.y - clip.bounds.y) / top_f, 0.0, 1.0);
-                    alpha *= u * u * (3.0 - 2.0 * u);
+        if ((clip.flags & 30u) != 0u) {
+            if ((clip.flags & 24u) == 0u) {
+                if ((clip.flags & 2u) != 0u) {
+                    let top_f = f32(clip.reserved & 65535u) / 16.0;
+                    if (top_f > 0.05) {
+                        let u = clamp((p.y - clip.bounds.y) / top_f, 0.0, 1.0);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
                 }
-            }
-            if ((clip.flags & 4u) != 0u) {
-                let bot_f = f32(clip.reserved >> 16u) / 16.0;
-                if (bot_f > 0.05) {
-                    let u = clamp((clip.bounds.w - p.y) / bot_f, 0.0, 1.0);
-                    alpha *= u * u * (3.0 - 2.0 * u);
+                if ((clip.flags & 4u) != 0u) {
+                    let bot_f = f32(clip.reserved >> 16u) / 16.0;
+                    if (bot_f > 0.05) {
+                        let u = clamp((clip.bounds.w - p.y) / bot_f, 0.0, 1.0);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
+                }
+            } else {
+                if ((clip.flags & 2u) != 0u) {
+                    let top_f = f32(clip.reserved & 255u) * 0.5;
+                    if (top_f > 0.05) {
+                        let u = clamp((p.y - clip.bounds.y) / top_f, 0.0, 1.0);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
+                }
+                if ((clip.flags & 4u) != 0u) {
+                    let bot_f = f32((clip.reserved >> 8u) & 255u) * 0.5;
+                    if (bot_f > 0.05) {
+                        let u = clamp((clip.bounds.w - p.y) / bot_f, 0.0, 1.0);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
+                }
+                if ((clip.flags & 8u) != 0u) {
+                    let left_f = f32((clip.reserved >> 16u) & 255u) * 0.5;
+                    if (left_f > 0.05) {
+                        let u = clamp((p.x - clip.bounds.x) / left_f, 0.0, 1.0);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
+                }
+                if ((clip.flags & 16u) != 0u) {
+                    let right_f = f32((clip.reserved >> 24u) & 255u) * 0.5;
+                    if (right_f > 0.05) {
+                        let u = clamp((clip.bounds.z - p.x) / right_f, 0.0, 1.0);
+                        alpha *= u * u * (3.0 - 2.0 * u);
+                    }
                 }
             }
         }
@@ -83530,6 +85496,12 @@ public:
 
     bool init() override {
         if (m_initialized) return true;
+
+        int reduced = EM_ASM_INT({
+            return (typeof window !== 'undefined' && window.matchMedia &&
+                    window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 1 : 0;
+        });
+        MotionSettings::set_system_animations_enabled(reduced == 0);
 
         ktui_js_init_stage();
 
@@ -86005,19 +87977,50 @@ inline float clip_coverage(float2 p, uint first_clip, constant Clip* clips, uint
             }
             alpha *= clamp(0.5f - cd, 0.0f, 1.0f);
         }
-        if ((clip.flags & 6u) != 0u) {
-            if ((clip.flags & 2u) != 0u) {
-                float top_f = float(clip.reserved & 65535u) / 16.0f;
-                if (top_f > 0.05f) {
-                    float u = clamp((p.y - clip.bounds.y) / top_f, 0.0f, 1.0f);
-                    alpha *= u * u * (3.0f - 2.0f * u);
+        if ((clip.flags & 30u) != 0u) {
+            if ((clip.flags & 24u) == 0u) {
+                if ((clip.flags & 2u) != 0u) {
+                    float top_f = float(clip.reserved & 65535u) / 16.0f;
+                    if (top_f > 0.05f) {
+                        float u = clamp((p.y - clip.bounds.y) / top_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
                 }
-            }
-            if ((clip.flags & 4u) != 0u) {
-                float bot_f = float(clip.reserved >> 16u) / 16.0f;
-                if (bot_f > 0.05f) {
-                    float u = clamp((clip.bounds.w - p.y) / bot_f, 0.0f, 1.0f);
-                    alpha *= u * u * (3.0f - 2.0f * u);
+                if ((clip.flags & 4u) != 0u) {
+                    float bot_f = float(clip.reserved >> 16u) / 16.0f;
+                    if (bot_f > 0.05f) {
+                        float u = clamp((clip.bounds.w - p.y) / bot_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
+                }
+            } else {
+                if ((clip.flags & 2u) != 0u) {
+                    float top_f = float(clip.reserved & 255u) * 0.5f;
+                    if (top_f > 0.05f) {
+                        float u = clamp((p.y - clip.bounds.y) / top_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
+                }
+                if ((clip.flags & 4u) != 0u) {
+                    float bot_f = float((clip.reserved >> 8u) & 255u) * 0.5f;
+                    if (bot_f > 0.05f) {
+                        float u = clamp((clip.bounds.w - p.y) / bot_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
+                }
+                if ((clip.flags & 8u) != 0u) {
+                    float left_f = float((clip.reserved >> 16u) & 255u) * 0.5f;
+                    if (left_f > 0.05f) {
+                        float u = clamp((p.x - clip.bounds.x) / left_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
+                }
+                if ((clip.flags & 16u) != 0u) {
+                    float right_f = float((clip.reserved >> 24u) & 255u) * 0.5f;
+                    if (right_f > 0.05f) {
+                        float u = clamp((clip.bounds.z - p.x) / right_f, 0.0f, 1.0f);
+                        alpha *= u * u * (3.0f - 2.0f * u);
+                    }
                 }
             }
         }
@@ -87922,6 +89925,10 @@ public:
 
     bool init() override {
         @autoreleasepool {
+            if (@available(macOS 10.12, *)) {
+                BOOL reduce = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+                MotionSettings::set_system_animations_enabled(!reduce);
+            }
             [NSApplication sharedApplication];
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 
@@ -90627,6 +92634,11 @@ public:
     }
 
     bool init() override {
+        if (const char* gtk_anim = std::getenv("GTK_ENABLE_ANIMATIONS")) {
+            if (std::string_view(gtk_anim) == "0" || std::string_view(gtk_anim) == "false") {
+                MotionSettings::set_system_animations_enabled(false);
+            }
+        }
         if (m_wake_pipe[0] < 0 && ::pipe(m_wake_pipe) == 0) {
             for (int fd : m_wake_pipe) {
                 int fl = ::fcntl(fd, F_GETFL, 0);

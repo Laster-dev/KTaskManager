@@ -28,6 +28,7 @@ constexpr UINT kCmdSpeedHigh = 40010;
 constexpr UINT kCmdSpeedNormal = 40011;
 constexpr UINT kCmdSpeedLow = 40012;
 constexpr UINT kCmdSpeedPaused = 40013;
+constexpr UINT kCmdTrayMetricBase = 40020; // 40020..40025 (Cpu..StaticIcon)
 
 void blend_pixel_bgra(unsigned char* px, uint8_t r, uint8_t g, uint8_t b, uint8_t a) noexcept {
     // Premultiplied BGRA (Windows 32bpp DIB / CreateIconIndirect)
@@ -40,7 +41,7 @@ void blend_pixel_bgra(unsigned char* px, uint8_t r, uint8_t g, uint8_t b, uint8_
     px[3] = a;
 }
 
-HICON create_cpu_meter_hicon(double cpu_percent) noexcept {
+HICON create_metric_meter_hicon(double percent, TrayMetricMode mode) noexcept {
     const int w = std::clamp(::GetSystemMetrics(SM_CXSMICON), 16, 48);
     const int h = std::clamp(::GetSystemMetrics(SM_CYSMICON), 16, 48);
 
@@ -69,7 +70,7 @@ HICON create_cpu_meter_hicon(double cpu_percent) noexcept {
     auto* buf = static_cast<unsigned char*>(bits);
     std::memset(buf, 0, static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
 
-    const double clamped = std::clamp(cpu_percent, 0.0, 100.0);
+    const double clamped = std::clamp(percent, 0.0, 100.0);
     const int inner_top = 2;
     const int inner_bot = h - 3;
     const int inner_h = std::max(1, inner_bot - inner_top + 1);
@@ -77,10 +78,35 @@ HICON create_cpu_meter_hicon(double cpu_percent) noexcept {
     if (clamped > 0.5 && fill_rows == 0) fill_rows = 1;
     const int fill_start_y = inner_bot - fill_rows + 1;
 
-    uint8_t bar_r = 34, bar_g = 211, bar_b = 107; // Green (#22D36B)
+    // 各指标专属配色（高负载统一告警红，中高负载琥珀黄）
+    uint8_t bar_r = 34, bar_g = 211, bar_b = 107; // CPU: 翠绿 #22D36B
+    uint8_t border_r = 110, border_g = 148, border_b = 185;
+    switch (mode) {
+        case TrayMetricMode::Cpu:
+            bar_r = 34; bar_g = 211; bar_b = 107;
+            break;
+        case TrayMetricMode::Memory:
+            bar_r = 167; bar_g = 139; bar_b = 250; // 亮紫 #A78BFA
+            border_r = 148; border_g = 128; border_b = 205;
+            break;
+        case TrayMetricMode::Disk:
+            bar_r = 56; bar_g = 189; bar_b = 248;  // 天蓝 #38BDF8
+            border_r = 96; border_g = 165; border_b = 210;
+            break;
+        case TrayMetricMode::Network:
+            bar_r = 45; bar_g = 212; bar_b = 191;  // 活力青 #2DD4BF
+            border_r = 90; border_g = 175; border_b = 170;
+            break;
+        case TrayMetricMode::Gpu:
+            bar_r = 251; bar_g = 146; bar_b = 60;  // 亮橙 #FB923C
+            border_r = 195; border_g = 140; border_b = 98;
+            break;
+        case TrayMetricMode::StaticIcon:
+            break;
+    }
     if (clamped >= 90.0) {
         bar_r = 248; bar_g = 113; bar_b = 113; // Red
-    } else if (clamped >= 70.0) {
+    } else if (clamped >= 75.0 && mode != TrayMetricMode::Gpu) {
         bar_r = 251; bar_g = 191; bar_b = 36;  // Amber
     }
 
@@ -94,7 +120,7 @@ HICON create_cpu_meter_hicon(double cpu_percent) noexcept {
             }
             const bool border = (x == 0 || x == w - 1 || y == 0 || y == h - 1);
             if (border) {
-                blend_pixel_bgra(px, 110, 148, 185, 225);
+                blend_pixel_bgra(px, border_r, border_g, border_b, 225);
                 continue;
             }
             // Inner frame dark backdrop
@@ -260,9 +286,17 @@ bool SystemTrayIcon::init(HWND target_hwnd, HINSTANCE hinst, UINT icon_res_id, T
     const int sm_cy = ::GetSystemMetrics(SM_CYSMICON);
     static_icon_ = reinterpret_cast<HICON>(::LoadImageW(
         hinst_, MAKEINTRESOURCEW(app_icon_res_id_), IMAGE_ICON, sm_cx, sm_cy, LR_DEFAULTCOLOR));
-    rebuild_cpu_icon(0.0);
+    rebuild_metric_icon(0.0, metric_mode_);
 
     return add_or_restore_tray_icon();
+}
+
+void SystemTrayIcon::set_metric_mode(TrayMetricMode mode) {
+    if (metric_mode_ == mode && last_primary_bucket_ != -1) return;
+    metric_mode_ = mode;
+    last_primary_bucket_ = -1;
+    last_tip_hash_ = -1;
+    update_metrics(last_metrics_);
 }
 
 bool SystemTrayIcon::add_or_restore_tray_icon() {
@@ -273,15 +307,16 @@ bool SystemTrayIcon::add_or_restore_tray_icon() {
     nid.uID = kTrayUid;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = kTrayCallbackMsg;
-    nid.hIcon = dynamic_icon_ ? dynamic_icon_ : static_icon_;
+    nid.hIcon = (metric_mode_ == TrayMetricMode::StaticIcon || !dynamic_icon_) ? static_icon_ : dynamic_icon_;
     ::wcsncpy_s(nid.szTip, tooltip_, _TRUNCATE);
 
     added_ = (::Shell_NotifyIconW(NIM_ADD, &nid) != FALSE);
     return added_;
 }
 
-void SystemTrayIcon::rebuild_cpu_icon(double cpu_percent) {
-    HICON next = create_cpu_meter_hicon(cpu_percent);
+void SystemTrayIcon::rebuild_metric_icon(double percent, TrayMetricMode mode) {
+    if (mode == TrayMetricMode::StaticIcon) return;
+    HICON next = create_metric_meter_hicon(percent, mode);
     if (!next) return;
     if (dynamic_icon_) {
         ::DestroyIcon(dynamic_icon_);
@@ -289,26 +324,61 @@ void SystemTrayIcon::rebuild_cpu_icon(double cpu_percent) {
     dynamic_icon_ = next;
 }
 
-void SystemTrayIcon::update_metrics(double cpu_percent, double mem_percent) {
+void SystemTrayIcon::update_metrics(const TrayMetricsSnapshot& metrics) {
+    last_metrics_ = metrics;
     if (!tray_hwnd_ || !added_) return;
-    const int cpu_b = std::clamp(static_cast<int>(std::lround(cpu_percent)), 0, 100);
-    const int mem_b = std::clamp(static_cast<int>(std::lround(mem_percent)), 0, 100);
-    if (cpu_b == last_cpu_bucket_ && mem_b == last_mem_bucket_) {
+
+    const int cpu_b  = std::clamp(static_cast<int>(std::lround(metrics.cpu_percent)), 0, 100);
+    const int mem_b  = std::clamp(static_cast<int>(std::lround(metrics.mem_percent)), 0, 100);
+    const int disk_b = std::clamp(static_cast<int>(std::lround(metrics.disk_percent)), 0, 100);
+    const int net_b  = std::clamp(static_cast<int>(std::lround(metrics.net_percent)), 0, 100);
+    const int gpu_b  = std::clamp(static_cast<int>(std::lround(metrics.gpu_percent)), 0, 100);
+
+    double primary_val = metrics.cpu_percent;
+    int primary_bucket = cpu_b;
+    switch (metric_mode_) {
+        case TrayMetricMode::Cpu:        primary_val = metrics.cpu_percent;  primary_bucket = cpu_b; break;
+        case TrayMetricMode::Memory:     primary_val = metrics.mem_percent;  primary_bucket = mem_b; break;
+        case TrayMetricMode::Disk:       primary_val = metrics.disk_percent; primary_bucket = disk_b; break;
+        case TrayMetricMode::Network:    primary_val = metrics.net_percent;  primary_bucket = net_b; break;
+        case TrayMetricMode::Gpu:        primary_val = metrics.gpu_percent;  primary_bucket = gpu_b; break;
+        case TrayMetricMode::StaticIcon: primary_val = 0.0;                  primary_bucket = 999; break;
+    }
+
+    const int net_kbps = static_cast<int>(std::lround(metrics.net_bytes_per_sec / 1024.0));
+    const int tip_hash = (cpu_b * 131) ^ (mem_b * 17) ^ (disk_b * 31) ^ (gpu_b * 53) ^ (net_kbps * 7) ^ (static_cast<int>(metric_mode_) * 997);
+    if (primary_bucket == last_primary_bucket_ && tip_hash == last_tip_hash_) {
         return;
     }
-    last_cpu_bucket_ = cpu_b;
-    last_mem_bucket_ = mem_b;
 
-    rebuild_cpu_icon(cpu_percent);
+    const bool icon_changed = (primary_bucket != last_primary_bucket_);
+    last_primary_bucket_ = primary_bucket;
+    last_tip_hash_ = tip_hash;
+
+    if (icon_changed && metric_mode_ != TrayMetricMode::StaticIcon) {
+        rebuild_metric_icon(primary_val, metric_mode_);
+    }
+
+    wchar_t net_str[32]{};
+    const double mbps = metrics.net_bytes_per_sec / (1024.0 * 1024.0);
+    if (mbps >= 0.1) {
+        std::swprintf(net_str, 32, L"%.1f MB/s", mbps);
+    } else if (metrics.net_bytes_per_sec >= 1024.0) {
+        std::swprintf(net_str, 32, L"%.0f KB/s", metrics.net_bytes_per_sec / 1024.0);
+    } else {
+        std::swprintf(net_str, 32, L"0 KB/s");
+    }
+
     std::swprintf(tooltip_, sizeof(tooltip_) / sizeof(tooltip_[0]),
-                  L"任务管理器\nCPU 利用率: %d%%\n内存: %d%%", cpu_b, mem_b);
+                  L"任务管理器\nCPU: %d%%  |  内存: %d%%\n磁盘: %d%%  |  GPU: %d%%\n网络: %ls",
+                  cpu_b, mem_b, disk_b, gpu_b, net_str);
 
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = tray_hwnd_;
     nid.uID = kTrayUid;
     nid.uFlags = NIF_ICON | NIF_TIP;
-    nid.hIcon = dynamic_icon_ ? dynamic_icon_ : static_icon_;
+    nid.hIcon = (metric_mode_ == TrayMetricMode::StaticIcon || !dynamic_icon_) ? static_icon_ : dynamic_icon_;
     ::wcsncpy_s(nid.szTip, tooltip_, _TRUNCATE);
     ::Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
@@ -334,6 +404,25 @@ void SystemTrayIcon::show_context_menu() {
         ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 2 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedLow, L"低 (2 秒)");
         ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 3 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedPaused, L"已暂停");
         ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(speed_menu), L"更新速度");
+    }
+    HMENU metric_menu = ::CreatePopupMenu();
+    if (metric_menu) {
+        const int cur_mode = callbacks_.get_tray_metric_mode
+            ? callbacks_.get_tray_metric_mode(callbacks_.user_data)
+            : static_cast<int>(metric_mode_);
+        static const wchar_t* kModeLabels[6] = {
+            L"CPU 总用量",
+            L"内存使用率",
+            L"磁盘活动时间",
+            L"网络吞吐量",
+            L"GPU 总用量",
+            L"固定应用图标"
+        };
+        for (int i = 0; i < 6; ++i) {
+            ::AppendMenuW(metric_menu, MF_STRING | (cur_mode == i ? MF_CHECKED : MF_UNCHECKED),
+                          kCmdTrayMetricBase + static_cast<UINT>(i), kModeLabels[i]);
+        }
+        ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(metric_menu), L"托盘图标显示");
     }
     ::AppendMenuW(menu, MF_STRING | (topmost ? MF_CHECKED : MF_UNCHECKED), kCmdTopmost, L"始终在最前面");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -426,6 +515,19 @@ LRESULT SystemTrayIcon::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     callbacks_.on_set_update_speed(callbacks_.user_data, static_cast<int>(cmd - kCmdSpeedHigh));
                 }
                 return 0;
+            case kCmdTrayMetricBase:
+            case kCmdTrayMetricBase + 1:
+            case kCmdTrayMetricBase + 2:
+            case kCmdTrayMetricBase + 3:
+            case kCmdTrayMetricBase + 4:
+            case kCmdTrayMetricBase + 5: {
+                const int m = static_cast<int>(cmd - kCmdTrayMetricBase);
+                set_metric_mode(static_cast<TrayMetricMode>(m));
+                if (callbacks_.on_set_tray_metric_mode) {
+                    callbacks_.on_set_tray_metric_mode(callbacks_.user_data, m);
+                }
+                return 0;
+            }
             case kCmdExit:
                 if (callbacks_.on_exit) {
                     callbacks_.on_exit(callbacks_.user_data);

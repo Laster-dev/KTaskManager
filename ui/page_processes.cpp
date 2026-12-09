@@ -1,4 +1,5 @@
 #include "ui_state.hpp"
+#include "context_menu_kit.hpp"
 
 #include <Windows.h>
 
@@ -544,7 +545,7 @@ void show_select_proc_columns_dialog(UiAppState& state) {
         ktui::VStack(std::move(checks))
             .align_items(ktui::AlignItems::Stretch)
             .spacing(8.0f)
-    }.max_height(320.0f);
+    }.max_height(320.0f).reserve_scrollbar_space(true);
 
     ktui::ContentDialog("选择列 (进程)")
         .content("选择要在「进程」页面显示的列。")
@@ -652,6 +653,8 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
     state.proc_applied_cols_rev = state.proc_cols_rev;
 
     auto grid = ktui::DataGrid()
+        .multi_select(false)
+        .reserve_scrollbar_space(true)
         .columns(build_proc_grid_columns(state))
         .row_height(30.0f)
         .tabular_nums(true)
@@ -692,19 +695,17 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                         }));
             }
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(
-                ktui::MenuFlyoutItem("选择列...")
-                    .on_click([&state]() { show_select_proc_columns_dialog(state); }));
-            items.push_back(
-                ktui::MenuFlyoutItem("恢复默认列")
-                    .on_click([&state]() {
-                        state.proc_visible_cols.clear();
-                        state.proc_col_widths.clear();
-                        ensure_proc_cols_init(state);
-                        ++state.proc_cols_rev;
-                        state.rev.set(state.rev.get() + 1);
-                        save_ui_config(state);
-                    }));
+            items.push_back(make_inline_action_row({
+                {"选择列...", menu_icons::kColumns, [&state]() { show_select_proc_columns_dialog(state); }},
+                {"恢复默认", menu_icons::kRestart, [&state]() {
+                    state.proc_visible_cols.clear();
+                    state.proc_col_widths.clear();
+                    ensure_proc_cols_init(state);
+                    ++state.proc_cols_rev;
+                    state.rev.set(state.rev.get() + 1);
+                    save_ui_config(state);
+                }}
+            }));
             return items;
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
@@ -723,80 +724,86 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             uint64_t hwnd = (proc && !proc->windows.empty()) ? proc->windows.front().hwnd : 0;
 
             std::vector<ktui::MenuFlyoutItem> items;
+            // Win11 顶部快捷操作栏：高频动作一排直达
+            items.push_back(make_action_tile_bar({
+                {"结束任务", menu_icons::kEndTask, [pid]() {
+                    notify_status("结束任务", ktm::ProcessController::terminate_process(pid));
+                }, false, true},
+                {"重新启动", menu_icons::kRestart, [pid]() {
+                    auto r = ktm::ProcessController::restart_process(pid);
+                    notify_status("重新启动进程", r.status);
+                }},
+                {"打开位置", menu_icons::kFolderOpen, [ppath]() {
+                    notify_status("打开文件所在的位置", ktm::ProcessController::open_file_location(ppath));
+                }, ppath.empty()},
+                {"属性", menu_icons::kInfo, [ppath]() {
+                    notify_status("属性", ktm::ProcessController::show_file_properties(ppath));
+                }, ppath.empty()}
+            }));
+            items.push_back(ktui::MenuFlyoutItem::separator());
+
+            // 窗口控制（存在可见窗口时归并为一行紧凑图标操作）
             if (hwnd != 0) {
-                items.push_back(ktui::MenuFlyoutItem("切换至").on_click([hwnd]() {
-                    notify_status("切换至窗口", ktm::ProcessController::switch_to_window(hwnd));
-                }));
-                items.push_back(ktui::MenuFlyoutItem("置于顶层").on_click([hwnd]() {
-                    notify_status("置于顶层", ktm::ProcessController::bring_to_front(hwnd));
-                }));
-                items.push_back(ktui::MenuFlyoutItem("窗口操作").sub_items({
-                    ktui::MenuFlyoutItem("最小化").on_click([hwnd]() {
+                items.push_back(make_action_tile_bar({
+                    {"切换至", menu_icons::kWindowSwitch, [hwnd]() {
+                        notify_status("切换至窗口", ktm::ProcessController::switch_to_window(hwnd));
+                    }},
+                    {"置顶", menu_icons::kBringFront, [hwnd]() {
+                        notify_status("置于顶层", ktm::ProcessController::bring_to_front(hwnd));
+                    }},
+                    {"最小化", menu_icons::kMinimize, [hwnd]() {
                         notify_status("最小化窗口", ktm::ProcessController::minimize_window(hwnd));
-                    }),
-                    ktui::MenuFlyoutItem("最大化").on_click([hwnd]() {
+                    }},
+                    {"最大化", menu_icons::kMaximize, [hwnd]() {
                         notify_status("最大化窗口", ktm::ProcessController::maximize_window(hwnd));
-                    }),
-                    ktui::MenuFlyoutItem("关闭窗口").on_click([hwnd]() {
+                    }},
+                    {"关闭", menu_icons::kClose, [hwnd]() {
                         notify_status("关闭窗口", ktm::ProcessController::close_window(hwnd));
-                    })
-                }));
+                    }, false, true}
+                }, 44.0f));
                 items.push_back(ktui::MenuFlyoutItem::separator());
             }
 
-            items.push_back(ktui::MenuFlyoutItem("结束任务")
-                .shortcut("Del")
-                .on_click([pid]() {
-                    notify_status("结束任务", ktm::ProcessController::terminate_process(pid));
+            items.push_back(ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+                .svg(menu_icons::kInspector)
+                .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));
+            items.push_back(ktui::MenuFlyoutItem("转到详细信息")
+                .svg(menu_icons::kGoTo)
+                .on_click([&state, pid]() {
+                    state.selected_detail_pid.set(pid);
+                    state.pending_select_detail_pid = pid;
+                    state.nav_selected.set("details");
                 }));
-            items.push_back(ktui::MenuFlyoutItem("结束进程树")
-                .on_click([pid]() {
-                    notify_status("结束进程树", ktm::ProcessController::terminate_process_tree(pid));
-                }));
-            items.push_back(ktui::MenuFlyoutItem("重新启动")
-                .on_click([pid]() {
-                    auto r = ktm::ProcessController::restart_process(pid);
-                    notify_status("重新启动进程", r.status);
-                }));
-            items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(ktui::MenuFlyoutItem("效率模式")
                 .is_checkable(true)
                 .checked(is_eff)
                 .on_click([pid, is_eff]() {
                     notify_status("效率模式", ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
                 }));
+            items.push_back(ktui::MenuFlyoutItem("结束进程树")
+                .svg(menu_icons::kProcessTree)
+                .on_click([pid]() {
+                    notify_status("结束进程树", ktm::ProcessController::terminate_process_tree(pid));
+                }));
+            items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(ktui::MenuFlyoutItem("创建内存转储文件")
+                .svg(menu_icons::kDump)
                 .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }));
-            items.push_back(ktui::MenuFlyoutItem("进程检查器 (深度详情)")
-                .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));
-            items.push_back(ktui::MenuFlyoutItem("转到详细信息")
-                .on_click([&state, pid]() {
-                    state.selected_detail_pid.set(pid);
-                    state.pending_select_detail_pid = pid;
-                    state.nav_selected.set("details");
-                }));
-            items.push_back(ktui::MenuFlyoutItem::separator());
-            const int vm = state.proc_view_mode.get();
-            items.push_back(ktui::MenuFlyoutItem("视图模式").sub_items({
-                ktui::MenuFlyoutItem("应用分组").radio(true).checked(vm == 0).on_click([&state]() { state.proc_view_mode.set(0); }),
-                ktui::MenuFlyoutItem("进程树 (父子层级)").radio(true).checked(vm == 1).on_click([&state]() { state.proc_view_mode.set(1); })
-            }));
             items.push_back(ktui::MenuFlyoutItem("文件锁检查器...")
+                .svg(menu_icons::kLock)
                 .on_click([&state]() { show_file_lock_inspector_flow(state); }));
-            items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(ktui::MenuFlyoutItem("打开文件所在的位置")
-                .disabled(ppath.empty())
-                .on_click([ppath]() {
-                    notify_status("打开文件所在的位置", ktm::ProcessController::open_file_location(ppath));
-                }));
             items.push_back(ktui::MenuFlyoutItem("联机搜索")
+                .svg(menu_icons::kSearch)
                 .on_click([pname]() {
                     ktm::SystemController::search_online(pname);
                 }));
-            items.push_back(ktui::MenuFlyoutItem("属性")
-                .disabled(ppath.empty())
-                .on_click([ppath]() {
-                    notify_status("属性", ktm::ProcessController::show_file_properties(ppath));
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            const int vm = state.proc_view_mode.get();
+            items.push_back(ktui::MenuFlyoutItem("视图模式")
+                .svg(menu_icons::kViewMode)
+                .sub_items({
+                    ktui::MenuFlyoutItem("应用分组").radio(true).checked(vm == 0).on_click([&state]() { state.proc_view_mode.set(0); }),
+                    ktui::MenuFlyoutItem("进程树 (父子层级)").radio(true).checked(vm == 1).on_click([&state]() { state.proc_view_mode.set(1); })
                 }));
             return items;
         })

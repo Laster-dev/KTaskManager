@@ -25,6 +25,24 @@ bool acquire_single_instance_mutex() noexcept;
 void release_single_instance_mutex() noexcept;
 bool notify_existing_instance() noexcept;
 
+enum class TrayMetricMode : int {
+    Cpu = 0,
+    Memory = 1,
+    Disk = 2,
+    Network = 3,
+    Gpu = 4,
+    StaticIcon = 5
+};
+
+struct TrayMetricsSnapshot {
+    double cpu_percent = 0.0;
+    double mem_percent = 0.0;
+    double disk_percent = 0.0;
+    double net_percent = 0.0;
+    double net_bytes_per_sec = 0.0;
+    double gpu_percent = 0.0;
+};
+
 struct TrayCallbacks {
     void* user_data = nullptr;
     void (*on_show_activate)(void* user_data) = nullptr;
@@ -32,11 +50,13 @@ struct TrayCallbacks {
     bool (*is_topmost)(void* user_data) = nullptr;
     int (*get_update_speed)(void* user_data) = nullptr;
     void (*on_set_update_speed)(void* user_data, int speed_idx) = nullptr;
+    int (*get_tray_metric_mode)(void* user_data) = nullptr;
+    void (*on_set_tray_metric_mode)(void* user_data, int mode_idx) = nullptr;
     void (*on_exit)(void* user_data) = nullptr;
 };
 
 // Direct Win32 Shell_NotifyIconW tray controller with dynamic Task-Manager-style
-// live CPU usage bar icon and native context menu (zero UI-framework dependency).
+// live metric bar icon (CPU/Memory/Disk/Network/GPU/Static) and native context menu.
 class SystemTrayIcon {
 public:
     SystemTrayIcon() = default;
@@ -46,7 +66,8 @@ public:
     SystemTrayIcon& operator=(const SystemTrayIcon&) = delete;
 
     bool init(HWND target_hwnd, HINSTANCE hinst, UINT icon_res_id, TrayCallbacks callbacks);
-    void update_metrics(double cpu_percent, double mem_percent);
+    void set_metric_mode(TrayMetricMode mode);
+    void update_metrics(const TrayMetricsSnapshot& metrics);
     void shutdown();
 
 private:
@@ -55,7 +76,7 @@ private:
 
     bool add_or_restore_tray_icon();
     void show_context_menu();
-    void rebuild_cpu_icon(double cpu_percent);
+    void rebuild_metric_icon(double percent, TrayMetricMode mode);
 
     HWND target_hwnd_ = nullptr;
     HWND tray_hwnd_ = nullptr;
@@ -68,8 +89,10 @@ private:
     UINT taskbar_created_msg_ = 0;
     UINT activate_instance_msg_ = 0;
     bool added_ = false;
-    int last_cpu_bucket_ = -1;
-    int last_mem_bucket_ = -1;
+    TrayMetricMode metric_mode_ = TrayMetricMode::Cpu;
+    TrayMetricsSnapshot last_metrics_{};
+    int last_primary_bucket_ = -1;
+    int last_tip_hash_ = -1;
     wchar_t tooltip_[128]{};
 };
 

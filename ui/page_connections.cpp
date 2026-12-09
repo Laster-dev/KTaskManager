@@ -1,4 +1,5 @@
 #include "ui_state.hpp"
+#include "context_menu_kit.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -101,6 +102,8 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
     };
 
     return ktui::DataGrid()
+        .multi_select(false)
+        .reserve_scrollbar_space(true)
             .columns({
                 ktui::DataGridColumn("进程").width(200.0f).sortable(true),
                 ktui::DataGridColumn("PID").width(68.0f).sortable(true).numeric(true),
@@ -130,34 +133,33 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
                                            " -> " + c.remote_addr + ":" + std::to_string(c.remote_port);
 
                 return {
-                    ktui::MenuFlyoutItem("断开 TCP 连接")
-                        .disabled(!can_close)
-                        .on_click([c]() {
+                    make_action_tile_bar({
+                        {"断开连接", menu_icons::kDisconnect, [c]() {
                             auto st = ktm::ConnectionCollector::close_tcp_connection(
                                 c.local_addr_v4, c.local_port, c.remote_addr_v4, c.remote_port);
                             notify_status("断开 TCP 连接", st);
-                        }),
-                    ktui::MenuFlyoutItem("复制连接端点")
-                        .on_click([endpoint_str]() {
+                        }, !can_close, true},
+                        {"复制端点", menu_icons::kCopy, [endpoint_str]() {
                             copy_text_to_clipboard(endpoint_str);
-                        }),
+                        }},
+                        {"结束进程", menu_icons::kEndTask, [pid = c.pid]() {
+                            notify_status("结束任务", ktm::ProcessController::terminate_process(pid));
+                        }, c.pid <= 4, true}
+                    }),
                     ktui::MenuFlyoutItem::separator(),
                     ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+                        .svg(menu_icons::kInspector)
                         .disabled(c.pid == 0)
                         .on_click([&state, pid = c.pid]() {
                             show_process_inspector_dialog(state, pid);
                         }),
                     ktui::MenuFlyoutItem("转到详细信息")
+                        .svg(menu_icons::kGoTo)
                         .disabled(c.pid == 0)
                         .on_click([&state, pid = c.pid]() {
                             state.selected_detail_pid.set(pid);
                             state.pending_select_detail_pid = pid;
                             state.nav_selected.set("details");
-                        }),
-                    ktui::MenuFlyoutItem("结束所属进程")
-                        .disabled(c.pid <= 4)
-                        .on_click([pid = c.pid]() {
-                            notify_status("结束任务", ktm::ProcessController::terminate_process(pid));
                         })
                 };
             })

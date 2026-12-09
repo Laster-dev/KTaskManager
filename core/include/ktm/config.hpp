@@ -8,13 +8,17 @@ namespace ktm {
 
 struct AppConfig {
     bool is_dark = true;
-    int backdrop_idx = 0;         // 0=Mica, 1=MicaAlt, 2=Acrylic
+    int backdrop_idx = 0;         // 0=Mica, 1=MicaAlt, 2=None
+    bool hardware_acceleration = false; // Default OFF (CPU GDI); when ON uses DirectX 12 GPU
+    int animation_mode = 0;       // 0=Follow System, 1=Enabled, 2=Disabled
+    bool pointer_reveal_enabled = true;
     int update_speed_idx = 1;     // 0=High(0.5s), 1=Normal(1s), 2=Low(2s), 3=Paused
     int byte_unit_idx = 0;        // 0=Auto, 1=MB
     std::string default_page = "processes";
 
     bool always_on_top = false;
     bool minimize_to_tray = false;
+    int tray_metric_mode = 0;     // 0=CPU, 1=Memory, 2=Disk, 3=Network, 4=GPU, 5=StaticIcon
     bool auto_elevate_on_startup = false;
 
     int proc_view_mode = 0;       // 0=grouped, 1=flat

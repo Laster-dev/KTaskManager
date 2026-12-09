@@ -170,8 +170,60 @@ enum class StartupSource : uint8_t {
     RegistryLocalMachineWow64,
     StartupFolderCurrentUser,
     StartupFolderCommon,
-    PackagedApp
+    PackagedApp,
+    RegistryCurrentUserRunOnce,
+    RegistryLocalMachineRunOnce,
+    RegistryLocalMachineWow64RunOnce,
+    PolicyRunCurrentUser,
+    PolicyRunLocalMachine,
+    ScheduledTask,
+    AutoStartService,
+    BootDriver,
+    Winlogon,
+    ImageFileExecution,
+    AppInitDll,
+    BootExecute
 };
+
+enum class StartupCategory : uint8_t {
+    All = 0,
+    Logon,
+    Packaged,
+    ScheduledTasks,
+    Services,
+    Drivers,
+    System
+};
+
+[[nodiscard]] inline StartupCategory startup_category_of(StartupSource s) noexcept {
+    switch (s) {
+        case StartupSource::RegistryCurrentUser:
+        case StartupSource::RegistryLocalMachine:
+        case StartupSource::RegistryLocalMachineWow64:
+        case StartupSource::RegistryCurrentUserRunOnce:
+        case StartupSource::RegistryLocalMachineRunOnce:
+        case StartupSource::RegistryLocalMachineWow64RunOnce:
+        case StartupSource::PolicyRunCurrentUser:
+        case StartupSource::PolicyRunLocalMachine:
+        case StartupSource::StartupFolderCurrentUser:
+        case StartupSource::StartupFolderCommon:
+            return StartupCategory::Logon;
+        case StartupSource::PackagedApp:
+            return StartupCategory::Packaged;
+        case StartupSource::ScheduledTask:
+            return StartupCategory::ScheduledTasks;
+        case StartupSource::AutoStartService:
+            return StartupCategory::Services;
+        case StartupSource::BootDriver:
+            return StartupCategory::Drivers;
+        case StartupSource::Winlogon:
+        case StartupSource::ImageFileExecution:
+        case StartupSource::AppInitDll:
+        case StartupSource::BootExecute:
+            return StartupCategory::System;
+    }
+    return StartupCategory::Logon;
+}
 
 enum class StartupImpact : uint8_t {
     NotMeasured = 0,

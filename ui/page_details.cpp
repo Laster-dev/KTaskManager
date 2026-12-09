@@ -1,4 +1,5 @@
 #include "ui_state.hpp"
+#include "context_menu_kit.hpp"
 
 #include <Windows.h>
 
@@ -301,7 +302,7 @@ void show_select_columns_dialog(UiAppState& state) {
         ktui::VStack(std::move(checks))
             .align_items(ktui::AlignItems::Stretch)
             .spacing(8.0f)
-    }.max_height(320.0f);
+    }.max_height(320.0f).reserve_scrollbar_space(true);
 
     ktui::ContentDialog("选择列")
         .content("选择将显示在表上的列。")
@@ -431,6 +432,8 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
     state.detail_applied_cols_rev = state.detail_cols_rev;
 
     auto grid = ktui::DataGrid()
+        .multi_select(false)
+        .reserve_scrollbar_space(true)
         .columns(build_detail_grid_columns(state))
         .row_height(28.0f)
         .tabular_nums(true)
@@ -442,17 +445,17 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
         })
         .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent&) -> std::vector<ktui::MenuFlyoutItem> {
             return {
-                ktui::MenuFlyoutItem("选择列...")
-                    .on_click([&state]() { show_select_columns_dialog(state); }),
-                ktui::MenuFlyoutItem("恢复默认列")
-                    .on_click([&state]() {
+                make_inline_action_row({
+                    {"选择列...", menu_icons::kColumns, [&state]() { show_select_columns_dialog(state); }},
+                    {"恢复默认列", menu_icons::kRestart, [&state]() {
                         state.detail_visible_cols.clear();
                         state.detail_col_widths.clear();
                         ensure_detail_cols_init(state);
                         ++state.detail_cols_rev;
                         state.rev.set(state.rev.get() + 1);
                         save_ui_config(state);
-                    })
+                    }}
+                })
             };
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
@@ -482,26 +485,50 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
             };
 
             return {
-                ktui::MenuFlyoutItem("进程检查器 (深度详情)")
-                    .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
-                ktui::MenuFlyoutItem("文件锁检查器...")
-                    .on_click([&state]() { show_file_lock_inspector_flow(state); }),
-                ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("结束任务")
-                    .shortcut("Del")
-                    .on_click([pid]() { notify_status("结束任务", ktm::ProcessController::terminate_process(pid)); }),
-                ktui::MenuFlyoutItem("结束进程树")
-                    .on_click([pid]() { notify_status("结束进程树", ktm::ProcessController::terminate_process_tree(pid)); }),
-                ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("设置优先级").sub_items({
-                    make_prio_item("实时", ktm::ProcessPriority::Realtime),
-                    make_prio_item("高", ktm::ProcessPriority::High),
-                    make_prio_item("高于正常", ktm::ProcessPriority::AboveNormal),
-                    make_prio_item("正常", ktm::ProcessPriority::Normal),
-                    make_prio_item("低于正常", ktm::ProcessPriority::BelowNormal),
-                    make_prio_item("低", ktm::ProcessPriority::Idle)
+                make_action_tile_bar({
+                    {"结束任务", menu_icons::kEndTask, [pid]() {
+                        notify_status("结束任务", ktm::ProcessController::terminate_process(pid));
+                    }, false, true},
+                    {"暂停", menu_icons::kPause, [pid]() {
+                        notify_status("暂停进程", ktm::ProcessController::suspend_process(pid));
+                    }},
+                    {"恢复", menu_icons::kPlay, [pid]() {
+                        notify_status("恢复进程", ktm::ProcessController::resume_process(pid));
+                    }},
+                    {"属性", menu_icons::kInfo, [ppath]() {
+                        notify_status("属性", ktm::ProcessController::show_file_properties(ppath));
+                    }, ppath.empty()}
                 }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+                    .svg(menu_icons::kInspector)
+                    .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
+                ktui::MenuFlyoutItem("结束进程树")
+                    .svg(menu_icons::kProcessTree)
+                    .on_click([pid]() { notify_status("结束进程树", ktm::ProcessController::terminate_process_tree(pid)); }),
+                ktui::MenuFlyoutItem("打开文件所在的位置")
+                    .svg(menu_icons::kFolderOpen)
+                    .disabled(ppath.empty())
+                    .on_click([ppath]() { notify_status("打开文件所在的位置", ktm::ProcessController::open_file_location(ppath)); }),
+                ktui::MenuFlyoutItem("转到服务")
+                    .svg(menu_icons::kGoTo)
+                    .on_click([&state, pid]() {
+                        state.pending_select_service_pid = pid;
+                        state.nav_selected.set("services");
+                    }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem("设置优先级")
+                    .svg(menu_icons::kPriority)
+                    .sub_items({
+                        make_prio_item("实时", ktm::ProcessPriority::Realtime),
+                        make_prio_item("高", ktm::ProcessPriority::High),
+                        make_prio_item("高于正常", ktm::ProcessPriority::AboveNormal),
+                        make_prio_item("正常", ktm::ProcessPriority::Normal),
+                        make_prio_item("低于正常", ktm::ProcessPriority::BelowNormal),
+                        make_prio_item("低", ktm::ProcessPriority::Idle)
+                    }),
                 ktui::MenuFlyoutItem("设置相关性")
+                    .svg(menu_icons::kChip)
                     .on_click([&state, pid, pname]() { show_set_affinity_dialog(state, pid, pname); }),
                 ktui::MenuFlyoutItem("效率模式")
                     .is_checkable(true)
@@ -516,26 +543,15 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                         notify_status("UAC 虚拟化", ktm::ProcessController::set_uac_virtualization(pid, !is_uac));
                     }),
                 ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("暂停进程")
-                    .on_click([pid]() { notify_status("暂停进程", ktm::ProcessController::suspend_process(pid)); }),
-                ktui::MenuFlyoutItem("恢复进程")
-                    .on_click([pid]() { notify_status("恢复进程", ktm::ProcessController::resume_process(pid)); }),
                 ktui::MenuFlyoutItem("分析等待链")
+                    .svg(menu_icons::kWaitChain)
                     .on_click([pid, pname]() { show_wait_chain_dialog(pid, pname); }),
                 ktui::MenuFlyoutItem("创建转储文件")
+                    .svg(menu_icons::kDump)
                     .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }),
-                ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("打开文件所在的位置")
-                    .disabled(ppath.empty())
-                    .on_click([ppath]() { notify_status("打开文件所在的位置", ktm::ProcessController::open_file_location(ppath)); }),
-                ktui::MenuFlyoutItem("属性")
-                    .disabled(ppath.empty())
-                    .on_click([ppath]() { notify_status("属性", ktm::ProcessController::show_file_properties(ppath)); }),
-                ktui::MenuFlyoutItem("转到服务")
-                    .on_click([&state, pid]() {
-                        state.pending_select_service_pid = pid;
-                        state.nav_selected.set("services");
-                    })
+                ktui::MenuFlyoutItem("文件锁检查器...")
+                    .svg(menu_icons::kLock)
+                    .on_click([&state]() { show_file_lock_inspector_flow(state); })
             };
         })
         .bind(state.rev, [&state](ktui::RenderDataGrid& n, uint64_t) {

@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(BUILD_TESTING "Build KTaskManager automated test suite" ON)
 option(KTM_BUILD_CLI "Build KTaskManager CLI diagnostic tool" ON)
 option(KTM_BUILD_UI "Build KTaskManager KerneTile (KTUI) desktop UI" ON)
-option(KTM_PURE_GDI "Build KerneTile UI with pure GDI + CPU rasterizer (zero D3D12)" ON)
+option(KTM_PURE_GDI "Build KerneTile UI with pure GDI + CPU rasterizer (zero D3D12)" OFF)
 
 if (MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -132,6 +132,7 @@ target_link_libraries(ktm_core PUBLIC
     uuid
     shlwapi
     windowscodecs
+    taskschd
 )
 
 # ==================== ktm_cli (Diagnostic CLI Tool) ====================

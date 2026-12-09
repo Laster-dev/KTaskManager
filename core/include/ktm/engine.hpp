@@ -57,6 +57,9 @@ public:
     void set_app_history_reset_time_ft(uint64_t reset_ft);
     [[nodiscard]] uint64_t app_history_reset_time_ft() const noexcept;
 
+    // Force immediate refresh of startup entries on the next tick
+    void invalidate_startup_cache();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

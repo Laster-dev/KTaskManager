@@ -25,6 +25,7 @@ ktm::SampleMask mask_for_page(const std::string& page_id) noexcept {
     if (page_id == "details")     return ktm::SampleMask::Processes;
     if (page_id == "services")    return ktm::SampleMask::Services;
     if (page_id == "connections") return ktm::SampleMask::Connections | ktm::SampleMask::Processes;
+    if (page_id == "file_lock")   return ktm::SampleMask::Processes;
     return ktm::SampleMask::Processes;
 }
 
@@ -67,6 +68,11 @@ constexpr const char* kSvgIconServices =
 constexpr const char* kSvgIconConnections =
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\">"
     "<path fill=\"#ffffff\" fill-rule=\"nonzero\" d=\"M16 8C16 8.74 15.905 9.449 15.715 10.129C15.525 10.809 15.257 11.445 14.91 12.039C14.564 12.633 14.147 13.173 13.66 13.66C13.173 14.147 12.633 14.564 12.039 14.91C11.445 15.257 10.807 15.525 10.125 15.715C9.443 15.905 8.734 16 8 16C7.26 16 6.551 15.905 5.871 15.715C5.191 15.525 4.555 15.257 3.961 14.91C3.367 14.564 2.827 14.147 2.34 13.66C1.853 13.173 1.436 12.633 1.09 12.039C0.743 11.445 0.475 10.807 0.285 10.125C0.095 9.443 0 8.734 0 8C0 7.266 0.095 6.557 0.285 5.875C0.475 5.193 0.743 4.555 1.09 3.961C1.436 3.367 1.853 2.827 2.34 2.34C2.827 1.853 3.367 1.436 3.961 1.09C4.555 0.743 5.193 0.475 5.875 0.285C6.557 0.095 7.266 0 8 0C8.734 0 9.443 0.095 10.125 0.285C10.807 0.475 11.445 0.743 12.039 1.09C12.633 1.436 13.173 1.853 13.66 2.34C14.147 2.827 14.564 3.367 14.91 3.961C15.257 4.555 15.525 5.193 15.715 5.875C15.905 6.557 16 7.266 16 8Z M5.305 5L10.695 5C10.654 4.797 10.594 4.557 10.516 4.281C10.438 4.005 10.341 3.719 10.227 3.422C10.112 3.125 9.98 2.832 9.832 2.543C9.684 2.254 9.517 1.995 9.332 1.766C9.147 1.536 8.944 1.352 8.723 1.211C8.501 1.07 8.26 1 8 1C7.74 1 7.499 1.07 7.277 1.211C7.056 1.352 6.853 1.536 6.668 1.766C6.483 1.995 6.316 2.254 6.168 2.543C6.02 2.832 5.888 3.125 5.773 3.422C5.659 3.719 5.563 4.005 5.484 4.281C5.406 4.557 5.346 4.797 5.305 5Z M1.672 5L4.281 5C4.401 4.354 4.574 3.724 4.801 3.109C5.027 2.495 5.331 1.919 5.711 1.383C5.273 1.518 4.854 1.706 4.453 1.945C4.052 2.185 3.678 2.464 3.332 2.781C2.986 3.099 2.671 3.445 2.387 3.82C2.103 4.195 1.865 4.589 1.672 5Z M10.289 1.383C10.669 1.919 10.973 2.495 11.199 3.109C11.426 3.724 11.599 4.354 11.719 5L14.328 5C14.13 4.589 13.891 4.195 13.609 3.82C13.328 3.445 13.014 3.099 12.668 2.781C12.322 2.464 11.948 2.185 11.547 1.945C11.146 1.706 10.727 1.518 10.289 1.383Z M4.125 10C4.078 9.667 4.046 9.335 4.027 9.004C4.009 8.673 4 8.339 4 8C4 7.661 4.009 7.327 4.027 6.996C4.046 6.665 4.078 6.333 4.125 6L1.289 6C1.195 6.328 1.124 6.658 1.074 6.988C1.025 7.319 1 7.656 1 8C1 8.344 1.025 8.681 1.074 9.012C1.124 9.342 1.195 9.672 1.289 10Z M10.875 10C10.922 9.667 10.954 9.335 10.973 9.004C10.991 8.673 11 8.339 11 8C11 7.661 10.991 7.327 10.973 6.996C10.954 6.665 10.922 6.333 10.875 6L5.125 6C5.078 6.333 5.046 6.665 5.027 6.996C5.009 7.327 5 7.661 5 8C5 8.339 5.009 8.673 5.027 9.004C5.046 9.335 5.078 9.667 5.125 10Z M14.711 6L11.875 6C11.922 6.333 11.954 6.665 11.973 6.996C11.991 7.327 12 7.661 12 8C12 8.339 11.991 8.673 11.973 9.004C11.954 9.335 11.922 9.667 11.875 10L14.711 10C14.805 9.672 14.876 9.342 14.926 9.012C14.975 8.681 15 8.344 15 8C15 7.656 14.975 7.319 14.926 6.988C14.876 6.658 14.805 6.328 14.711 6Z M5.711 14.617C5.331 14.081 5.027 13.505 4.801 12.891C4.574 12.276 4.401 11.646 4.281 11L1.672 11C1.865 11.406 2.102 11.798 2.383 12.176C2.664 12.553 2.979 12.9 3.328 13.215C3.677 13.53 4.052 13.809 4.453 14.051C4.854 14.293 5.273 14.482 5.711 14.617Z M10.695 11L5.305 11C5.346 11.203 5.406 11.443 5.484 11.719C5.563 11.995 5.659 12.281 5.773 12.578C5.888 12.875 6.02 13.168 6.168 13.457C6.316 13.746 6.483 14.005 6.668 14.234C6.853 14.464 7.056 14.648 7.277 14.789C7.499 14.93 7.74 15 8 15C8.26 15 8.501 14.93 8.723 14.789C8.944 14.648 9.147 14.464 9.332 14.234C9.517 14.005 9.684 13.746 9.832 13.457C9.98 13.168 10.112 12.875 10.227 12.578C10.341 12.281 10.438 11.995 10.516 11.719C10.594 11.443 10.654 11.203 10.695 11Z M14.328 11L11.719 11C11.599 11.646 11.426 12.276 11.199 12.891C10.973 13.505 10.669 14.081 10.289 14.617C10.727 14.482 11.146 14.294 11.547 14.055C11.948 13.815 12.322 13.536 12.668 13.219C13.014 12.901 13.328 12.555 13.609 12.18C13.891 11.805 14.13 11.411 14.328 11Z\"/>"
+    "</svg>";
+
+constexpr const char* kSvgIconFileLock =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\">"
+    "<path fill=\"#ffffff\" fill-rule=\"evenodd\" d=\"M8 1a3.5 3.5 0 0 0-3.5 3.5V6H3.75A1.75 1.75 0 0 0 2 7.75v5.5C2 14.216 2.784 15 3.75 15h8.5A1.75 1.75 0 0 0 14 13.25v-5.5A1.75 1.75 0 0 0 12.25 6h-.75V4.5A3.5 3.5 0 0 0 8 1zm2.5 5V4.5a2.5 2.5 0 0 0-5 0V6h5zM3.75 7a.75.75 0 0 0-.75.75v5.5c0 .414.336.75.75.75h8.5a.75.75 0 0 0 .75-.75v-5.5a.75.75 0 0 0-.75-.75h-8.5zM8 9a1 1 0 0 1 .5 1.866V12.5a.5.5 0 0 1-1 0v-1.634A1 1 0 0 1 8 9z\"/>"
     "</svg>";
 
 constexpr const char* kSvgIconRunNewTask =
@@ -207,6 +213,15 @@ int main(int argc, char** argv) {
             .bind_two_way(state->search_query)
     );
 
+    // 支持直接拖拽文件到窗口内自动跳转「文件锁检查器」并立即检测占用进程
+    win->on_files_dropped([state](const std::vector<std::string>& files, ktui::PointF) {
+        if (files.empty() || files.front().empty()) return;
+        if (state->nav_selected.get() != "file_lock") {
+            state->nav_selected.set("file_lock");
+        }
+        ktm::ui::run_file_lock_check(*state, files.front());
+    });
+
     auto tray = std::make_shared<ktm::win32_tray::SystemTrayIcon>();
 
     // Subscribe to background engine ticks and marshal safely onto KTUI UI thread
@@ -219,9 +234,31 @@ int main(int argc, char** argv) {
             state->chart_scroll_phase.set(0.0f);
             state->rev.set(state->rev.get() + 1);
             if (snap) {
-                tray->update_metrics(
-                    snap->performance.cpu.total_utilization,
-                    snap->performance.memory.utilization_percent);
+                ktm::win32_tray::TrayMetricsSnapshot tm{};
+                tm.cpu_percent = snap->performance.cpu.total_utilization;
+                tm.mem_percent = snap->performance.memory.utilization_percent;
+                for (const auto& d : snap->performance.disks) {
+                    if (d.active_time_percent > tm.disk_percent) {
+                        tm.disk_percent = d.active_time_percent;
+                    }
+                }
+                double total_net_bps = 0.0;
+                uint64_t total_link_bps = 0;
+                for (const auto& n : snap->performance.networks) {
+                    if (n.connected) {
+                        total_net_bps += (n.send_bps + n.recv_bps);
+                        total_link_bps += n.link_speed_bps;
+                    }
+                }
+                tm.net_bytes_per_sec = total_net_bps / 8.0;
+                const double ref_bps = (total_link_bps > 0) ? static_cast<double>(total_link_bps) : 100'000'000.0;
+                tm.net_percent = std::clamp((total_net_bps / ref_bps) * 100.0, 0.0, 100.0);
+                for (const auto& g : snap->performance.gpus) {
+                    if (g.overall_utilization > tm.gpu_percent) {
+                        tm.gpu_percent = g.overall_utilization;
+                    }
+                }
+                tray->update_metrics(tm);
             }
         });
     });
@@ -250,7 +287,9 @@ int main(int argc, char** argv) {
             ktui::NavigationViewItem("services",    "服务",         ktui::NavigationIcon::None)
                 .icon_painter(make_svg_icon_painter(kSvgIconServices)),
             ktui::NavigationViewItem("connections", "连接",         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconConnections))
+                .icon_painter(make_svg_icon_painter(kSvgIconConnections)),
+            ktui::NavigationViewItem("file_lock",   "文件锁检查器", ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconFileLock))
         })
         .footer_items({
             ktui::NavigationViewItem("__run_new_task__", "运行新任务", ktui::NavigationIcon::None)
@@ -277,6 +316,7 @@ int main(int argc, char** argv) {
             if (id == "details")      return ktm::ui::build_details_page(*state);
             if (id == "services")     return ktm::ui::build_services_page(*state);
             if (id == "connections")  return ktm::ui::build_connections_page(*state);
+            if (id == "file_lock")    return ktm::ui::build_file_lock_page(*state);
             return ktm::ui::build_processes_page(*state);
         })
         .bind(state->perf_summary_mode, [](ktui::RenderNavigationView& nv, int mode) {
@@ -418,6 +458,19 @@ int main(int argc, char** argv) {
                 });
             }
         };
+        tray_cbs.get_tray_metric_mode = [](void* ud) -> int {
+            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
+            return st ? st->tray_metric_mode.get() : 0;
+        };
+        tray_cbs.on_set_tray_metric_mode = [](void* ud, int mode_idx) {
+            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
+            if (st && st->app) {
+                st->app->dispatcher().post_task([st, mode_idx]() {
+                    st->tray_metric_mode.set(std::clamp(mode_idx, 0, 5));
+                    ktm::ui::save_ui_config(*st);
+                });
+            }
+        };
         tray_cbs.on_exit = [](void* ud) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (st && st->app) {
@@ -425,6 +478,10 @@ int main(int argc, char** argv) {
                 ktm::ui::save_ui_config(*st);
                 st->app->quit(0);
             }
+        };
+        tray->set_metric_mode(static_cast<ktm::win32_tray::TrayMetricMode>(std::clamp(state->tray_metric_mode.get(), 0, 5)));
+        state->on_tray_metric_mode_changed = [tray](int mode_idx) {
+            tray->set_metric_mode(static_cast<ktm::win32_tray::TrayMetricMode>(std::clamp(mode_idx, 0, 5)));
         };
         tray->init(main_hwnd, ::GetModuleHandleW(nullptr),
                    ktm::win32_tray::kAppIconResourceId, tray_cbs);
@@ -462,18 +519,26 @@ int main(int argc, char** argv) {
     auto scroll_pending = std::make_shared<std::atomic<bool>>(false);
     std::thread scroll_thread([state, &app, on_perf_page, scroll_running, scroll_pending]() {
         while (scroll_running->load(std::memory_order_relaxed)) {
-            if (!on_perf_page->load(std::memory_order_relaxed)) {
+            if (!on_perf_page->load(std::memory_order_relaxed) ||
+                !ktui::MotionSettings::animations_enabled()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(42)); // ~24 FPS
             if (!scroll_running->load(std::memory_order_relaxed) ||
-                !on_perf_page->load(std::memory_order_relaxed)) {
+                !on_perf_page->load(std::memory_order_relaxed) ||
+                !ktui::MotionSettings::animations_enabled()) {
                 continue;
             }
             if (!scroll_pending->exchange(true, std::memory_order_acq_rel)) {
                 app.dispatcher().post_task([state, scroll_pending]() {
                     scroll_pending->store(false, std::memory_order_release);
+                    if (!ktui::MotionSettings::animations_enabled()) {
+                        if (state->chart_scroll_phase.get() != 0.0f) {
+                            state->chart_scroll_phase.set(0.0f);
+                        }
+                        return;
+                    }
                     const int sp = state->update_speed_idx.get();
                     if (sp == 3) return; // Paused
                     const float interval = (sp == 0) ? 0.5f : ((sp == 2) ? 2.0f : 1.0f);

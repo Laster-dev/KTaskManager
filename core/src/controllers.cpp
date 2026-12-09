@@ -11,6 +11,7 @@
 #include <WtsApi32.h>
 #include <shellapi.h>
 #include <wct.h>
+#include <taskschd.h>
 
 namespace ktm {
 
@@ -649,8 +650,80 @@ Status StartupController::set_startup_enabled(const StartupAppInfo& item, bool e
             }
             return Status::success();
         }
+        case StartupSource::ScheduledTask: {
+            HRESULT hr_co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            const bool need_uninit = (hr_co == S_OK || hr_co == S_FALSE);
+            auto cleanup_co = [&]() {
+                if (need_uninit) ::CoUninitialize();
+            };
+
+            ITaskService* svc = nullptr;
+            HRESULT hr = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER,
+                                            IID_ITaskService, reinterpret_cast<void**>(&svc));
+            if (FAILED(hr) || !svc) {
+                cleanup_co();
+                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), "无法连接到任务计划程序服务");
+            }
+            VARIANT empty;
+            ::VariantInit(&empty);
+            hr = svc->Connect(empty, empty, empty, empty);
+            if (FAILED(hr)) {
+                svc->Release();
+                cleanup_co();
+                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), "连接任务计划程序失败");
+            }
+
+            std::wstring full_path = win::utf8_to_wide(item.registry_value_name);
+            size_t slash = full_path.find_last_of(L'\\');
+            std::wstring folder_path = (slash == std::wstring::npos || slash == 0) ? L"\\" : full_path.substr(0, slash);
+            std::wstring task_name = (slash == std::wstring::npos) ? full_path : full_path.substr(slash + 1);
+
+            ITaskFolder* folder = nullptr;
+            BSTR bfolder = ::SysAllocString(folder_path.c_str());
+            hr = bfolder ? svc->GetFolder(bfolder, &folder) : E_OUTOFMEMORY;
+            if (bfolder) ::SysFreeString(bfolder);
+            if (FAILED(hr) || !folder) {
+                svc->Release();
+                cleanup_co();
+                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), "未找到计划任务目录");
+            }
+
+            IRegisteredTask* task = nullptr;
+            BSTR btask = ::SysAllocString(task_name.c_str());
+            hr = btask ? folder->GetTask(btask, &task) : E_OUTOFMEMORY;
+            if (btask) ::SysFreeString(btask);
+            if (FAILED(hr) || !task) {
+                folder->Release();
+                svc->Release();
+                cleanup_co();
+                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), "未找到指定的计划任务");
+            }
+
+            hr = task->put_Enabled(enable ? VARIANT_TRUE : VARIANT_FALSE);
+            task->Release();
+            folder->Release();
+            svc->Release();
+            cleanup_co();
+
+            if (FAILED(hr)) {
+                DWORD werr = (HRESULT_FACILITY(hr) == FACILITY_WIN32) ? HRESULT_CODE(hr) : static_cast<DWORD>(hr);
+                return Status::error(win::map_win32_error(werr), werr,
+                                     "修改计划任务状态失败（可能需要管理员权限）");
+            }
+            return Status::success();
+        }
+        case StartupSource::AutoStartService:
+        case StartupSource::BootDriver: {
+            if (!item.can_toggle) {
+                return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED,
+                                     "核心引导/系统驱动不允许在此禁用");
+            }
+            return ServiceController::set_startup_type(
+                item.registry_value_name,
+                enable ? ServiceStartupType::Automatic : ServiceStartupType::Disabled);
+        }
         default:
-            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "Unsupported startup source");
+            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "该启动项类型不支持切换启用/禁用状态");
     }
 
     win::UniqueRegKey key;
@@ -1238,7 +1311,12 @@ Status SystemController::run_new_task(const std::string& file, const std::string
         return launch_low_integrity_process(wfile, wargs);
     }
     if (privilege == RunPrivilegeLevel::Standard && win::is_process_elevated()) {
-        return launch_medium_integrity_process(wfile, wargs);
+        Status st = launch_medium_integrity_process(wfile, wargs);
+        if (st.ok() || st.win32_error != ERROR_ELEVATION_REQUIRED) {
+            return st;
+        }
+        // Target manifest requires elevation (e.g. perfmon.exe /res, regedit.exe);
+        // fall through to ShellExecuteExW("open") so Windows launches it cleanly.
     }
     if (privilege == RunPrivilegeLevel::Administrator ||
         privilege == RunPrivilegeLevel::System ||
@@ -1281,7 +1359,19 @@ Status SystemController::run_new_task(const std::string& file, const std::string
 }
 
 Status SystemController::open_resource_monitor() {
-    return run_new_task("perfmon.exe", "/res", false);
+    // perfmon.exe /res carries a highestAvailable manifest; launch directly via ShellExecuteExW
+    // instead of forcing a Medium-IL token (which fails with ERROR_ELEVATION_REQUIRED when elevated).
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOASYNC;
+    sei.lpVerb = L"open";
+    sei.lpFile = L"perfmon.exe";
+    sei.lpParameters = L"/res";
+    sei.nShow = SW_SHOWNORMAL;
+    if (!::ShellExecuteExW(&sei)) {
+        return status_from_last_error("ShellExecuteExW(perfmon.exe /res)");
+    }
+    return Status::success();
 }
 
 Status SystemController::open_services_mmc() {
@@ -1689,19 +1779,108 @@ Status StartupController::delete_startup_entry(const StartupAppInfo& item) {
             root = HKEY_LOCAL_MACHINE;
             run_subkey = L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run";
             break;
+        case StartupSource::RegistryCurrentUserRunOnce:
+            root = HKEY_CURRENT_USER;
+            run_subkey = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+            break;
+        case StartupSource::RegistryLocalMachineRunOnce:
+            root = HKEY_LOCAL_MACHINE;
+            run_subkey = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+            break;
+        case StartupSource::RegistryLocalMachineWow64RunOnce:
+            root = HKEY_LOCAL_MACHINE;
+            run_subkey = L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+            break;
+        case StartupSource::PolicyRunCurrentUser:
+            root = HKEY_CURRENT_USER;
+            run_subkey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run";
+            break;
+        case StartupSource::PolicyRunLocalMachine:
+            root = HKEY_LOCAL_MACHINE;
+            run_subkey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run";
+            break;
         case StartupSource::StartupFolderCurrentUser:
         case StartupSource::StartupFolderCommon: {
-            if (item.target_path.empty()) {
+            const std::string& file_to_delete = !item.command.empty() ? item.command : item.target_path;
+            if (file_to_delete.empty()) {
                 return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Empty startup file path");
             }
-            std::wstring wp = win::utf8_to_wide(item.target_path);
+            std::wstring wp = win::utf8_to_wide(file_to_delete);
             if (!::DeleteFileW(wp.c_str())) {
                 return status_from_last_error("DeleteFileW");
             }
             return Status::success();
         }
+        case StartupSource::ScheduledTask: {
+            HRESULT hr_co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            const bool need_uninit = (hr_co == S_OK || hr_co == S_FALSE);
+            auto cleanup_co = [&]() {
+                if (need_uninit) ::CoUninitialize();
+            };
+
+            ITaskService* svc = nullptr;
+            HRESULT hr = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER,
+                                            IID_ITaskService, reinterpret_cast<void**>(&svc));
+            if (FAILED(hr) || !svc) {
+                cleanup_co();
+                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), "无法连接到任务计划程序服务");
+            }
+            VARIANT empty;
+            ::VariantInit(&empty);
+            hr = svc->Connect(empty, empty, empty, empty);
+            if (FAILED(hr)) {
+                svc->Release();
+                cleanup_co();
+                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), "连接任务计划程序失败");
+            }
+
+            std::wstring full_path = win::utf8_to_wide(item.registry_value_name);
+            size_t slash = full_path.find_last_of(L'\\');
+            std::wstring folder_path = (slash == std::wstring::npos || slash == 0) ? L"\\" : full_path.substr(0, slash);
+            std::wstring task_name = (slash == std::wstring::npos) ? full_path : full_path.substr(slash + 1);
+
+            ITaskFolder* folder = nullptr;
+            BSTR bfolder = ::SysAllocString(folder_path.c_str());
+            hr = bfolder ? svc->GetFolder(bfolder, &folder) : E_OUTOFMEMORY;
+            if (bfolder) ::SysFreeString(bfolder);
+            if (FAILED(hr) || !folder) {
+                svc->Release();
+                cleanup_co();
+                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), "未找到计划任务目录");
+            }
+
+            BSTR btask = ::SysAllocString(task_name.c_str());
+            hr = btask ? folder->DeleteTask(btask, 0) : E_OUTOFMEMORY;
+            if (btask) ::SysFreeString(btask);
+            folder->Release();
+            svc->Release();
+            cleanup_co();
+
+            if (FAILED(hr)) {
+                DWORD werr = (HRESULT_FACILITY(hr) == FACILITY_WIN32) ? HRESULT_CODE(hr) : static_cast<DWORD>(hr);
+                return Status::error(win::map_win32_error(werr), werr,
+                                     "删除计划任务失败（可能需要管理员权限）");
+            }
+            return Status::success();
+        }
+        case StartupSource::ImageFileExecution: {
+            std::wstring sub = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\" +
+                               win::utf8_to_wide(item.registry_value_name);
+            win::UniqueRegKey key;
+            LONG rc = ::RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub.c_str(), 0, KEY_SET_VALUE, key.put());
+            if (rc != ERROR_SUCCESS) {
+                return Status::error(win::map_win32_error(static_cast<DWORD>(rc)), static_cast<DWORD>(rc),
+                                     "RegOpenKeyExW(IFEO): " + win::format_win32_error(static_cast<DWORD>(rc)));
+            }
+            rc = ::RegDeleteValueW(key.get(), L"Debugger");
+            if (rc != ERROR_SUCCESS) {
+                return Status::error(win::map_win32_error(static_cast<DWORD>(rc)), static_cast<DWORD>(rc),
+                                     "RegDeleteValueW(Debugger): " + win::format_win32_error(static_cast<DWORD>(rc)));
+            }
+            return Status::success();
+        }
         default:
-            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "UWP 启动项不支持直接删除，请使用禁用");
+            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "该启动项类型不支持直接删除，请使用禁用或对应管理工具");
     }
 
     win::UniqueRegKey key;

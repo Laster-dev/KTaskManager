@@ -37,9 +37,15 @@ struct UiAppState {
     ktui::State<bool> is_dark{true};
     ktui::State<bool> always_on_top{false};
     ktui::State<bool> minimize_to_tray{false};
+    ktui::State<int> tray_metric_mode{0};  // 0=CPU, 1=内存, 2=磁盘, 3=网络, 4=GPU, 5=固定图标
+    std::function<void(int)> on_tray_metric_mode_changed;
     ktui::State<bool> auto_elevate_on_startup{false};
     ktui::State<bool> replace_system_taskmgr{false};
     ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=None
+    ktui::State<bool> hardware_acceleration{false}; // 默认关闭硬件加速，开启后使用 DirectX 12
+    ktui::State<int> animation_mode{0};    // 0=跟随系统, 1=开启, 2=关闭
+    ktui::State<bool> pointer_reveal_enabled{true};
+    ktui::State<int> settings_pivot_idx{0};
     ktui::State<int> update_speed_idx{1};  // 0=High, 1=Normal, 2=Low, 3=Paused
     int prev_non_paused_speed_idx = 1;
     ktui::State<int> byte_unit_idx{0};     // 0=Traditional (1024 KB/MB), 1=Binary IEC (KiB/MiB), 2=Decimal SI (1000 kB/MB)
@@ -108,15 +114,25 @@ struct UiAppState {
     ktui::State<bool> low_priv_infobar_open{false};
 
     // Startup / Services / Users selection tracking
+    ktui::State<int> startup_pivot_idx{0};
     ktui::State<int> selected_startup_idx{-1};
     ktui::State<int> selected_service_idx{-1};
     ktui::State<int> selected_user_idx{-1};
     std::vector<std::string> service_row_names;
     std::vector<uint32_t> service_row_pids;
     std::vector<uint32_t> user_row_sessions;
+
+    // File Lock Inspector page state
+    ktui::State<std::string> file_lock_path{""};
+    ktui::State<std::string> file_lock_status{"可将文件直接拖拽到此窗口立即检测，或点击「浏览文件...」选择"};
+    ktui::State<uint64_t> file_lock_rev{0};
+    ktui::State<uint32_t> selected_file_lock_pid{0};
+    std::vector<uint32_t> file_lock_pids;
+    std::shared_ptr<RowIconMap> file_lock_row_icons = std::make_shared<RowIconMap>();
 };
 
 // Formatting helpers (zero-exception, snprintf-based)
+void apply_motion_settings(int animation_mode, bool pointer_reveal_enabled) noexcept;
 void set_byte_unit_mode(int mode) noexcept;
 std::string fmt_bytes(uint64_t bytes);
 std::string fmt_rate_mb(double bytes_per_sec);
@@ -160,7 +176,9 @@ void show_create_dump_flow(uint32_t pid, const std::string& proc_name);
 void show_process_inspector_dialog(UiAppState& state, uint32_t pid);
 void show_quick_search_overlay(UiAppState& state);
 void show_file_lock_inspector_flow(UiAppState& state);
+void run_file_lock_check(UiAppState& state, const std::string& path);
 void notify_status(const std::string& title, const ktm::Status& st);
+void relaunch_self(UiAppState& state);
 void relaunch_self_as_admin(UiAppState& state);
 bool copy_text_to_clipboard(const std::string& utf8_text);
 void apply_update_speed(UiAppState& state, int speed_idx);
@@ -178,6 +196,7 @@ ktui::WidgetPtr build_startup_page(UiAppState& state);
 ktui::WidgetPtr build_users_page(UiAppState& state);
 ktui::WidgetPtr build_services_page(UiAppState& state);
 ktui::WidgetPtr build_connections_page(UiAppState& state);
+ktui::WidgetPtr build_file_lock_page(UiAppState& state);
 ktui::WidgetPtr build_settings_page(UiAppState& state);
 
 } // namespace ktm::ui

@@ -39,6 +39,7 @@ struct TaskManagerEngine::Impl {
     // Cached slower-changing tabs to minimize per-tick latency
     std::vector<StartupAppInfo> cached_startup;
     uint64_t last_startup_refresh_ms = 0;
+    std::atomic<bool> startup_dirty{false};
     std::vector<ServiceInfo> cached_services;
     uint64_t last_services_refresh_ms = 0;
     std::vector<AppHistoryEntry> cached_app_history;
@@ -214,7 +215,10 @@ struct TaskManagerEngine::Impl {
             app_history_collector.collect(cached_procs, dt_sec, cached_app_history);
         }
 
-        if (has_flag(mask, SampleMask::Startup) && (cached_startup.empty() || (now_ms - last_startup_refresh_ms) >= 5000)) {
+        if (has_flag(mask, SampleMask::Startup) &&
+            (startup_dirty.exchange(false, std::memory_order_acq_rel) ||
+             cached_startup.empty() ||
+             (now_ms - last_startup_refresh_ms) >= 5000)) {
             startup_collector.collect(cached_startup);
             last_startup_refresh_ms = now_ms;
         }
@@ -405,6 +409,12 @@ void TaskManagerEngine::set_app_history_reset_time_ft(uint64_t reset_ft) {
 
 uint64_t TaskManagerEngine::app_history_reset_time_ft() const noexcept {
     return impl_->app_history_collector.reset_time_ft();
+}
+
+void TaskManagerEngine::invalidate_startup_cache() {
+    impl_->startup_dirty.store(true, std::memory_order_release);
+    impl_->wake_now.store(true, std::memory_order_release);
+    impl_->wake_cv.notify_all();
 }
 
 } // namespace ktm

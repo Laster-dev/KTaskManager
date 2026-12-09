@@ -258,7 +258,9 @@ std::vector<const StartupAppInfo*> SnapshotQuery::query_startup_apps(
         if (needle.empty() ||
             contains_ci(item.name, needle) ||
             contains_ci(item.publisher, needle) ||
-            contains_ci(item.command, needle)) {
+            contains_ci(item.command, needle) ||
+            contains_ci(item.target_path, needle) ||
+            contains_ci(item.location, needle)) {
             out.push_back(&item);
         }
     }

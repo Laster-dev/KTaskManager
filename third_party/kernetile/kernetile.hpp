@@ -64,8 +64,12 @@ enum class PrimitiveFlags : uint16_t {
 
 // ClipRect::flags 位掩码定义
 inline constexpr uint32_t kClipFlagRevealBounds  = 0x0001u; // 标记该裁剪节点为 PointerReveal 控件外边界
-inline constexpr uint32_t kClipFlagFeatherTop    = 0x0002u; // 顶部边缘渐隐羽化 (reserved 低 16 位为 px*16 定点数)
-inline constexpr uint32_t kClipFlagFeatherBottom = 0x0004u; // 底部边缘渐隐羽化 (reserved 高 16 位为 px*16 定点数)
+inline constexpr uint32_t kClipFlagFeatherTop    = 0x0002u; // 顶部边缘渐隐羽化 (仅上下时 reserved 低 16 位 px*16；含左右时为 4x8bit px*2)
+inline constexpr uint32_t kClipFlagFeatherBottom = 0x0004u; // 底部边缘渐隐羽化
+inline constexpr uint32_t kClipFlagFeatherLeft   = 0x0008u; // 左侧边缘渐隐羽化 (4x8bit: bits 16..23, px*2)
+inline constexpr uint32_t kClipFlagFeatherRight  = 0x0010u; // 右侧边缘渐隐羽化 (4x8bit: bits 24..31, px*2)
+inline constexpr uint32_t kClipFlagFeatherMask   =
+    kClipFlagFeatherTop | kClipFlagFeatherBottom | kClipFlagFeatherLeft | kClipFlagFeatherRight;
 
 inline constexpr PrimitiveFlags operator|(PrimitiveFlags a, PrimitiveFlags b) noexcept {
     return static_cast<PrimitiveFlags>(static_cast<uint16_t>(a) | static_cast<uint16_t>(b));
@@ -748,8 +752,13 @@ private:
         uint16_t ty0{0};
         uint16_t tx1{0};
         uint16_t ty1{0};
+        uint16_t h_tx0{0};
+        uint16_t h_ty0{0};
+        uint16_t h_tx1{0};
+        uint16_t h_ty1{0};
         uint8_t  visible{0};
         uint8_t  solid{0};
+        uint8_t  hollow{0};
     };
 
     struct ResolvedClip {
@@ -818,6 +827,22 @@ public:
     void reset() {
         std::fill(m_prev_signatures.begin(), m_prev_signatures.end(), 0);
         m_force_all_dirty = true;
+    }
+
+    static constexpr uint64_t kInvalidSignature = 0x5A5A5A5A5A5A5A5AULL;
+
+    // 仅使局部瓦片区域的缓存签名失效（供纯 CPU 局部直通重绘后保持后续全帧 DirtyTracker 一致）
+    // 必须使用幂等哨兵赋值而非 ^= 异或，防止偶数次局部重绘后签名自我抵消还原导致残影
+    void invalidate_region(uint32_t tiles_x, uint32_t tx0, uint32_t ty0, uint32_t tx1, uint32_t ty1) noexcept {
+        for (uint32_t ty = ty0; ty <= ty1; ++ty) {
+            const size_t row = static_cast<size_t>(ty) * tiles_x;
+            for (uint32_t tx = tx0; tx <= tx1; ++tx) {
+                const size_t tid = row + tx;
+                if (tid < m_prev_signatures.size()) {
+                    m_prev_signatures[tid] = kInvalidSignature;
+                }
+            }
+        }
     }
 
 private:
@@ -1852,8 +1877,11 @@ public:
         math::Rect rect,
         float corner_radius = 0.0f,
         float top_feather_px = 0.0f,
-        float bottom_feather_px = 0.0f) {
+        float bottom_feather_px = 0.0f,
+        float left_feather_px = 0.0f,
+        float right_feather_px = 0.0f) {
         (void)top_feather_px; (void)bottom_feather_px;
+        (void)left_feather_px; (void)right_feather_px;
         return push_clip(rect, corner_radius);
     }
     virtual void pop_clip() = 0;
@@ -2057,11 +2085,47 @@ public:
         render_to_bgra8(dst_buffer);
     }
 
+    // 局部脏矩形直写 RGBA8 (与 render_region_to_bgra8 对称，不污染全屏哈希状态)
+    virtual void render_region_to_rgba8(
+        uint8_t* dst_buffer,
+        uint32_t dirty_x, uint32_t dirty_y,
+        uint32_t dirty_w, uint32_t dirty_h) {
+        (void)dirty_x; (void)dirty_y; (void)dirty_w; (void)dirty_h;
+        render_to_rgba8(dst_buffer);
+    }
+
+    // 局部脏矩形直写并临时覆盖 Mica 背景色场（不修改 m_mica_grid 也不重置 DirtyTracker）
+    virtual void render_region_with_mica(
+        uint8_t* dst_buffer,
+        uint32_t dirty_x, uint32_t dirty_y,
+        uint32_t dirty_w, uint32_t dirty_h,
+        bool output_bgra8,
+        bool mica_enabled,
+        const std::array<uint32_t, 16>& mica_grid) {
+        (void)mica_enabled; (void)mica_grid;
+        if (output_bgra8) {
+            render_region_to_bgra8(dst_buffer, dirty_x, dirty_y, dirty_w, dirty_h);
+        } else {
+            render_region_to_rgba8(dst_buffer, dirty_x, dirty_y, dirty_w, dirty_h);
+        }
+    }
+
     // 供路线 1-B 局部直通滚动捕获前序背景图元并精确回放 (零色差还原任意多层嵌套容器背景)
     [[nodiscard]] virtual size_t recorded_primitive_count() const noexcept { return 0; }
     virtual void capture_backdrop_primitives(
         math::Rect region_px, size_t max_prim_index, std::vector<core::UiPrimitive>& out) const {
         (void)region_px; (void)max_prim_index; out.clear();
+    }
+    [[nodiscard]] virtual bool has_overlapping_primitives_after(
+        math::Rect region_px, size_t min_prim_index) const {
+        (void)region_px; (void)min_prim_index; return true;
+    }
+    [[nodiscard]] virtual bool capture_intersecting_backdrop_primitives(
+        math::Rect region_px, size_t max_prim_index, std::vector<core::UiPrimitive>& out) const {
+        (void)region_px; (void)max_prim_index; out.clear(); return false;
+    }
+    virtual void invalidate_dirty_region(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+        (void)x; (void)y; (void)w; (void)h;
     }
     virtual void push_raw_primitives(std::span<const core::UiPrimitive> prims) {
         (void)prims;
@@ -3533,6 +3597,7 @@ struct FileDialogOptions {
     std::string default_name;
     std::vector<FileFilter> filters;
     void* owner_window_handle{nullptr}; // 可选父窗口原生句柄 (Win32 HWND)
+    bool allow_in_use_files{false};     // 允许选择正被其他进程独占锁定的文件（如文件锁检查器场景）
     // Web 端 save_file 可直接传入待下载的字节内容
     std::vector<uint8_t> save_bytes;
 };
@@ -5275,6 +5340,142 @@ struct ColorPalette {
 } // namespace ktui
 // ===== END KTUI/include/ktui/theme/color_palette.hpp =====
 
+// ===== BEGIN KTUI/include/ktui/animation/motion_settings.hpp =====
+
+#include <optional>
+
+namespace ktui {
+
+// ============================================================================
+// 全局动效与鼠标光晕配置中心 (MotionSettings)
+//
+// 1. 全局动画开关 (animations_enabled):
+//    - 默认跟随操作系统辅助功能设置（Windows「动画效果」SPI_GETCLIENTAREAANIMATION、
+//      macOS Reduce Motion、Linux GTK_ENABLE_ANIMATIONS、Web prefers-reduced-motion）。
+//    - 宿主/用户可调用 set_animations_enabled(false/true) 一键显式关闭或开启全部动画，
+//      或调用 reset_to_system_animations() 恢复跟随系统。
+// 2. 鼠标光晕独立开关 (pointer_reveal_enabled):
+//    - 在开启动画时，可独立关闭鼠标光晕（Pointer Reveal）。
+//    - 在关闭动画时，鼠标光晕强制关闭（effective_pointer_reveal_enabled() 恒为 false），
+//      重新开启动画后自动恢复此前保存的鼠标光晕偏好。
+// ============================================================================
+class MotionSettings {
+public:
+    using ChangeCallback = void (*)();
+
+    // 当前全局动画是否生效（用户显式覆写 > 系统辅助功能设置）
+    [[nodiscard]] static bool animations_enabled() noexcept {
+        const auto& s = state();
+        if (s.user_animations_override.has_value()) {
+            return *s.user_animations_override;
+        }
+        return s.system_animations_enabled;
+    }
+
+    // 便捷别名：当前是否处于减少动态效果 / 动画关闭状态
+    [[nodiscard]] static bool reduced_motion() noexcept {
+        return !animations_enabled();
+    }
+
+    // 一键显式开启/关闭全局动画（覆盖系统设置）
+    static void set_animations_enabled(bool enabled) noexcept {
+        auto& s = state();
+        const bool prev_eff_anim = animations_enabled();
+        const bool prev_eff_reveal = effective_pointer_reveal_enabled();
+        s.user_animations_override = enabled;
+        if (prev_eff_anim != animations_enabled() ||
+            prev_eff_reveal != effective_pointer_reveal_enabled()) {
+            notify_change();
+        }
+    }
+
+    // 清除显式覆写，恢复跟随操作系统动画设置
+    static void reset_to_system_animations() noexcept {
+        auto& s = state();
+        const bool prev_eff_anim = animations_enabled();
+        const bool prev_eff_reveal = effective_pointer_reveal_enabled();
+        s.user_animations_override = std::nullopt;
+        if (prev_eff_anim != animations_enabled() ||
+            prev_eff_reveal != effective_pointer_reveal_enabled()) {
+            notify_change();
+        }
+    }
+
+    // 获取显式覆写状态（std::nullopt 表示当前跟随系统设置）
+    [[nodiscard]] static std::optional<bool> animations_override() noexcept {
+        return state().user_animations_override;
+    }
+
+    // 系统辅助功能报告的动画开关状态（由平台后端在启动与系统设置变更时同步）
+    [[nodiscard]] static bool system_animations_enabled() noexcept {
+        return state().system_animations_enabled;
+    }
+
+    static void set_system_animations_enabled(bool enabled) noexcept {
+        auto& s = state();
+        if (s.system_animations_enabled == enabled) return;
+        const bool prev_eff_anim = animations_enabled();
+        const bool prev_eff_reveal = effective_pointer_reveal_enabled();
+        s.system_animations_enabled = enabled;
+        if (prev_eff_anim != animations_enabled() ||
+            prev_eff_reveal != effective_pointer_reveal_enabled()) {
+            notify_change();
+        }
+    }
+
+    // 鼠标光晕（Pointer Reveal）独立偏好开关（可在开启动画时单独关闭）
+    [[nodiscard]] static bool pointer_reveal_enabled() noexcept {
+        return state().pointer_reveal_enabled;
+    }
+
+    static void set_pointer_reveal_enabled(bool enabled) noexcept {
+        auto& s = state();
+        if (s.pointer_reveal_enabled == enabled) return;
+        const bool prev_eff_reveal = effective_pointer_reveal_enabled();
+        s.pointer_reveal_enabled = enabled;
+        if (prev_eff_reveal != effective_pointer_reveal_enabled()) {
+            notify_change();
+        }
+    }
+
+    // 当前全局鼠标光晕实际生效状态（全局动画关闭时强制为 false）
+    [[nodiscard]] static bool effective_pointer_reveal_enabled() noexcept {
+        return animations_enabled() && state().pointer_reveal_enabled;
+    }
+
+    // 鼠标光晕当前是否因全局动画关闭而被强制禁用
+    [[nodiscard]] static bool is_pointer_reveal_forced_off() noexcept {
+        return !animations_enabled();
+    }
+
+    // 由 Application 注册，配置变更时自动通知全部窗口重绘
+    static void set_on_change_callback(ChangeCallback cb) noexcept {
+        state().on_change = cb;
+    }
+
+private:
+    struct State {
+        std::optional<bool> user_animations_override{std::nullopt};
+        bool system_animations_enabled{true};
+        bool pointer_reveal_enabled{true};
+        ChangeCallback on_change{nullptr};
+    };
+
+    static State& state() noexcept {
+        static State s;
+        return s;
+    }
+
+    static void notify_change() noexcept {
+        if (auto cb = state().on_change) {
+            cb();
+        }
+    }
+};
+
+} // namespace ktui
+// ===== END KTUI/include/ktui/animation/motion_settings.hpp =====
+
 #include <optional>
 
 namespace ktui {
@@ -5289,19 +5490,40 @@ struct Theme {
     CornerRadiusTokens radii;
     ShadowTokens shadows;
 
-    // 全局指针高光开关：框架默认 true，宿主可调用 Theme::set_global_pointer_reveal(false) 实时全局关闭
-    [[nodiscard]] static bool global_pointer_reveal() noexcept {
-        return global_pointer_reveal_storage();
+    // 全局动画开关便捷入口（转发至 MotionSettings，关闭动画时同步强制关闭鼠标光晕）
+    [[nodiscard]] static bool global_animations_enabled() noexcept {
+        return MotionSettings::animations_enabled();
     }
-    static void set_global_pointer_reveal(bool enabled) noexcept {
-        global_pointer_reveal_storage() = enabled;
+    static void set_global_animations_enabled(bool enabled) noexcept {
+        MotionSettings::set_animations_enabled(enabled);
+    }
+    static void reset_global_animations_to_system() noexcept {
+        MotionSettings::reset_to_system_animations();
+    }
+    [[nodiscard]] static bool system_animations_enabled() noexcept {
+        return MotionSettings::system_animations_enabled();
     }
 
-    // 统一三层优先级解析：控件级显式设置 (最高) > 主题级显式设置 > 框架全局开关 (默认 true)
+    // 全局指针高光独立开关：开启动画时可独立关闭；关闭动画时此项强制关闭
+    [[nodiscard]] static bool global_pointer_reveal() noexcept {
+        return MotionSettings::pointer_reveal_enabled();
+    }
+    static void set_global_pointer_reveal(bool enabled) noexcept {
+        MotionSettings::set_pointer_reveal_enabled(enabled);
+    }
+    [[nodiscard]] static bool effective_global_pointer_reveal() noexcept {
+        return MotionSettings::effective_pointer_reveal_enabled();
+    }
+    [[nodiscard]] static bool is_pointer_reveal_forced_off() noexcept {
+        return MotionSettings::is_pointer_reveal_forced_off();
+    }
+
+    // 统一优先级解析：全局动画关闭 -> 强制 false；否则 控件级显式设置 > 主题级显式设置 > 框架全局光晕开关
     [[nodiscard]] bool resolve_pointer_reveal(std::optional<bool> widget_override) const noexcept {
+        if (!MotionSettings::animations_enabled()) return false;
         if (widget_override.has_value()) return *widget_override;
         if (enable_pointer_reveal.has_value()) return *enable_pointer_reveal;
-        return global_pointer_reveal_storage();
+        return MotionSettings::pointer_reveal_enabled();
     }
 
     // Windows 11 Fluent 2 / WinUI 3 官方深色主题 (Dark Theme)
@@ -5435,12 +5657,6 @@ struct Theme {
     }
 
     bool operator==(const Theme&) const noexcept = default;
-
-private:
-    static bool& global_pointer_reveal_storage() noexcept {
-        static bool s_enabled = true;
-        return s_enabled;
-    }
 };
 
 } // namespace ktui
@@ -9588,6 +9804,12 @@ public:
         return false;
     }
 
+    // 路线 1-C 可选钩子：返回控件内部的精准局部脏矩形（逻辑坐标），例如 DataGrid 仅返回旧/新悬停两行，进一步缩减光栅瓦片数
+    virtual bool take_local_dirty_rect_logical(Rect& out_local_rect) noexcept {
+        (void)out_local_rect;
+        return false;
+    }
+
     // ==================== 几何信息 ====================
     [[nodiscard]] const BoxConstraints& constraints() const noexcept { return m_constraints; }
     [[nodiscard]] Vec2 size() const noexcept { return m_size; }
@@ -10589,10 +10811,60 @@ public:
         Rect clip_rect_px{};
         Vec2 world_origin_logical{};
         size_t pre_prim_count{0};
+        size_t post_prim_count{0};
         bool is_scroll_view{false};
+        bool is_generic_widget{false};
         bool valid{false};
         bool multiple{false};
     };
+
+    void set_local_repaint_watch(void* box_ptr) noexcept {
+        m_local_repaint_watch = box_ptr;
+    }
+
+    [[nodiscard]] size_t recorded_primitive_count() const noexcept {
+        return m_renderer ? m_renderer->recorded_primitive_count() : 0u;
+    }
+
+    // 路线 1-C: 通用单控件纯 CPU/GDI 局部直通重绘登记 (仅命中本帧唯一脏控件时生效，其余控件 1 周期指针比较零开销)
+    void register_local_widget_repaint(void* box_ptr, Rect local_rect,
+                                       size_t pre_prim_count, size_t post_prim_count) noexcept {
+        if (!box_ptr || box_ptr != m_local_repaint_watch || m_has_transform || m_opacity < 0.999f ||
+            m_direct_repaint.valid || m_direct_repaint.multiple) {
+            return;
+        }
+        Rect world{
+            local_rect.min_x + m_current_offset.x,
+            local_rect.min_y + m_current_offset.y,
+            local_rect.max_x + m_current_offset.x,
+            local_rect.max_y + m_current_offset.y
+        };
+        Rect clip_w = world;
+        if (!m_clip_stack.empty()) {
+            clip_w = world.intersection(m_clip_stack.back());
+        }
+        if (clip_w.is_empty()) return;
+        m_direct_repaint.box_ptr = box_ptr;
+        m_direct_repaint.world_origin_logical = m_current_offset;
+        m_direct_repaint.pre_prim_count = pre_prim_count;
+        m_direct_repaint.post_prim_count = post_prim_count;
+        m_direct_repaint.is_scroll_view = false;
+        m_direct_repaint.is_generic_widget = true;
+        m_direct_repaint.screen_rect_px = Rect{
+            std::floor(world.min_x * m_render_scale),
+            std::floor(world.min_y * m_render_scale),
+            std::ceil(world.max_x * m_render_scale),
+            std::ceil(world.max_y * m_render_scale)
+        };
+        m_direct_repaint.clip_rect_px = Rect{
+            std::floor(clip_w.min_x * m_render_scale),
+            std::floor(clip_w.min_y * m_render_scale),
+            std::ceil(clip_w.max_x * m_render_scale),
+            std::ceil(clip_w.max_y * m_render_scale)
+        };
+        m_direct_repaint.valid = (m_direct_repaint.clip_rect_px.max_x > m_direct_repaint.clip_rect_px.min_x &&
+                                  m_direct_repaint.clip_rect_px.max_y > m_direct_repaint.clip_rect_px.min_y);
+    }
 
     void register_direct_repaint_candidate(void* box_ptr, Rect local_rect,
                                            bool is_scroll_view = false,
@@ -10926,6 +11198,7 @@ public:
                                                    Color color,
                                                    float r_tl, float r_tr, float r_br, float r_bl,
                                                    float border_width = 0.0f, float edge_intensity = 1.0f) {
+        if (!MotionSettings::animations_enabled()) return;
         if (radius <= 0.001f || color.a <= 0.0005f || widget_bounds.is_empty()) return;
         Rect abs_bounds = to_absolute_rect(widget_bounds);
         PointF abs_cursor = cursor_pos + m_current_offset;
@@ -11332,9 +11605,10 @@ public:
         m_clip_stack.push_back(eff);
     }
 
-    // 推入带上下边缘渐隐羽化的裁剪矩形 (Scroll Edge Alpha Feathering)
+    // 推入带上下/左右边缘渐隐羽化的裁剪矩形 (Scroll Edge Alpha Feathering)
     KTUI_NOINLINE void push_feathered_clip(Rect rect, float corner_radius = 0.0f,
-                                           float top_feather = 0.0f, float bottom_feather = 0.0f) {
+                                           float top_feather = 0.0f, float bottom_feather = 0.0f,
+                                           float left_feather = 0.0f, float right_feather = 0.0f) {
         Rect abs_rect = to_absolute_rect(rect);
         if (m_renderer) {
             Rect px = to_pixels(abs_rect);
@@ -11348,7 +11622,9 @@ public:
             }
             m_renderer->push_feathered_clip(px, corner_radius * m_render_scale,
                                             top_feather * m_render_scale,
-                                            bottom_feather * m_render_scale);
+                                            bottom_feather * m_render_scale,
+                                            left_feather * m_render_scale,
+                                            right_feather * m_render_scale);
         }
         Rect eff = m_clip_stack.empty() ? abs_rect : abs_rect.intersection(m_clip_stack.back());
         m_clip_stack.push_back(eff);
@@ -11478,6 +11754,7 @@ private:
     size_t m_primitive_count{0};
     ScrollBlitHint m_scroll_blit{};
     DirectRepaintCandidate m_direct_repaint{};
+    void* m_local_repaint_watch{nullptr};
 };
 
 } // namespace ktui
@@ -12242,6 +12519,15 @@ public:
 
     // 以当前瞬时状态为初值，平滑打断并重定向到新目标
     void rebind(float current_val, float current_vel, float new_target) noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            m_target = new_target;
+            m_current_value = new_target;
+            m_current_velocity = 0.0f;
+            m_v0 = 0.0f;
+            m_settled = true;
+            m_elapsed_time = 0.0f;
+            return;
+        }
         float y0 = current_val - new_target;
         if (std::abs(y0) <= m_config.rest_threshold && std::abs(current_vel) <= m_config.velocity_threshold) {
             m_target = new_target;
@@ -12308,6 +12594,13 @@ public:
     // 物理步进
     void update(float dt) noexcept {
         if (m_settled) return;
+        if (!MotionSettings::animations_enabled()) {
+            m_current_value = m_target;
+            m_current_velocity = 0.0f;
+            m_v0 = 0.0f;
+            m_settled = true;
+            return;
+        }
 
         m_elapsed_time += dt;
         float t = m_elapsed_time;
@@ -13152,6 +13445,10 @@ public:
 
     // 赋值新目标值，启动或重定向物理弹簧动画
     void set_target(const T& new_target, std::optional<SpringConfig> override_config = std::nullopt) {
+        if (!MotionSettings::animations_enabled()) {
+            snap_to(new_target);
+            return;
+        }
         m_target = new_target;
         SpringConfig cfg = override_config.value_or(
             AnimationScope::is_active() ? AnimationScope::current_config() : m_config
@@ -13182,6 +13479,10 @@ public:
     // 动画步进 (通常由帧时钟调用)
     void update_animation(float dt) override {
         if (m_solver.is_settled()) return;
+        if (!MotionSettings::animations_enabled()) {
+            snap_to(m_target);
+            return;
+        }
 
         m_solver.update(dt);
         m_current = m_solver.value();
@@ -13296,6 +13597,14 @@ public:
 
     // 正向播放至 upper_bound
     void forward(float from = -1.0f) noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            m_value = m_upper_bound;
+            m_status = AnimationStatus::Completed;
+            m_is_repeating = false;
+            notify_value();
+            notify_status();
+            return;
+        }
         if (from >= 0.0f) {
             m_value = std::clamp(from, m_lower_bound, m_upper_bound);
         }
@@ -13306,6 +13615,14 @@ public:
 
     // 反向倒退至 lower_bound
     void reverse(float from = -1.0f) noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            m_value = m_lower_bound;
+            m_status = AnimationStatus::Dismissed;
+            m_is_repeating = false;
+            notify_value();
+            notify_status();
+            return;
+        }
         if (from >= 0.0f) {
             m_value = std::clamp(from, m_lower_bound, m_upper_bound);
         }
@@ -13316,6 +13633,12 @@ public:
 
     // 循环播放 (reverse_cycle 为 true 时进行往返 ping-pong)
     void repeat(bool reverse_cycle = false) noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            m_is_repeating = false;
+            m_status = AnimationStatus::Completed;
+            notify_status();
+            return;
+        }
         m_is_repeating = true;
         m_reverse_cycle = reverse_cycle;
         if (m_status != AnimationStatus::Reverse) {
@@ -13345,6 +13668,19 @@ public:
     // 步进更新
     void update_animation(float dt) override {
         if (m_status != AnimationStatus::Forward && m_status != AnimationStatus::Reverse) {
+            return;
+        }
+        if (!MotionSettings::animations_enabled()) {
+            m_is_repeating = false;
+            if (m_status == AnimationStatus::Forward) {
+                m_value = m_upper_bound;
+                m_status = AnimationStatus::Completed;
+            } else {
+                m_value = m_lower_bound;
+                m_status = AnimationStatus::Dismissed;
+            }
+            notify_value();
+            notify_status();
             return;
         }
 
@@ -13458,6 +13794,29 @@ namespace ktui {
 // 任何控件/UI元素严禁私自硬编码数学曲线或插值公式，必须统一调用此类
 class Motion {
 public:
+    // ==================== 0. 全局动效开关便捷转发 ====================
+    [[nodiscard]] static bool animations_enabled() noexcept {
+        return MotionSettings::animations_enabled();
+    }
+    [[nodiscard]] static bool reduced_motion() noexcept {
+        return MotionSettings::reduced_motion();
+    }
+    static void set_animations_enabled(bool enabled) noexcept {
+        MotionSettings::set_animations_enabled(enabled);
+    }
+    static void reset_to_system_animations() noexcept {
+        MotionSettings::reset_to_system_animations();
+    }
+    [[nodiscard]] static bool pointer_reveal_enabled() noexcept {
+        return MotionSettings::pointer_reveal_enabled();
+    }
+    static void set_pointer_reveal_enabled(bool enabled) noexcept {
+        MotionSettings::set_pointer_reveal_enabled(enabled);
+    }
+    [[nodiscard]] static bool effective_pointer_reveal_enabled() noexcept {
+        return MotionSettings::effective_pointer_reveal_enabled();
+    }
+
     // ==================== 1. 基础线性插值 (Lerp) ====================
 
     template <typename T>
@@ -13550,6 +13909,11 @@ public:
         m_duration = std::max(0.0001f, duration_seconds);
         m_easing = easing;
         m_use_bezier = false;
+        if (!MotionSettings::animations_enabled()) {
+            m_elapsed = m_duration;
+            m_active = false;
+            return;
+        }
         m_elapsed = 0.0f;
         m_active = true;
     }
@@ -13561,6 +13925,11 @@ public:
         m_duration = std::max(0.0001f, duration_seconds);
         m_bezier = curve;
         m_use_bezier = true;
+        if (!MotionSettings::animations_enabled()) {
+            m_elapsed = m_duration;
+            m_active = false;
+            return;
+        }
         m_elapsed = 0.0f;
         m_active = true;
     }
@@ -13568,6 +13937,11 @@ public:
     // 时间推进步进，返回是否仍处于运行中
     bool tick(float dt) noexcept {
         if (!m_active) return false;
+        if (!MotionSettings::animations_enabled()) {
+            m_elapsed = m_duration;
+            m_active = false;
+            return false;
+        }
         m_elapsed += dt;
         if (m_elapsed >= m_duration) {
             m_elapsed = m_duration;
@@ -13810,6 +14184,7 @@ public:
     bool try_claim_flight(const std::string& tag,
                           const HeroSnapshot& target,
                           HeroSnapshot& out_from) {
+        if (!MotionSettings::animations_enabled()) return false;
         if (tag.empty() || target.abs_bounds.is_empty()) return false;
         const auto now = std::chrono::steady_clock::now();
         prune_expired(now);
@@ -14261,6 +14636,21 @@ private:
     void step_internal(float target_x, float target_y, float dt,
                        std::chrono::steady_clock::time_point now,
                        FrameState& out, float width, float height) noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            m_initialized = true;
+            m_has_tick = false;
+            m_target_x = target_x;
+            m_target_y = target_y;
+            m_x_lead.reset(target_x);
+            m_x_tail.reset(target_x);
+            m_y_spring.reset(target_y);
+            m_last_activity = now;
+            out.visible = true;
+            out.animating = false;
+            out.opacity = 1.0f;
+            out.rect = Rect::from_xywh(target_x, target_y, std::max(1.5f, width), std::max(4.0f, height));
+            return;
+        }
         if (!m_initialized) {
             m_initialized = true;
             m_x_lead.reset(target_x);
@@ -14359,7 +14749,7 @@ public:
             }
         }
     }
-    [[nodiscard]] bool enabled() const noexcept { return m_enabled; }
+    [[nodiscard]] bool enabled() const noexcept { return m_enabled && MotionSettings::animations_enabled(); }
 
     void set_hover_weight(bool enabled) noexcept {
         if (m_hover_weight != enabled) {
@@ -14388,14 +14778,14 @@ public:
 
     void on_enter() noexcept {
         m_hovered = true;
-        if (m_enabled && m_hover_weight) {
+        if (enabled() && m_hover_weight) {
             m_hover_spring.rebind(m_hover_spring.value(), m_hover_spring.velocity(), 1.0f);
             wake();
         }
     }
 
-    void on_move(PointF local_pos, Vec2 size) noexcept {
-        if (!m_enabled) return;
+    bool on_move(PointF local_pos, Vec2 size) noexcept {
+        if (!enabled()) return false;
         m_hovered = true;
         if (m_hover_weight) {
             m_hover_spring.rebind(m_hover_spring.value(), m_hover_spring.velocity(), 1.0f);
@@ -14404,11 +14794,18 @@ public:
         const float factor = m_pressed ? 1.0f : (m_hover_weight ? 0.92f : 0.45f);
         m_nx_spring.rebind(m_nx_spring.value(), m_nx_spring.velocity(), lever.x * factor);
         m_ny_spring.rebind(m_ny_spring.value(), m_ny_spring.velocity(), lever.y * factor);
-        wake();
+        const bool needs_tick = !m_press_spring.is_settled() ||
+                                !m_hover_spring.is_settled() ||
+                                !m_nx_spring.is_settled() ||
+                                !m_ny_spring.is_settled();
+        if (needs_tick) {
+            wake();
+        }
+        return needs_tick;
     }
 
     void on_down(PointF local_pos, Vec2 size) noexcept {
-        if (!m_enabled) return;
+        if (!enabled()) return;
         m_pressed = true;
         const auto lever = compute_lever(local_pos, size);
         m_press_spring.rebind(m_press_spring.value(), m_press_spring.velocity(), 1.0f);
@@ -14418,7 +14815,7 @@ public:
     }
 
     void on_up() noexcept {
-        if (!m_enabled) return;
+        if (!enabled()) return;
         m_pressed = false;
         m_press_spring.rebind(m_press_spring.value(), m_press_spring.velocity(), 0.0f);
         if (!m_hovered) {
@@ -14431,7 +14828,7 @@ public:
     void on_exit() noexcept {
         m_hovered = false;
         m_pressed = false;
-        if (!m_enabled) return;
+        if (!enabled()) return;
         m_press_spring.rebind(m_press_spring.value(), m_press_spring.velocity(), 0.0f);
         m_hover_spring.rebind(m_hover_spring.value(), m_hover_spring.velocity(), 0.0f);
         m_nx_spring.rebind(m_nx_spring.value(), m_nx_spring.velocity(), 0.0f);
@@ -14440,7 +14837,15 @@ public:
     }
 
     bool update() noexcept {
-        if (!m_enabled) return false;
+        if (!enabled()) {
+            if (m_has_tick || std::abs(m_press_spring.value()) > 0.001f ||
+                std::abs(m_hover_spring.value()) > 0.001f ||
+                std::abs(m_nx_spring.value()) > 0.001f ||
+                std::abs(m_ny_spring.value()) > 0.001f) {
+                reset();
+            }
+            return false;
+        }
         const auto now = std::chrono::steady_clock::now();
         float dt = 1.0f / 60.0f;
         if (m_has_tick) {
@@ -14478,7 +14883,7 @@ public:
     }
 
     [[nodiscard]] bool is_active() const noexcept {
-        return m_enabled && (
+        return enabled() && (
             m_pressed ||
             (m_hover_weight && m_hovered) ||
             std::abs(m_press_spring.value()) > 0.001f ||
@@ -14487,15 +14892,15 @@ public:
             std::abs(m_ny_spring.value()) > 0.001f);
     }
 
-    [[nodiscard]] float press_amount() const noexcept { return m_press_spring.value(); }
-    [[nodiscard]] float hover_amount() const noexcept { return std::max(0.0f, m_hover_spring.value()); }
+    [[nodiscard]] float press_amount() const noexcept { return enabled() ? m_press_spring.value() : 0.0f; }
+    [[nodiscard]] float hover_amount() const noexcept { return enabled() ? std::max(0.0f, m_hover_spring.value()) : 0.0f; }
     [[nodiscard]] bool is_hovered() const noexcept { return m_hovered; }
     [[nodiscard]] bool is_pressed() const noexcept { return m_pressed; }
-    [[nodiscard]] float lever_x() const noexcept { return m_nx_spring.value(); }
-    [[nodiscard]] float lever_y() const noexcept { return m_ny_spring.value(); }
+    [[nodiscard]] float lever_x() const noexcept { return enabled() ? m_nx_spring.value() : 0.0f; }
+    [[nodiscard]] float lever_y() const noexcept { return enabled() ? m_ny_spring.value() : 0.0f; }
 
     [[nodiscard]] float current_scale() const noexcept {
-        if (!m_enabled) return 1.0f;
+        if (!enabled()) return 1.0f;
         const float p = std::clamp(m_press_spring.value(), 0.0f, 1.2f);
         const float h = m_hover_weight ? std::clamp(m_hover_spring.value(), 0.0f, 1.0f) : 0.0f;
         const float depth = std::clamp(p + h * 0.42f * (1.0f - std::min(p, 1.0f)), 0.0f, 1.15f);
@@ -14503,7 +14908,7 @@ public:
     }
 
     [[nodiscard]] Vec2 current_shift() const noexcept {
-        if (!m_enabled) return Vec2{0.0f, 0.0f};
+        if (!enabled()) return Vec2{0.0f, 0.0f};
         const float p = std::max(0.0f, m_press_spring.value());
         const float h = m_hover_weight ? std::max(0.0f, m_hover_spring.value()) : 0.0f;
         if (p <= 0.0005f && h <= 0.0005f) return Vec2{0.0f, 0.0f};
@@ -14518,7 +14923,7 @@ public:
 
     // 绕正中心 X 轴俯仰角 (弧度): 压上边 ny<0 -> rx<0 (上边下沉 +Z, 下边翘起 -Z)
     [[nodiscard]] float pitch_rad() const noexcept {
-        if (!m_enabled) return 0.0f;
+        if (!enabled()) return 0.0f;
         const float p = std::max(0.0f, m_press_spring.value());
         const float h = m_hover_weight ? std::max(0.0f, m_hover_spring.value()) : 0.0f;
         const float w = std::clamp(h * 0.80f + p * 0.35f, 0.0f, 1.15f);
@@ -14527,7 +14932,7 @@ public:
 
     // 绕正中心 Y 轴翻滚角 (弧度): 压右边 nx>0 -> ry>0 (右边下沉 +Z, 左边翘起 -Z)
     [[nodiscard]] float roll_rad() const noexcept {
-        if (!m_enabled) return 0.0f;
+        if (!enabled()) return 0.0f;
         const float p = std::max(0.0f, m_press_spring.value());
         const float h = m_hover_weight ? std::max(0.0f, m_hover_spring.value()) : 0.0f;
         const float w = std::clamp(h * 0.80f + p * 0.35f, 0.0f, 1.15f);
@@ -14553,7 +14958,7 @@ public:
 
     // 3D 旋转带来的透视前缩比例 (X 轴按 cos(roll), Y 轴按 cos(pitch))
     [[nodiscard]] Vec2 foreshorten_scale() const noexcept {
-        if (!m_enabled) return Vec2{1.0f, 1.0f};
+        if (!enabled()) return Vec2{1.0f, 1.0f};
         const float s = current_scale();
         const float rx = pitch_rad();
         const float ry = roll_rad();
@@ -14564,7 +14969,7 @@ public:
     }
 
     [[nodiscard]] Rect transform_rect(const Rect& r) const noexcept {
-        if (!m_enabled) return r;
+        if (!enabled()) return r;
         const Vec2 sc = foreshorten_scale();
         const Vec2 sh = current_shift();
         const float cx = (r.min_x + r.max_x) * 0.5f + sh.x;
@@ -15191,7 +15596,8 @@ public:
     [[nodiscard]] bool needs_redraw() const noexcept {
         return std::any_of(m_entries.begin(), m_entries.end(), [](const OverlayEntry& entry) {
             const auto& content = entry.content;
-            return content && (content->needs_paint() || content->needs_layout() || content->child_needs_layout());
+            return content && (content->needs_paint() || content->child_needs_paint() ||
+                               content->needs_layout() || content->child_needs_layout());
         });
     }
 
@@ -15539,8 +15945,9 @@ public:
     static constexpr float kHeight = 32.0f;
     static constexpr float kButtonWidth = 46.0f;
     static constexpr float kIconSize = 16.0f;
-    static constexpr float kResizeBorder = 8.0f;
-    static constexpr float kRightResizeBorder = 3.0f;
+    static constexpr float kResizeBorder = 4.0f;
+    static constexpr float kTopResizeBorder = 7.0f;
+    static constexpr float kRightResizeBorder = 2.0f;
 
     Fn<void()> on_minimize;
     Fn<void()> on_maximize_toggle;
@@ -15654,7 +16061,7 @@ public:
             return TitlebarHitTest::Client;
         }
 
-        // 1. 优先测试标题栏右侧所有按钮 (必须在顶部/右侧缩放边界之前，确保 Win11 Snap Layout 准确命中 HTMAXBUTTON!)
+        // 1. 优先测试标题栏右侧所有按钮 (必须在缩放边界之前，确保 Win11 Snap Layout 准确命中 HTMAXBUTTON!)
         if (local_pos.y >= 0.0f && local_pos.y < m_height &&
             local_pos.x >= 0.0f && local_pos.x <= win_size.x) {
             if (m_show_close && close_rect(win_size).contains(local_pos)) {
@@ -15671,12 +16078,12 @@ public:
             }
         }
 
-        // 2. 八向边缘拉伸命中测试 (非最大化且允许缩放时生效)
+        // 2. 八向边缘拉伸命中测试 (非最大化且允许缩放时生效；外延主热区由 Win32 DWM 透明边框承担，不向内覆盖滚动条)
         if (resizable && !maximized) {
-            const bool left   = local_pos.x >= 0.0f && local_pos.x < kResizeBorder;
-            const bool right  = local_pos.x <= win_size.x && local_pos.x > win_size.x - kRightResizeBorder;
-            const bool top    = local_pos.y >= 0.0f && local_pos.y < kResizeBorder;
-            const bool bottom = local_pos.y <= win_size.y && local_pos.y > win_size.y - kResizeBorder;
+            const bool left   = local_pos.x < kResizeBorder;
+            const bool right  = local_pos.x > win_size.x - kRightResizeBorder;
+            const bool top    = local_pos.y < kTopResizeBorder;
+            const bool bottom = local_pos.y > win_size.y - kResizeBorder;
 
             if (top && left)     return TitlebarHitTest::BorderTopLeft;
             if (top && right)    return TitlebarHitTest::BorderTopRight;
@@ -16968,37 +17375,37 @@ public:
         state.last_event = event;
         state.connected = true;
 
-        std::vector<RenderBox*> next_chain;
-        std::vector<PointF> next_locals;
-        next_chain.reserve(hit_result.size());
-        next_locals.reserve(hit_result.size());
+        m_next_chain_scratch.clear();
+        m_next_locals_scratch.clear();
+        m_next_chain_scratch.reserve(hit_result.size());
+        m_next_locals_scratch.reserve(hit_result.size());
         for (const auto& entry : hit_result.path()) {
             if (!entry.target) continue;
-            if (std::find(next_chain.begin(), next_chain.end(), entry.target) == next_chain.end()) {
-                next_chain.push_back(entry.target);
-                next_locals.push_back(entry.local_position);
+            if (std::find(m_next_chain_scratch.begin(), m_next_chain_scratch.end(), entry.target) == m_next_chain_scratch.end()) {
+                m_next_chain_scratch.push_back(entry.target);
+                m_next_locals_scratch.push_back(entry.local_position);
             }
         }
 
         // 计算离开集合（旧有新无，保持内->外顺序）与进入集合（新有旧无，反转为外->内顺序）
         m_exited_scratch.clear();
         for (RenderBox* old_node : state.annotations) {
-            if (std::find(next_chain.begin(), next_chain.end(), old_node) == next_chain.end()) {
+            if (std::find(m_next_chain_scratch.begin(), m_next_chain_scratch.end(), old_node) == m_next_chain_scratch.end()) {
                 m_exited_scratch.push_back(old_node);
             }
         }
 
         m_entered_scratch.clear();
         m_entered_locals_scratch.clear();
-        for (size_t i = next_chain.size(); i > 0; --i) {
-            RenderBox* node = next_chain[i - 1];
+        for (size_t i = m_next_chain_scratch.size(); i > 0; --i) {
+            RenderBox* node = m_next_chain_scratch[i - 1];
             if (std::find(state.annotations.begin(), state.annotations.end(), node) == state.annotations.end()) {
                 m_entered_scratch.push_back(node);
-                m_entered_locals_scratch.push_back(next_locals[i - 1]);
+                m_entered_locals_scratch.push_back(m_next_locals_scratch[i - 1]);
             }
         }
 
-        state.annotations = std::move(next_chain);
+        state.annotations.assign(m_next_chain_scratch.begin(), m_next_chain_scratch.end());
 
         m_destroyed_in_dispatch.clear();
 
@@ -17019,7 +17426,11 @@ public:
         }
 
         // 3. 若未按下按钮（PointerHover），派发 PointerHoverEvent（内 -> 外）
-        if (event.is_hover() && !event.down()) {
+        // 帧后合成刷新 (event.synthesized) 仅在悬停拓扑实际发生 Enter/Exit 变动时补发 Hover，
+        // 避免鼠标静止不动时反复唤醒 pointer_reveal / tactile_press 造成 120FPS 持续空转！
+        const bool dispatch_hover = event.is_hover() && !event.down() &&
+            (!event.synthesized || !m_exited_scratch.empty() || !m_entered_scratch.empty());
+        if (dispatch_hover) {
             for (const auto& entry : hit_result.path()) {
                 RenderBox* target = entry.target;
                 if (!target || is_destroyed_in_dispatch(target)) continue;
@@ -17197,6 +17608,8 @@ private:
 
     std::unordered_map<int32_t, DeviceState> m_devices;
     std::vector<RenderBox*> m_destroyed_in_dispatch;
+    std::vector<RenderBox*> m_next_chain_scratch;
+    std::vector<PointF> m_next_locals_scratch;
     std::vector<RenderBox*> m_exited_scratch;
     std::vector<RenderBox*> m_entered_scratch;
     std::vector<PointF> m_entered_locals_scratch;
@@ -18011,6 +18424,13 @@ public:
 
     void start_theme_ripple(const Theme& old_theme, const Theme& new_theme,
                             Vec2 origin, Vec2 win_size) noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            m_ripple_active = false;
+            m_crossfade_active = false;
+            m_ripple_ctrl.stop();
+            m_crossfade_ctrl.stop();
+            return;
+        }
         if (win_size.x <= 1.0f || win_size.y <= 1.0f) return;
         const float ox = std::clamp(origin.x, 0.0f, win_size.x);
         const float oy = std::clamp(origin.y, 0.0f, win_size.y);
@@ -18035,6 +18455,13 @@ public:
 
     void start_theme_crossfade(const Theme& old_theme, const Theme& new_theme,
                                float duration_sec = 0.32f) noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            m_ripple_active = false;
+            m_crossfade_active = false;
+            m_ripple_ctrl.stop();
+            m_crossfade_ctrl.stop();
+            return;
+        }
         m_crossfade_old_theme = old_theme;
         m_crossfade_new_theme = new_theme;
         m_crossfade_ctrl.set_duration(std::max(0.05f, duration_sec));
@@ -18054,6 +18481,19 @@ public:
     // 推进一帧场景级动画；若下一帧仍需重绘则返回 true
     bool tick(bool window_focused) noexcept {
         const auto now = std::chrono::steady_clock::now();
+        if (!MotionSettings::animations_enabled()) {
+            m_last_time = now;
+            m_mica_focus_progress = window_focused ? 1.0f : 0.0f;
+            if (m_ripple_active) {
+                m_ripple_active = false;
+                m_ripple_ctrl.stop();
+            }
+            if (m_crossfade_active) {
+                m_crossfade_active = false;
+                m_crossfade_ctrl.stop();
+            }
+            return false;
+        }
         const float dt = (m_last_time.time_since_epoch().count() == 0)
             ? 0.016f
             : std::clamp(std::chrono::duration<float>(now - m_last_time).count(), 0.0f, 0.05f);
@@ -18197,8 +18637,18 @@ class PaintContext;
 // 声明与实现分离至 KTUI/src/app/window.cpp，按子模块划分输入路由、标题栏、浮层与帧渲染职责
 class Window : public IA11yBridge {
 public:
-    Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bool show_titlebar = true);
+    Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bool show_titlebar = true, bool is_popup = false);
     ~Window() override;
+
+    [[nodiscard]] bool is_hardware_accelerated() const noexcept {
+        return m_renderer && m_renderer->is_hardware_accelerated();
+    }
+    static void set_hardware_acceleration_enabled(bool enabled) noexcept {
+        s_hardware_acceleration_enabled = enabled;
+    }
+    [[nodiscard]] static bool hardware_acceleration_enabled() noexcept {
+        return s_hardware_acceleration_enabled;
+    }
 
     // 公开扩展 API：供外部多窗口控件（如 KTUI-Extras DockPanel）在子树迁移前安全清理输入/焦点/无障碍引用
     void forget_subtree(RenderNode* root) noexcept;
@@ -18432,6 +18882,9 @@ public:
     void set_external_d3d12_target(const kernetile::ExternalD3D12Target& target);
     void set_external_d3d11_target(const kernetile::ExternalD3D11Target& target);
     void set_external_d3d9_target(const kernetile::ExternalD3D9Target& target);
+    [[nodiscard]] bool is_cpu_software_rendering() const noexcept {
+        return !m_compute_was_ready && !m_external_d3d12_mode;
+    }
     [[nodiscard]] bool external_d3d12_ready() const noexcept {
         return m_renderer && m_renderer->external_d3d12_ready();
     }
@@ -18501,6 +18954,7 @@ public:
     void request_redraw() noexcept { m_needs_redraw = true; }
     [[nodiscard]] bool needs_redraw() const noexcept {
         return m_needs_redraw || m_overlay_manager.needs_redraw() ||
+               m_transition_ctrl.is_ripple_active() || m_transition_ctrl.is_crossfade_active() ||
                (m_root_render_box && m_root_render_box->child_needs_paint()) ||
                (m_titlebar_center_box && (m_titlebar_center_box->needs_paint() ||
                                           m_titlebar_center_box->needs_layout() ||
@@ -18559,6 +19013,7 @@ private:
     uint32_t m_ripple_snap_w{0};
     uint32_t m_ripple_snap_h{0};
     float m_ripple_prev_radius_px{0.0f};
+    bool m_ripple_need_clean_old_fb{false};
     PaintContext::ScrollBlitHint m_last_scroll_blit{};
     bool m_last_scroll_blit_safe_bg{false};
     RenderBox* m_direct_repaint_box{nullptr};
@@ -18566,6 +19021,7 @@ private:
     Rect m_direct_repaint_clip_px{};
     Vec2 m_direct_repaint_origin_log{};
     bool m_direct_repaint_is_scroll{false};
+    bool m_direct_repaint_is_generic{false};
     std::vector<kernetile::core::UiPrimitive> m_direct_backdrop_prims{};
     bool m_external_d3d12_mode{false};
     bool m_external_frame_recorded{false};
@@ -18606,6 +19062,7 @@ private:
     EventDispatcher m_event_dispatcher;
     FocusManager m_focus_manager;
     DragDropManager m_drag_drop;
+    inline static bool s_hardware_acceleration_enabled{true};
     OverlayManager m_overlay_manager;
     struct ManagedOsPopup {
         uint64_t id{0};
@@ -18759,6 +19216,34 @@ public:
             }
         }
         theme.set(t);
+    }
+
+    // ==================== 全局硬件加速开关 ====================
+    static void set_hardware_acceleration_enabled(bool enabled) noexcept {
+        Window::set_hardware_acceleration_enabled(enabled);
+    }
+    [[nodiscard]] static bool hardware_acceleration_enabled() noexcept {
+        return Window::hardware_acceleration_enabled();
+    }
+
+    // ==================== 全局动效与鼠标光晕开关 ====================
+    [[nodiscard]] static bool animations_enabled() noexcept {
+        return MotionSettings::animations_enabled();
+    }
+    static void set_animations_enabled(bool enabled) noexcept {
+        MotionSettings::set_animations_enabled(enabled);
+    }
+    static void reset_animations_to_system() noexcept {
+        MotionSettings::reset_to_system_animations();
+    }
+    [[nodiscard]] static bool pointer_reveal_enabled() noexcept {
+        return MotionSettings::pointer_reveal_enabled();
+    }
+    static void set_pointer_reveal_enabled(bool enabled) noexcept {
+        MotionSettings::set_pointer_reveal_enabled(enabled);
+    }
+    [[nodiscard]] static bool effective_pointer_reveal_enabled() noexcept {
+        return MotionSettings::effective_pointer_reveal_enabled();
     }
 
     // ==================== 核心子系统访问 ====================
@@ -20051,6 +20536,8 @@ private:
     SpringSolver m_hover_spring{0.0f, SpringConfig(260.0f, 34.0f)};
     bool m_has_hover_tick{false};
     std::chrono::steady_clock::time_point m_last_hover_tick{};
+    bool m_has_last_reveal_pos{false};
+    PointF m_last_reveal_pos{0.0f, 0.0f};
 };
 
 } // namespace ktui
@@ -21541,6 +22028,9 @@ public:
 
     void perform_layout() override;
 
+    // Align 是纯排版对齐容器，空白区域绝不吞噬命中事件，避免在 ZStack 中遮挡底层兄弟控件
+    [[nodiscard]] bool hit_test_self(PointF) const noexcept override { return false; }
+
 private:
     Alignment m_alignment{Alignment::center()};
     float m_width_factor{-1.0f};
@@ -21673,6 +22163,9 @@ public:
 
     void perform_layout() override;
 
+    // Align 是纯排版对齐容器，空白区域绝不吞噬命中事件，避免在 ZStack 中遮挡底层兄弟控件
+    [[nodiscard]] bool hit_test_self(PointF) const noexcept override { return false; }
+
 private:
     EdgeInsets m_insets{EdgeInsets::zero()};
     std::shared_ptr<RenderBox> m_child;
@@ -21783,6 +22276,9 @@ public:
 
     void perform_layout() override;
 
+    // Align 是纯排版对齐容器，空白区域绝不吞噬命中事件，避免在 ZStack 中遮挡底层兄弟控件
+    [[nodiscard]] bool hit_test_self(PointF) const noexcept override { return false; }
+
 private:
     float m_ratio{16.0f / 9.0f};
     std::shared_ptr<RenderBox> m_child;
@@ -21874,6 +22370,9 @@ public:
     }
 
     void perform_layout() override;
+
+    // Align 是纯排版对齐容器，空白区域绝不吞噬命中事件，避免在 ZStack 中遮挡底层兄弟控件
+    [[nodiscard]] bool hit_test_self(PointF) const noexcept override { return false; }
 
     void paint(PaintContext& context) override;
 
@@ -29226,7 +29725,7 @@ public:
                                  mat.glass_rim_intensity,
                                  0.35f,
                                  mat.border_width > 0.0f ? mat.border_width : 1.0f);
-        } else if (mat.backdrop_blur_radius > 0.0f && mat.fill.a > 0.001f) {
+        } else if (mat.backdrop_blur_radius > 0.0f && !ctx.os_popup_surface() && mat.fill.a > 0.001f) {
             ctx.draw_backdrop_blur(rect, mat.fill, max_r, mat.backdrop_blur_radius);
         } else if (mat.acrylic_grain > 0.0f && mat.fill.a > 0.001f) {
             ctx.draw_acrylic_panel(rect, mat.fill, max_r, mat.acrylic_grain);
@@ -29612,8 +30111,12 @@ namespace ktui {
 // WinUI 3 / Fluent 2 输入框外框复用绘制器 (基于 SurfaceMaterial + MaterialPainter + Motion)
 struct FluentInputChrome {
     static bool step_focus_anim(float& focus_anim, bool focused) noexcept {
-        const float dt = std::clamp(FrameClock::global().dt(), 1.0f / 240.0f, 0.05f);
         const float target = focused ? 1.0f : 0.0f;
+        if (!MotionSettings::animations_enabled()) {
+            focus_anim = target;
+            return false;
+        }
+        const float dt = std::clamp(FrameClock::global().dt(), 1.0f / 240.0f, 0.05f);
         const float step = std::min(1.0f, 11.0f * dt); // ~90ms 完成中心展开
         if (std::abs(focus_anim - target) <= 0.001f) {
             focus_anim = target;
@@ -29685,11 +30188,12 @@ public:
         m_anim_started = false;
     }
 
-    FrameState tick(float duration_sec = 0.16f) noexcept {
+    FrameState tick(float duration_sec = 0.095f) noexcept {
         m_ctrl.set_duration(std::max(0.01f, duration_sec));
         if (!m_anim_started) {
             m_ctrl.reset();
-            m_ctrl.forward(0.0f);
+            // 首帧从 0.35 起步，消除首帧全透明导致的体感弹出延迟
+            m_ctrl.forward(0.35f);
             m_anim_started = true;
         } else if (m_ctrl.is_animating()) {
             const float dt = std::clamp(FrameClock::global().dt(), 1.0f / 240.0f, 0.05f);
@@ -29697,7 +30201,7 @@ public:
         }
         const float ease = Motion::evaluate(Easing::EaseOutCubic, m_ctrl.value());
         const float alpha = std::clamp(ease * 1.18f, 0.0f, 1.0f);
-        const float slide_y = Motion::lerp(-8.0f, 0.0f, ease);
+        const float slide_y = Motion::lerp(-6.0f, 0.0f, ease);
         return FrameState{ease, alpha, slide_y, m_ctrl.is_animating()};
     }
 
@@ -29826,8 +30330,8 @@ public:
 // 默认内置 Fluent 2 / WinUI 3 MenuFlyout 样式
 class FluentMenuFlyoutStyle : public IMenuFlyoutStyle {
 public:
-    static constexpr float kItemH = 32.0f;
-    static constexpr float kSepH = 9.0f;
+    static constexpr float kItemH = 29.0f;
+    static constexpr float kSepH = 8.0f;
 
     [[nodiscard]] Vec2 measure_ideal_size(
         const std::vector<MenuFlyoutItem>& items,
@@ -34451,6 +34955,8 @@ struct ScrollViewData {
     float max_scroll{0.0f};
     bool edge_feather{true};
     float feather_size{20.0f};
+    float h_scroll_offset{0.0f};
+    float h_max_scroll{0.0f};
 };
 
 // ScrollView 交互状态模型 (Data Layer)
@@ -34695,6 +35201,23 @@ public:
 
     // 每帧推进物理状态，返回 true 表示仍在动画中
     bool update() noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            if (m_animating || m_bouncing || m_flinging || m_wheel_overscroll_active ||
+                m_current < 0.0 || m_current > m_max_scroll) {
+                m_current = std::clamp(m_target, 0.0, m_max_scroll);
+                m_start = m_current;
+                m_target = m_current;
+                m_raw_drag_pos = m_current;
+                m_raw_wheel_pos = m_current;
+                m_animating = false;
+                m_bouncing = false;
+                m_flinging = false;
+                m_wheel_overscroll_active = false;
+                m_velocity = 0.0;
+                m_spring.reset(static_cast<float>(m_current));
+            }
+            return false;
+        }
         if (!rubber_band_overscroll && (m_bouncing || m_wheel_overscroll_active || m_current < 0.0 || m_current > m_max_scroll)) {
             m_current = std::clamp(m_current, 0.0, m_max_scroll);
             m_start = m_current;
@@ -34819,6 +35342,21 @@ private:
     }
 
     void scroll_to_internal(double target_pos, bool allow_overscroll) noexcept {
+        if (!MotionSettings::animations_enabled()) {
+            double clamped = std::clamp(target_pos, 0.0, m_max_scroll);
+            m_current = clamped;
+            m_start = clamped;
+            m_target = clamped;
+            m_raw_drag_pos = clamped;
+            m_raw_wheel_pos = clamped;
+            m_velocity = 0.0;
+            m_animating = false;
+            m_bouncing = false;
+            m_flinging = false;
+            m_wheel_overscroll_active = false;
+            m_spring.reset(static_cast<float>(clamped));
+            return;
+        }
         double now = current_time_sec();
         if (m_animating) {
             step_internal(now);
@@ -34995,7 +35533,7 @@ private:
 
         // 手指向上滑 (finger_delta_y < 0) -> 滚动偏移量增大
         m_raw_drag_pos -= static_cast<double>(finger_delta_y);
-        if (!rubber_band_overscroll) {
+        if (!rubber_band_overscroll || !MotionSettings::animations_enabled()) {
             m_raw_drag_pos = std::clamp(m_raw_drag_pos, 0.0, m_max_scroll);
             m_current = m_raw_drag_pos;
         } else if (m_raw_drag_pos < 0.0) {
@@ -35035,6 +35573,20 @@ private:
 
     void end_touch_drag_internal(double lift_t_sec, double now_sec) noexcept {
         m_touch_dragging = false;
+        if (!MotionSettings::animations_enabled()) {
+            m_current = std::clamp(m_current, 0.0, m_max_scroll);
+            m_start = m_current;
+            m_target = m_current;
+            m_raw_drag_pos = m_current;
+            m_raw_wheel_pos = m_current;
+            m_velocity = 0.0;
+            m_animating = false;
+            m_flinging = false;
+            m_bouncing = false;
+            m_wheel_overscroll_active = false;
+            m_spring.reset(static_cast<float>(m_current));
+            return;
+        }
         double v = estimate_release_velocity(lift_t_sec);
         m_fling_last_time_sec = now_sec;
 
@@ -35203,6 +35755,12 @@ private:
 #include <cmath>
 
 namespace ktui {
+
+// 滚动条布局模式：悬浮于内容之上（WinUI 3 默认）或占用独立布局空间（不遮挡内容）
+enum class ScrollBarLayoutMode : uint8_t {
+    Overlay = 0,
+    ReserveSpace = 1
+};
 
 // WinUI 3 (Windows 11 Fluent 2) 像素级对齐垂直滚动条
 // 规范度量:
@@ -35568,6 +36126,11 @@ public:
         m_last_anim_time = now;
 
         const float target_expand = (m_bar_hovered || m_dragging) ? 1.0f : 0.0f;
+        if (!MotionSettings::animations_enabled()) {
+            m_expand_progress = target_expand;
+            m_visible_alpha = (m_bar_hovered || m_dragging || viewport_hovered) ? 1.0f : 0.35f;
+            return false;
+        }
         bool animating = false;
 
         if (std::abs(m_expand_progress - target_expand) > 0.004f) {
@@ -35940,17 +36503,59 @@ public:
                                     float corner_radius,
                                     const SmoothScrollPhysics& physics,
                                     bool enabled,
-                                    float feather_size) {
+                                    float feather_size,
+                                    const SmoothScrollPhysics* h_physics = nullptr) {
         float top_f = 0.0f;
         float bot_f = 0.0f;
-        if (enabled && feather_size > 0.5f && vp.height() > 8.0f) {
-            const float cap = std::min(feather_size, vp.height() * 0.35f);
-            const float off = physics.offset();
-            top_f = std::clamp(off, 0.0f, cap);
-            const float rem = std::max(0.0f, physics.max_scroll() - off);
-            bot_f = std::clamp(rem, 0.0f, cap);
+        float left_f = 0.0f;
+        float right_f = 0.0f;
+        if (enabled && feather_size > 0.5f) {
+            if (vp.height() > 8.0f) {
+                const float cap = std::min(feather_size, vp.height() * 0.35f);
+                const float off = physics.offset();
+                top_f = std::clamp(off, 0.0f, cap);
+                const float rem = std::max(0.0f, physics.max_scroll() - off);
+                bot_f = std::clamp(rem, 0.0f, cap);
+            }
+            if (h_physics && h_physics->max_scroll() > 0.5f && vp.width() > 8.0f) {
+                const float hcap = std::min(feather_size, vp.width() * 0.25f);
+                const float hoff = h_physics->offset();
+                left_f = std::clamp(hoff, 0.0f, hcap);
+                const float hrem = std::max(0.0f, h_physics->max_scroll() - hoff);
+                right_f = std::clamp(hrem, 0.0f, hcap);
+            }
         }
-        ctx.push_feathered_clip(vp, corner_radius, top_f, bot_f);
+        ctx.push_feathered_clip(vp, corner_radius, top_f, bot_f, left_f, right_f);
+    }
+
+    static void push_feathered_clip_2d(PaintContext& ctx,
+                                       Rect vp,
+                                       float corner_radius,
+                                       const SmoothScrollPhysics& v_physics,
+                                       float h_offset,
+                                       float h_max_scroll,
+                                       bool enabled,
+                                       float feather_size) {
+        float top_f = 0.0f;
+        float bot_f = 0.0f;
+        float left_f = 0.0f;
+        float right_f = 0.0f;
+        if (enabled && feather_size > 0.5f) {
+            if (vp.height() > 8.0f) {
+                const float cap = std::min(feather_size, vp.height() * 0.35f);
+                const float off = v_physics.offset();
+                top_f = std::clamp(off, 0.0f, cap);
+                const float rem = std::max(0.0f, v_physics.max_scroll() - off);
+                bot_f = std::clamp(rem, 0.0f, cap);
+            }
+            if (h_max_scroll > 0.5f && vp.width() > 8.0f) {
+                const float hcap = std::min(feather_size, vp.width() * 0.25f);
+                left_f = std::clamp(h_offset, 0.0f, hcap);
+                const float hrem = std::max(0.0f, h_max_scroll - h_offset);
+                right_f = std::clamp(hrem, 0.0f, hcap);
+            }
+        }
+        ctx.push_feathered_clip(vp, corner_radius, top_f, bot_f, left_f, right_f);
     }
 
     bool handle_pointer_wheel(PointerEvent& e) {
@@ -36221,6 +36826,16 @@ public:
             mark_needs_layout();
         }
     }
+    [[nodiscard]] ScrollBarLayoutMode scrollbar_layout_mode() const noexcept { return m_scrollbar_mode; }
+    void set_scrollbar_layout_mode(ScrollBarLayoutMode mode) noexcept {
+        if (m_scrollbar_mode != mode) {
+            m_scrollbar_mode = mode;
+            mark_needs_layout();
+        }
+    }
+    [[nodiscard]] bool reserves_scrollbar_space() const noexcept {
+        return m_scrollbar_mode == ScrollBarLayoutMode::ReserveSpace;
+    }
     [[nodiscard]] const WinUIScrollBar& scrollbar() const noexcept { return m_scroll.scrollbar(); }
 
     void set_rubber_band_enabled(bool enabled) noexcept {
@@ -36297,6 +36912,9 @@ private:
     float m_content_height{0.0f};
     float m_content_width{0.0f};
     bool m_horizontal_scroll{false};
+    ScrollBarLayoutMode m_scrollbar_mode{ScrollBarLayoutMode::Overlay};
+    float m_reserved_right{0.0f};
+    float m_reserved_bottom{0.0f};
     std::shared_ptr<RenderBox> m_child_box;
     ScrollableController m_scroll;
     SmoothScrollPhysics m_hscroll;
@@ -36319,6 +36937,7 @@ struct ScrollViewProps {
     float height{0.0f};
     float max_height{0.0f};
     bool horizontal_scroll{false};
+    ScrollBarLayoutMode scrollbar_mode{ScrollBarLayoutMode::Overlay};
     bool rubber_band_overscroll{true};
     bool edge_feather{true};
     float feather_size{20.0f};
@@ -36341,6 +36960,23 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(ScrollView, m_props.height, height, float) ///< 显式高度（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(ScrollView, m_props.max_height, max_height, float) ///< 最大高度约束（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(ScrollView, m_props.horizontal_scroll, horizontal_scroll, bool) ///< 是否启用平滑横向滚动
+    KTUI_FLUENT_PROP_NOEXCEPT(ScrollView, m_props.scrollbar_mode, scrollbar_layout_mode, ScrollBarLayoutMode) ///< 滚动条布局模式（Overlay 悬浮 / ReserveSpace 占用独立空间）
+    ScrollView& overlay_scrollbar(bool overlay) & noexcept { ///< 设置滚动条是否悬浮于内容之上（false 表示占用独立空间）
+        m_props.scrollbar_mode = overlay ? ScrollBarLayoutMode::Overlay : ScrollBarLayoutMode::ReserveSpace;
+        return *this;
+    }
+    ScrollView&& overlay_scrollbar(bool overlay) && noexcept {
+        m_props.scrollbar_mode = overlay ? ScrollBarLayoutMode::Overlay : ScrollBarLayoutMode::ReserveSpace;
+        return std::move(*this);
+    }
+    ScrollView& reserve_scrollbar_space(bool reserve) & noexcept { ///< 设置滚动条是否占用独立空间（true 占位不遮挡内容，false 悬浮）
+        m_props.scrollbar_mode = reserve ? ScrollBarLayoutMode::ReserveSpace : ScrollBarLayoutMode::Overlay;
+        return *this;
+    }
+    ScrollView&& reserve_scrollbar_space(bool reserve) && noexcept {
+        m_props.scrollbar_mode = reserve ? ScrollBarLayoutMode::ReserveSpace : ScrollBarLayoutMode::Overlay;
+        return std::move(*this);
+    }
     KTUI_FLUENT_PROP(ScrollView, m_props.child, child, WidgetPtr) ///< 嵌套的单个子控件
     KTUI_FLUENT_PROP_NOEXCEPT(ScrollView, m_props.rubber_band_overscroll, rubber_band_overscroll, bool) ///< 滚动越界时是否启用物理橡皮筋回弹
     KTUI_FLUENT_PROP_NOEXCEPT(ScrollView, m_props.edge_feather, edge_feather, bool) ///< 是否在滚动视口边缘启用柔和渐隐羽化
@@ -36418,6 +37054,7 @@ public:
         auto node = make_render_node<RenderScrollView>();
         node->set_dimensions(m_desc.width, m_desc.height, m_desc.max_height);
         node->set_horizontal_scroll(m_desc.horizontal_scroll);
+        node->set_scrollbar_layout_mode(m_desc.scrollbar_mode);
         node->set_rubber_band_enabled(m_desc.rubber_band_overscroll);
         node->set_edge_feather(m_desc.edge_feather, m_desc.feather_size);
         node->set_on_scroll(m_desc.on_scroll);
@@ -36438,6 +37075,7 @@ public:
         if (auto sv = std::static_pointer_cast<RenderScrollView>(node)) {
             sv->set_dimensions(m_desc.width, m_desc.height, m_desc.max_height);
             sv->set_horizontal_scroll(m_desc.horizontal_scroll);
+            sv->set_scrollbar_layout_mode(m_desc.scrollbar_mode);
             sv->set_rubber_band_enabled(m_desc.rubber_band_overscroll);
             sv->set_edge_feather(m_desc.edge_feather, m_desc.feather_size);
             sv->set_on_scroll(m_desc.on_scroll);
@@ -44830,6 +45468,7 @@ struct DataGridStyleConfig {
     DataGridCellOverflow cell_overflow{DataGridCellOverflow::Ellipsis};
     bool edge_feather{true};
     float feather_size{20.0f};
+    ScrollBarLayoutMode scrollbar_mode{ScrollBarLayoutMode::Overlay};
     bool tabular_nums{false};
     std::optional<Color> header_background{};
     std::optional<Color> header_text_color{};
@@ -44863,6 +45502,8 @@ struct DataGridPaintState {
     float max_scroll_x{0.0f};
     float total_content_width{0.0f};
     WinUIScrollBar* hscrollbar{nullptr};
+    float reserved_right{0.0f};
+    float reserved_bottom{0.0f};
 };
 
 // 可插拔 DataGrid 样式接口 (Style Layer)
@@ -45179,6 +45820,11 @@ public:
     void perform_layout() override;
 
     void paint(PaintContext& ctx) override;
+    void mark_needs_paint() override {
+        m_has_hover_only_dirty = false;
+        RenderBox::mark_needs_paint();
+    }
+    bool take_local_dirty_rect_logical(Rect& out_local_rect) noexcept override;
 
     void set_edge_feather(bool enabled, float feather_px = 20.0f) noexcept {
         const float f = std::max(0.0f, feather_px);
@@ -45189,6 +45835,33 @@ public:
         }
     }
     [[nodiscard]] bool edge_feather_enabled() const noexcept { return m_style_config.edge_feather; }
+
+    void set_multi_select(bool enabled) noexcept {
+        if (m_multi_select != enabled) {
+            m_multi_select = enabled;
+            if (!m_multi_select && m_selected_count > 1) {
+                std::fill(m_selected_mask.begin(), m_selected_mask.end(), false);
+                m_selected_count = 0;
+                if (m_selected_orig_row >= 0 && static_cast<size_t>(m_selected_orig_row) < m_selected_mask.size()) {
+                    m_selected_mask[static_cast<size_t>(m_selected_orig_row)] = true;
+                    m_selected_count = 1;
+                }
+                mark_needs_paint();
+            }
+        }
+    }
+    [[nodiscard]] bool multi_select_enabled() const noexcept { return m_multi_select; }
+
+    void set_scrollbar_layout_mode(ScrollBarLayoutMode mode) noexcept {
+        if (m_style_config.scrollbar_mode != mode) {
+            m_style_config.scrollbar_mode = mode;
+            mark_needs_layout();
+            mark_needs_paint();
+        }
+    }
+    [[nodiscard]] ScrollBarLayoutMode scrollbar_layout_mode() const noexcept {
+        return m_style_config.scrollbar_mode;
+    }
 
     void set_tabular_nums(bool enabled) noexcept {
         if (m_style_config.tabular_nums != enabled) {
@@ -45300,8 +45973,14 @@ private:
     float m_resize_start_w{0.0f};
     bool m_user_resized{false};
     int m_hovered_vis_row{-1};
+    int m_prev_hovered_vis_row{-1};
+    bool m_has_hover_only_dirty{false};
     int m_selected_orig_row{-1};
     int m_anchor_vis_row{-1};
+    bool m_multi_select{true};
+    float m_reserved_right{0.0f};
+    float m_reserved_bottom{0.0f};
+    void update_reserved_scroll_gutters() noexcept;
     bool m_marquee_tracking{false};
     bool m_marquee_active{false};
     float m_marquee_start_x{0.0f};
@@ -45330,6 +46009,13 @@ private:
 
     void update_hscroll_bounds() noexcept;
     [[nodiscard]] Rect hscroll_viewport() const noexcept;
+
+    // Type-Ahead 键盘首字母/前缀快速跳转 (Windows 任务管理器 / Explorer ListView 体验)
+    std::string m_typeahead_buf;
+    std::chrono::steady_clock::time_point m_typeahead_time{};
+    void select_vis_row_single(size_t vis_row);
+    void scroll_vis_row_into_view(size_t vis_row, bool center_if_far = false) noexcept;
+    bool jump_to_typeahead_char(char ch);
 };
 
 struct DataGridProps {
@@ -45350,6 +46036,8 @@ struct DataGridProps {
     bool rubber_band_overscroll{true};
     bool edge_feather{true};
     float feather_size{20.0f};
+    bool multi_select{true};
+    ScrollBarLayoutMode scrollbar_mode{ScrollBarLayoutMode::Overlay};
     bool tabular_nums{false};
     std::optional<Color> header_background{};
     std::optional<Color> header_text_color{};
@@ -45383,6 +46071,24 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.rubber_band_overscroll, rubber_band_overscroll, bool) ///< 滚动越界时是否启用物理橡皮筋回弹
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.edge_feather, edge_feather, bool) ///< 是否在滚动视口边缘启用柔和渐隐羽化
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.feather_size, feather_size, float) ///< 滚动边缘羽化区域高度/宽度（逻辑像素）
+    KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.multi_select, multi_select, bool) ///< 是否允许多行选择（Ctrl/Shift/拖拽框选），默认 true
+    KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.scrollbar_mode, scrollbar_layout_mode, ScrollBarLayoutMode) ///< 滚动条布局模式（Overlay 悬浮 / ReserveSpace 占用独立空间）
+    DataGrid& overlay_scrollbar(bool overlay) & noexcept {
+        m_props.scrollbar_mode = overlay ? ScrollBarLayoutMode::Overlay : ScrollBarLayoutMode::ReserveSpace;
+        return *this;
+    }
+    DataGrid&& overlay_scrollbar(bool overlay) && noexcept {
+        m_props.scrollbar_mode = overlay ? ScrollBarLayoutMode::Overlay : ScrollBarLayoutMode::ReserveSpace;
+        return std::move(*this);
+    }
+    DataGrid& reserve_scrollbar_space(bool reserve) & noexcept {
+        m_props.scrollbar_mode = reserve ? ScrollBarLayoutMode::ReserveSpace : ScrollBarLayoutMode::Overlay;
+        return *this;
+    }
+    DataGrid&& reserve_scrollbar_space(bool reserve) && noexcept {
+        m_props.scrollbar_mode = reserve ? ScrollBarLayoutMode::ReserveSpace : ScrollBarLayoutMode::Overlay;
+        return std::move(*this);
+    }
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.tabular_nums, tabular_nums, bool) ///< 是否启用等宽数字（防止实时刷新数字左右抖动）
     KTUI_FLUENT_PROP(DataGrid, m_props.header_background, header_background, std::optional<Color>) ///< 自定义表头背景色
     KTUI_FLUENT_PROP(DataGrid, m_props.header_text_color, header_text_color, std::optional<Color>) ///< 自定义表头文字颜色
@@ -45647,6 +46353,8 @@ private:
         }
         node->set_rubber_band_enabled(m_desc.rubber_band_overscroll);
         node->set_edge_feather(m_desc.edge_feather, m_desc.feather_size);
+        node->set_multi_select(m_desc.multi_select);
+        node->set_scrollbar_layout_mode(m_desc.scrollbar_mode);
         node->set_tabular_nums(m_desc.tabular_nums);
         node->set_header_height(m_desc.header_height);
         node->set_header_background(m_desc.header_background);
@@ -47557,6 +48265,12 @@ private:
     } m_props;
 };
 
+// Pivot 标题栏宽度不足时的溢出策略
+enum class PivotOverflowMode : uint8_t {
+    Scroll = 0, // 单行横向滚动（支持滚轮/左右翻页箭头，自动滚入选中项）
+    Wrap   = 1  // 宽度不足时自动折行显示
+};
+
 // Pivot 指示条锚点跨度
 struct PivotIndSpan {
     float x{0.0f};
@@ -47569,11 +48283,12 @@ struct PivotData {
     std::vector<PivotItem> items;
     float width{0.0f};
     float height{0.0f};
-    float font_size{14.0f};
-    float item_spacing{6.0f};
+    float font_size{18.0f};
+    float item_spacing{4.0f};
     bool equal_width{false};
     bool show_divider{false};
     bool has_content{false};
+    PivotOverflowMode overflow_mode{PivotOverflowMode::Scroll};
 };
 
 // Pivot 交互状态快照
@@ -47581,6 +48296,7 @@ struct PivotInteractiveState {
     int selected_index{0};
     int hovered_index{-1};
     int pressed_index{-1};
+    float scroll_x{0.0f};
 };
 
 } // namespace ktui
@@ -47620,6 +48336,7 @@ public:
 // Pivot 页签栏排版输出
 struct PivotStripLayout {
     float width{0.0f};
+    float content_width{0.0f};
     float strip_total_h{40.0f};
     std::vector<Rect> item_rects;
     std::vector<PivotIndSpan> ind_spans;
@@ -47751,6 +48468,7 @@ public:
                         float item_spacing,
                         bool equal_width,
                         bool show_divider,
+                        PivotOverflowMode overflow_mode,
                         Fn<WidgetPtr(int)> content_builder,
                         Fn<void(int)> on_selection_changed);
 
@@ -47784,10 +48502,54 @@ private:
 
     void trigger_slide_anim(int old_idx, int new_idx) noexcept;
 
+    [[nodiscard]] bool is_strip_scrollable() const noexcept {
+        return m_overflow_mode == PivotOverflowMode::Scroll &&
+               m_strip_layout.content_width > m_strip_layout.width + 0.5f;
+    }
+
+    [[nodiscard]] float max_scroll_x() const noexcept {
+        return is_strip_scrollable()
+            ? std::max(0.0f, m_strip_layout.content_width - m_strip_layout.width)
+            : 0.0f;
+    }
+
+    void clamp_scroll() noexcept {
+        m_scroll_x = std::clamp(m_scroll_x, 0.0f, max_scroll_x());
+    }
+
+    void ensure_selected_visible() noexcept {
+        if (!is_strip_scrollable()) {
+            m_scroll_x = 0.0f;
+            return;
+        }
+        if (m_selected < 0 || static_cast<size_t>(m_selected) >= m_strip_layout.item_rects.size()) return;
+        const Rect& r = m_strip_layout.item_rects[static_cast<size_t>(m_selected)];
+        const float margin = 28.0f;
+        if (r.min_x < m_scroll_x + margin) {
+            m_scroll_x = std::max(0.0f, r.min_x - margin);
+        } else if (r.max_x > m_scroll_x + m_strip_layout.width - margin) {
+            m_scroll_x = std::min(max_scroll_x(), r.max_x - m_strip_layout.width + margin);
+        }
+        clamp_scroll();
+    }
+
+    // 返回 -1 表示左侧翻页箭头，+1 表示右侧翻页箭头，0 表示非箭头区域
+    [[nodiscard]] int hit_scroll_arrow(Vec2 local) const noexcept {
+        if (!is_strip_scrollable() || local.y < 0.0f || local.y > m_strip_layout.strip_total_h) return 0;
+        const float btn_w = 24.0f;
+        const float ms = max_scroll_x();
+        if (m_scroll_x > 1.0f && local.x >= 0.0f && local.x <= btn_w) return -1;
+        if (m_scroll_x < ms - 1.0f && local.x >= m_strip_layout.width - btn_w && local.x <= m_strip_layout.width) return 1;
+        return 0;
+    }
+
     [[nodiscard]] int hit_item(Vec2 local) const noexcept {
         if (local.y < 0.0f || local.y > m_strip_layout.strip_total_h) return -1;
+        if (hit_scroll_arrow(local) != 0) return -1;
+        Vec2 pt = local;
+        if (is_strip_scrollable()) pt.x += m_scroll_x;
         for (size_t i = 0; i < m_strip_layout.item_rects.size(); ++i) {
-            if (m_strip_layout.item_rects[i].contains(local)) return static_cast<int>(i);
+            if (m_strip_layout.item_rects[i].contains(pt)) return static_cast<int>(i);
         }
         return -1;
     }
@@ -47806,10 +48568,12 @@ private:
     float m_touch_start_y{0.0f};
     float m_width{0.0f};
     float m_height{0.0f};
-    float m_font_size{14.0f};
-    float m_item_spacing{6.0f};
+    float m_font_size{18.0f};
+    float m_item_spacing{4.0f};
     bool m_equal_width{false};
     bool m_show_divider{false};
+    PivotOverflowMode m_overflow_mode{PivotOverflowMode::Scroll};
+    float m_scroll_x{0.0f};
     Fn<WidgetPtr(int)> m_content_builder;
     Fn<void(int)> m_on_selected;
 
@@ -47834,10 +48598,11 @@ struct PivotProps {
     int selected_index{0};
     float width{0.0f};
     float height{0.0f};
-    float font_size{14.0f};
-    float item_spacing{6.0f};
+    float font_size{18.0f};
+    float item_spacing{4.0f};
     bool equal_width{false};
     bool show_divider{false};
+    PivotOverflowMode overflow_mode{PivotOverflowMode::Scroll};
     Fn<WidgetPtr(int)> content_builder{nullptr};
     Fn<void(int)> on_change{nullptr};
     std::function<std::unique_ptr<IPivotStyle>()> style_factory;
@@ -47863,8 +48628,18 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.item_spacing, item_spacing, float) ///< 子项之间的间距（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.equal_width, equal_width, bool) ///< 各页签是否采用等宽分布
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.show_divider, show_divider, bool) ///< 是否在页签栏底部显示细分割线
+    KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.overflow_mode, overflow_mode, PivotOverflowMode) ///< 标题栏宽度不足时的溢出模式（Scroll 横向滚动 / Wrap 自动换行）
     KTUI_FLUENT_PROP(Pivot, m_props.content_builder, content_builder, Fn<WidgetPtr(int)>) ///< 按选中索引动态构建页签/内容视图的回调
     KTUI_FLUENT_PROP(Pivot, m_props.on_change, on_change, Fn<void(int)>) ///< 值或选中状态发生变化时触发的回调
+
+    Pivot& scrollable(bool enable) & noexcept {
+        m_props.overflow_mode = enable ? PivotOverflowMode::Scroll : PivotOverflowMode::Wrap;
+        return *this;
+    }
+    Pivot&& scrollable(bool enable) && noexcept {
+        m_props.overflow_mode = enable ? PivotOverflowMode::Scroll : PivotOverflowMode::Wrap;
+        return std::move(*this);
+    }
 
     Pivot& items(std::initializer_list<PivotItem> list) & { ///< 设置子项/下拉选项/菜单项列表
         m_props.items.assign(list.begin(), list.end());
@@ -47989,6 +48764,7 @@ private:
             m_desc.item_spacing,
             m_desc.equal_width,
             m_desc.show_divider,
+            m_desc.overflow_mode,
             m_desc.content_builder,
             m_desc.on_change
         );
@@ -48470,10 +49246,14 @@ public:
 
     void paint(PaintContext& ctx) override {
         if (m_open_progress < 1.0f) {
-            auto now = std::chrono::steady_clock::now();
-            float elapsed = std::chrono::duration<float>(now - m_open_start).count();
-            m_open_progress = std::clamp(elapsed / 0.13f, 0.0f, 1.0f);
-            if (m_open_progress < 1.0f) mark_needs_paint();
+            if (!MotionSettings::animations_enabled()) {
+                m_open_progress = 1.0f;
+            } else {
+                auto now = std::chrono::steady_clock::now();
+                float elapsed = std::chrono::duration<float>(now - m_open_start).count();
+                m_open_progress = std::clamp(elapsed / 0.13f, 0.0f, 1.0f);
+                if (m_open_progress < 1.0f) mark_needs_paint();
+            }
         }
 
         const Theme& theme = ThemeContext::current();
@@ -48652,11 +49432,13 @@ public:
     RenderNavigationView() noexcept
         : m_style(StyleRegistry::create<INavigationViewStyle, FluentNavigationViewStyle>()) {
         is_focusable = true;
+        set_repaint_boundary(true);
         setup_behavior();
     }
 
     void request_paint() override { mark_needs_paint(); }
     void request_layout() override { mark_needs_layout(); }
+    bool take_local_dirty_rect_logical(Rect& out_local_rect) noexcept override;
 
     void set_style(std::unique_ptr<INavigationViewStyle> style) {
         m_style = style ? std::move(style) : StyleRegistry::create<INavigationViewStyle, FluentNavigationViewStyle>();
@@ -48932,6 +49714,11 @@ private:
     Fn<WidgetPtr(const std::string&)> m_page_builder;
 
     NavigationPaneDisplayMode m_last_auto_mode{NavigationPaneDisplayMode::Auto};
+    bool m_pane_local_dirty{false};
+    bool m_painting_pane_only{false};
+    bool m_pane_reveal_only_dirty{false};
+    float m_prev_reveal_y{0.0f};
+    bool m_had_prev_reveal_y{false};
     ChromeButton m_hovered_chrome{ChromeButton::None};
     ChromeButton m_pressed_chrome{ChromeButton::None};
     int m_hovered_row{-1};
@@ -49580,6 +50367,7 @@ public:
     bool hit_test_touch(HitTestResult& result, PointF local_position) override;
 
     void paint(PaintContext& ctx) override;
+    bool take_local_dirty_rect_logical(Rect& out_local_rect) noexcept override;
 
     [[nodiscard]] float surface_corner_radius() const noexcept override {
         return m_style ? m_style->corner_radius(m_data) : (m_data.is_nested ? 0.0f : 4.0f);
@@ -49605,6 +50393,9 @@ private:
     bool m_pressed{false};
     bool m_pointer_active{false};
     PointF m_pointer_pos{0.0f, 0.0f};
+    PointF m_prev_paint_pointer_pos{0.0f, 0.0f};
+    bool m_had_prev_paint_pointer{false};
+    bool m_reveal_only_dirty{false};
     Fn<void()> m_on_click;
     std::shared_ptr<RenderBox> m_content_box;
 };

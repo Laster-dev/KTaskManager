@@ -1,4 +1,5 @@
 #include "ui_state.hpp"
+#include "context_menu_kit.hpp"
 
 #include <Windows.h>
 
@@ -816,19 +817,16 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             const int sm = state.perf_summary_mode.get();
             const int sp = state.update_speed_idx.get();
             return {
-                ktui::MenuFlyoutItem("摘要视图 (左侧列表)")
-                    .is_checkable(true)
-                    .checked(sm == 1)
-                    .on_click([&state]() { toggle_perf_summary_view(state, 1); }),
-                ktui::MenuFlyoutItem("图形摘要视图 (右侧图表)")
-                    .is_checkable(true)
-                    .checked(sm == 2)
-                    .on_click([&state]() { toggle_perf_summary_view(state, 2); }),
-                ktui::MenuFlyoutItem("更新速度").sub_items({
-                    ktui::MenuFlyoutItem("高 (0.5 秒)").radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
-                    ktui::MenuFlyoutItem("标准 (1 秒)").radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
-                    ktui::MenuFlyoutItem("低 (2 秒)").radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
-                    ktui::MenuFlyoutItem("已暂停 (Space)").radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
+                make_inline_action_row({
+                    {"左侧摘要", menu_icons::kViewMode, [&state]() { toggle_perf_summary_view(state, 1); }, false, false, sm == 1},
+                    {"右侧图表", menu_icons::kChart, [&state]() { toggle_perf_summary_view(state, 2); }, false, false, sm == 2}
+                }),
+                ktui::MenuFlyoutItem::separator(),
+                make_compact_choice_row({
+                    {"高", "", [&state]() { apply_update_speed(state, 0); }, false, false, sp == 0},
+                    {"标准", "", [&state]() { apply_update_speed(state, 1); }, false, false, sp == 1},
+                    {"低", "", [&state]() { apply_update_speed(state, 2); }, false, false, sp == 2},
+                    {"暂停", "", [&state]() { apply_update_speed(state, 3); }, false, false, sp == 3}
                 })
             };
         });
@@ -981,7 +979,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 box.set_child_box((*sidebar_widget_holder)->create_render_node());
             }
         })
-    };
+    }.reserve_scrollbar_space(true);
 
     auto make_gpu_engine_chart = [&](size_t slot) -> ktui::WidgetPtr {
         return ktui::Expanded {
@@ -1013,6 +1011,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             }
             .items_builder([&state, slot]() -> std::vector<ktui::MenuFlyoutItem> {
                 std::vector<ktui::MenuFlyoutItem> items;
+                const int vm = state.gpu_view_mode.get();
+                items.push_back(make_compact_choice_row({
+                    {"网格", "", [&state]() { state.gpu_view_mode.set(0); }, false, false, vm == 0},
+                    {"焦点", "", [&state]() { state.gpu_view_mode.set(1); }, false, false, vm == 1},
+                    {"列表", "", [&state]() { state.gpu_view_mode.set(2); }, false, false, vm == 2}
+                }));
                 if (const auto* g = current_gpu(state)) {
                     std::vector<ktui::MenuFlyoutItem> eng_items;
                     const auto* cur = resolve_gpu_slot_engine(state, *g, slot);
@@ -1031,20 +1035,18 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                                 }));
                     }
                     if (!eng_items.empty()) {
-                        items.push_back(ktui::MenuFlyoutItem("切换此槽位引擎").sub_items(std::move(eng_items)));
                         items.push_back(ktui::MenuFlyoutItem::separator());
+                        items.push_back(ktui::MenuFlyoutItem("切换此槽位引擎")
+                            .svg(menu_icons::kChip)
+                            .sub_items(std::move(eng_items)));
                     }
                 }
-                const int vm = state.gpu_view_mode.get();
-                items.push_back(ktui::MenuFlyoutItem("引擎视图模式").sub_items({
-                    ktui::MenuFlyoutItem("网格 (全部引擎)").radio(true).checked(vm == 0).on_click([&state]() { state.gpu_view_mode.set(0); }),
-                    ktui::MenuFlyoutItem("焦点 (单引擎大图)").radio(true).checked(vm == 1).on_click([&state]() { state.gpu_view_mode.set(1); }),
-                    ktui::MenuFlyoutItem("列表 (全部引擎条形图)").radio(true).checked(vm == 2).on_click([&state]() { state.gpu_view_mode.set(2); })
-                }));
                 items.push_back(ktui::MenuFlyoutItem::separator());
-                items.push_back(ktui::MenuFlyoutItem("打开资源监视器").on_click([]() {
-                    notify_status("打开资源监视器", ktm::SystemController::open_resource_monitor());
-                }));
+                items.push_back(ktui::MenuFlyoutItem("打开资源监视器")
+                    .svg(menu_icons::kMonitor)
+                    .on_click([]() {
+                        notify_status("打开资源监视器", ktm::SystemController::open_resource_monitor());
+                    }));
                 return items;
             })
         };
@@ -1493,21 +1495,48 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     .items_builder([&state]() -> std::vector<ktui::MenuFlyoutItem> {
         std::vector<ktui::MenuFlyoutItem> items;
         const std::string sel = state.perf_selected.get();
+        const int sm = state.perf_summary_mode.get();
+        const int sp = state.update_speed_idx.get();
+
+        auto copy_perf_summary = [&state]() {
+            if (!state.snapshot) return;
+            const auto& perf = state.snapshot->performance;
+            const std::string cur_sel = state.perf_selected.get();
+            std::string text = build_perf_header_title(state) + "\r\n\t" + build_perf_header_model(state) + "\r\n";
+            char b[160]{};
+            if (cur_sel == "cpu") {
+                std::snprintf(b, sizeof(b), "\t利用率:\t%.0f%%\r\n\t速度:\t%.2f GHz\r\n\t内核:\t%u\r\n\t逻辑处理器:\t%u\r\n\t正常运行时间:\t%s\r\n",
+                              perf.cpu.total_utilization, perf.cpu.current_speed_ghz,
+                              perf.cpu.physical_cores, perf.cpu.logical_processors,
+                              fmt_uptime(perf.cpu.uptime_seconds).c_str());
+                text += b;
+            } else if (cur_sel == "mem") {
+                text += "\t使用中:\t" + fmt_bytes(perf.memory.in_use_bytes) + "\r\n\t可用:\t" + fmt_bytes(perf.memory.available_bytes) + "\r\n";
+            } else if (const auto* g = current_gpu(state)) {
+                std::snprintf(b, sizeof(b), "\t利用率:\t%.0f%%\r\n\t温度:\t%.0f °C\r\n\t功耗:\t%.1f W\r\n\t核心频率:\t%u MHz\r\n\t显存频率:\t%u MHz\r\n",
+                              g->overall_utilization, g->temperature_c, g->power_watts,
+                              g->core_clock_mhz, g->mem_clock_mhz);
+                text += b;
+            }
+            copy_text_to_clipboard(text);
+        };
+
+        items.push_back(make_action_tile_bar({
+            {"复制摘要", menu_icons::kCopy, copy_perf_summary},
+            {"图形摘要", menu_icons::kChart, [&state]() { toggle_perf_summary_view(state, 2); }, false, false, sm == 2},
+            {"资源监视器", menu_icons::kMonitor, []() {
+                notify_status("打开资源监视器", ktm::SystemController::open_resource_monitor());
+            }}
+        }));
+        items.push_back(ktui::MenuFlyoutItem::separator());
+
         if (sel == "cpu") {
             const bool lc = state.cpu_show_logical_cores.get();
             const bool kt = state.cpu_show_kernel_times.get();
-            items.push_back(
-                ktui::MenuFlyoutItem("将图形更改为")
-                    .sub_items({
-                        ktui::MenuFlyoutItem("总体利用率")
-                            .radio(true)
-                            .checked(!lc)
-                            .on_click([&state]() { state.cpu_show_logical_cores.set(false); }),
-                        ktui::MenuFlyoutItem("逻辑处理器")
-                            .radio(true)
-                            .checked(lc)
-                            .on_click([&state]() { state.cpu_show_logical_cores.set(true); })
-                    }));
+            items.push_back(make_compact_choice_row({
+                {"总体利用率", "", [&state]() { state.cpu_show_logical_cores.set(false); }, false, false, !lc},
+                {"逻辑处理器", "", [&state]() { state.cpu_show_logical_cores.set(true); }, false, false, lc}
+            }));
             items.push_back(
                 ktui::MenuFlyoutItem("显示内核时间")
                     .is_checkable(true)
@@ -1518,13 +1547,11 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem::separator());
         } else if (const auto* g = current_gpu(state)) {
             const int vm = state.gpu_view_mode.get();
-            items.push_back(
-                ktui::MenuFlyoutItem("引擎视图模式")
-                    .sub_items({
-                        ktui::MenuFlyoutItem("网格 (全部 8 槽位)").radio(true).checked(vm == 0).on_click([&state]() { state.gpu_view_mode.set(0); }),
-                        ktui::MenuFlyoutItem("焦点 (单引擎大图)").radio(true).checked(vm == 1).on_click([&state]() { state.gpu_view_mode.set(1); }),
-                        ktui::MenuFlyoutItem("列表 (全部引擎条形图)").radio(true).checked(vm == 2).on_click([&state]() { state.gpu_view_mode.set(2); })
-                    }));
+            items.push_back(make_compact_choice_row({
+                {"网格", "", [&state]() { state.gpu_view_mode.set(0); }, false, false, vm == 0},
+                {"焦点", "", [&state]() { state.gpu_view_mode.set(1); }, false, false, vm == 1},
+                {"列表", "", [&state]() { state.gpu_view_mode.set(2); }, false, false, vm == 2}
+            }));
             if (!g->engines.empty()) {
                 std::vector<ktui::MenuFlyoutItem> focus_items;
                 std::string cur_focus = state.gpu_focus_engine.get();
@@ -1539,61 +1566,24 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                                 state.gpu_view_mode.set(1);
                             }));
                 }
-                items.push_back(ktui::MenuFlyoutItem("聚焦引擎").sub_items(std::move(focus_items)));
+                items.push_back(ktui::MenuFlyoutItem("聚焦引擎")
+                    .svg(menu_icons::kChip)
+                    .sub_items(std::move(focus_items)));
             }
             items.push_back(ktui::MenuFlyoutItem::separator());
         }
 
-        items.push_back(
-            ktui::MenuFlyoutItem("复制")
-                .on_click([&state]() {
-                    if (!state.snapshot) return;
-                    const auto& perf = state.snapshot->performance;
-                    const std::string cur_sel = state.perf_selected.get();
-                    std::string text = build_perf_header_title(state) + "\r\n\t" + build_perf_header_model(state) + "\r\n";
-                    char b[160]{};
-                    if (cur_sel == "cpu") {
-                        std::snprintf(b, sizeof(b), "\t利用率:\t%.0f%%\r\n\t速度:\t%.2f GHz\r\n\t内核:\t%u\r\n\t逻辑处理器:\t%u\r\n\t正常运行时间:\t%s\r\n",
-                                      perf.cpu.total_utilization, perf.cpu.current_speed_ghz,
-                                      perf.cpu.physical_cores, perf.cpu.logical_processors,
-                                      fmt_uptime(perf.cpu.uptime_seconds).c_str());
-                        text += b;
-                    } else if (cur_sel == "mem") {
-                        text += "\t使用中:\t" + fmt_bytes(perf.memory.in_use_bytes) + "\r\n\t可用:\t" + fmt_bytes(perf.memory.available_bytes) + "\r\n";
-                    } else if (const auto* g = current_gpu(state)) {
-                        std::snprintf(b, sizeof(b), "\t利用率:\t%.0f%%\r\n\t温度:\t%.0f °C\r\n\t功耗:\t%.1f W\r\n\t核心频率:\t%u MHz\r\n\t显存频率:\t%u MHz\r\n",
-                                      g->overall_utilization, g->temperature_c, g->power_watts,
-                                      g->core_clock_mhz, g->mem_clock_mhz);
-                        text += b;
-                    }
-                    copy_text_to_clipboard(text);
-                }));
-        items.push_back(ktui::MenuFlyoutItem::separator());
-        const int sm = state.perf_summary_mode.get();
-        const int sp = state.update_speed_idx.get();
-        items.push_back(
-            ktui::MenuFlyoutItem("图形摘要视图 (右侧图表)")
-                .is_checkable(true)
-                .checked(sm == 2)
-                .on_click([&state]() { toggle_perf_summary_view(state, 2); }));
+        items.push_back(make_compact_choice_row({
+            {"高", "", [&state]() { apply_update_speed(state, 0); }, false, false, sp == 0},
+            {"标准", "", [&state]() { apply_update_speed(state, 1); }, false, false, sp == 1},
+            {"低", "", [&state]() { apply_update_speed(state, 2); }, false, false, sp == 2},
+            {"暂停", "", [&state]() { apply_update_speed(state, 3); }, false, false, sp == 3}
+        }));
         items.push_back(
             ktui::MenuFlyoutItem("摘要视图 (左侧列表)")
                 .is_checkable(true)
                 .checked(sm == 1)
                 .on_click([&state]() { toggle_perf_summary_view(state, 1); }));
-        items.push_back(
-            ktui::MenuFlyoutItem("更新速度").sub_items({
-                ktui::MenuFlyoutItem("高 (0.5 秒)").radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
-                ktui::MenuFlyoutItem("标准 (1 秒)").radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
-                ktui::MenuFlyoutItem("低 (2 秒)").radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
-                ktui::MenuFlyoutItem("已暂停 (Space)").radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
-            }));
-        items.push_back(ktui::MenuFlyoutItem::separator());
-        items.push_back(
-            ktui::MenuFlyoutItem("打开资源监视器")
-                .on_click([]() {
-                    notify_status("打开资源监视器", ktm::SystemController::open_resource_monitor());
-                }));
         return items;
     });
 

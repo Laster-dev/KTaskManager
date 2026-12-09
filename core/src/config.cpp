@@ -183,12 +183,16 @@ AppConfig AppConfig::load(const std::string& path) {
 
     cfg.is_dark = get_bool("is_dark", cfg.is_dark);
     cfg.backdrop_idx = std::clamp(get_int("backdrop_idx", cfg.backdrop_idx), 0, 2);
+    cfg.hardware_acceleration = get_bool("hardware_acceleration", cfg.hardware_acceleration);
+    cfg.animation_mode = std::clamp(get_int("animation_mode", cfg.animation_mode), 0, 2);
+    cfg.pointer_reveal_enabled = get_bool("pointer_reveal_enabled", cfg.pointer_reveal_enabled);
     cfg.update_speed_idx = std::clamp(get_int("update_speed_idx", cfg.update_speed_idx), 0, 3);
     cfg.byte_unit_idx = std::clamp(get_int("byte_unit_idx", cfg.byte_unit_idx), 0, 1);
     cfg.default_page = get_str("default_page", cfg.default_page);
 
     cfg.always_on_top = get_bool("always_on_top", cfg.always_on_top);
     cfg.minimize_to_tray = get_bool("minimize_to_tray", cfg.minimize_to_tray);
+    cfg.tray_metric_mode = std::clamp(get_int("tray_metric_mode", cfg.tray_metric_mode), 0, 5);
     cfg.auto_elevate_on_startup = get_bool("auto_elevate_on_startup", cfg.auto_elevate_on_startup);
 
     cfg.proc_view_mode = std::clamp(get_int("proc_view_mode", cfg.proc_view_mode), 0, 1);
@@ -233,12 +237,16 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     body += "[KTaskManager]\r\n";
     put("is_dark", cfg.is_dark ? "1" : "0");
     put("backdrop_idx", std::to_string(cfg.backdrop_idx));
+    put("hardware_acceleration", cfg.hardware_acceleration ? "1" : "0");
+    put("animation_mode", std::to_string(cfg.animation_mode));
+    put("pointer_reveal_enabled", cfg.pointer_reveal_enabled ? "1" : "0");
     put("update_speed_idx", std::to_string(cfg.update_speed_idx));
     put("byte_unit_idx", std::to_string(cfg.byte_unit_idx));
     put("default_page", cfg.default_page);
 
     put("always_on_top", cfg.always_on_top ? "1" : "0");
     put("minimize_to_tray", cfg.minimize_to_tray ? "1" : "0");
+    put("tray_metric_mode", std::to_string(cfg.tray_metric_mode));
     put("auto_elevate_on_startup", cfg.auto_elevate_on_startup ? "1" : "0");
 
     put("proc_view_mode", std::to_string(cfg.proc_view_mode));

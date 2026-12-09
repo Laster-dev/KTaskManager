@@ -21,11 +21,11 @@
 
 - **默认 D3D12 硬件加速版**（`kernetile.cpp` 内置 `#pragma comment(lib, ...)` 自动链接系统库）：
   ```powershell
-  cl /std:c++20 /O2 /utf-8 /EHsc example_hello.cpp kernetile.cpp /Fe:hello.exe
+  cl /std:c++20 /O2 /utf-8 /EHsc /bigobj example_hello.cpp kernetile.cpp /Fe:hello.exe
   ```
 - **Windows 纯 GDI 极致低内存版**：
   ```powershell
-  cl /std:c++20 /O2 /utf-8 /EHsc /DKERNETILE_PURE_GDI=1 example_hello.cpp kernetile.cpp /Fe:hello_gdi.exe
+  cl /std:c++20 /O2 /utf-8 /EHsc /bigobj /DKERNETILE_PURE_GDI=1 example_hello.cpp kernetile.cpp /Fe:hello_gdi.exe
   ```
 - **macOS 版 (Apple Silicon arm64 / Intel x86_64，Cocoa + CoreText + Metal)**：
   ```bash
