@@ -31777,7 +31777,7 @@ void RenderDataGrid::perform_layout() {
 
 void RenderDataGrid::update_reserved_scroll_gutters() noexcept {
     const float full_body_w = std::max(1.0f, size().x - 2.0f);
-    const float full_body_h = std::max(0.0f, size().y - header_height() - 2.0f);
+    const float full_body_h = std::max(0.0f, size().y - header_height());
     const float total_h = total_content_height();
 
     auto vis_cols = visible_col_indices();
