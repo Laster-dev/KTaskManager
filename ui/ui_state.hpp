@@ -21,6 +21,29 @@ struct CachedRowIcon {
 
 using RowIconMap = std::unordered_map<std::string, CachedRowIcon>;
 
+struct FontFamilyOption {
+    const char* label;
+    const char* family;
+};
+
+inline constexpr FontFamilyOption kFontFamilyOptions[] = {
+    {"默认 (Segoe UI)", ""},
+    {"微软雅黑 UI", "Microsoft YaHei UI"},
+    {"微软雅黑", "Microsoft YaHei"},
+    {"宋体", "SimSun"},
+    {"黑体", "SimHei"},
+    {"等线", "DengXian"},
+    {"楷体", "KaiTi"},
+    {"等宽 (Consolas)", "Consolas"},
+};
+inline constexpr int kFontFamilyOptionCount =
+    static_cast<int>(sizeof(kFontFamilyOptions) / sizeof(kFontFamilyOptions[0]));
+
+inline constexpr const char* kFontSizeLabels[] = {"小", "标准", "大", "特大"};
+inline constexpr float kFontSizeScales[] = {0.95f, 1.12f, 1.25f, 1.40f};
+inline constexpr int kFontSizeOptionCount =
+    static_cast<int>(sizeof(kFontSizeLabels) / sizeof(kFontSizeLabels[0]));
+
 struct UiAppState {
     ktm::TaskManagerEngine engine;
     ktui::Application* app = nullptr;
@@ -44,6 +67,8 @@ struct UiAppState {
     int prev_non_paused_speed_idx = 1;
     ktui::State<int> byte_unit_idx{0};     // 0=Traditional (1024 KB/MB), 1=Binary IEC (KiB/MiB), 2=Decimal SI (1000 kB/MB)
     ktui::State<int> default_page_idx{0};
+    ktui::State<int> font_family_idx{0};
+    ktui::State<int> font_size_idx{1};     // 0=Small, 1=Standard, 2=Large, 3=Extra large
 
     // Processes page state
     ktui::State<uint32_t> selected_proc_pid{0};
@@ -167,6 +192,9 @@ void apply_update_speed(UiAppState& state, int speed_idx);
 void toggle_pause_update_speed(UiAppState& state);
 void load_ui_config(UiAppState& state);
 void save_ui_config(UiAppState& state);
+int font_family_index_for(const std::string& family) noexcept;
+void apply_font_family(UiAppState& state, int idx);
+void apply_font_size(UiAppState& state, int idx);
 void toggle_perf_summary_view(UiAppState& state, int mode);
 
 // Page builders

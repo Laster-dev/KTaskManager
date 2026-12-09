@@ -10,6 +10,15 @@ namespace ktm::ui {
 
 namespace {
 int g_byte_unit_mode = 0; // 0=Traditional, 1=IEC, 2=SI
+
+void mark_subtree_needs_layout(ktui::RenderNode* node) {
+    if (!node) return;
+    node->mark_needs_layout();
+    node->mark_needs_paint();
+    for (ktui::RenderNode* child = node->first_child(); child; child = child->next_sibling()) {
+        mark_subtree_needs_layout(child);
+    }
+}
 } // namespace
 
 void set_byte_unit_mode(int mode) noexcept {
@@ -909,6 +918,31 @@ void toggle_perf_summary_view(UiAppState& state, int mode) {
     save_ui_config(state);
 }
 
+int font_family_index_for(const std::string& family) noexcept {
+    for (int i = 0; i < kFontFamilyOptionCount; ++i) {
+        if (family == kFontFamilyOptions[i].family) return i;
+    }
+    return 0;
+}
+
+void apply_font_family(UiAppState& state, int idx) {
+    idx = std::clamp(idx, 0, kFontFamilyOptionCount - 1);
+    kernetile::text::set_default_font_family(kFontFamilyOptions[idx].family);
+    if (state.window) {
+        // 字体度量发生变化，需整棵树重新排版（仅标根节点会因约束未变而跳过脏子树）
+        mark_subtree_needs_layout(state.window->root_render_box());
+        state.window->request_redraw();
+    }
+}
+
+void apply_font_size(UiAppState& state, int idx) {
+    idx = std::clamp(idx, 0, kFontSizeOptionCount - 1);
+    ktui::Window::set_global_ui_scale(kFontSizeScales[idx]);
+    if (state.window) {
+        state.window->request_redraw();
+    }
+}
+
 void load_ui_config(UiAppState& state) {
     ktm::AppConfig cfg = ktm::AppConfig::load();
     state.is_dark.set(cfg.is_dark);
@@ -932,6 +966,12 @@ void load_ui_config(UiAppState& state) {
     state.always_on_top.set(cfg.always_on_top);
     state.minimize_to_tray.set(cfg.minimize_to_tray);
     state.auto_elevate_on_startup.set(cfg.auto_elevate_on_startup);
+
+    const int font_family_idx = font_family_index_for(cfg.font_family);
+    state.font_family_idx.set(font_family_idx);
+    apply_font_family(state, font_family_idx);
+    state.font_size_idx.set(cfg.font_size_idx);
+    apply_font_size(state, cfg.font_size_idx);
 
     state.proc_view_mode.set(cfg.proc_view_mode);
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
@@ -986,6 +1026,10 @@ void save_ui_config(UiAppState& state) {
     cfg.always_on_top = state.always_on_top.get();
     cfg.minimize_to_tray = state.minimize_to_tray.get();
     cfg.auto_elevate_on_startup = state.auto_elevate_on_startup.get();
+
+    const int font_family_idx = std::clamp(state.font_family_idx.get(), 0, kFontFamilyOptionCount - 1);
+    cfg.font_family = kFontFamilyOptions[font_family_idx].family;
+    cfg.font_size_idx = std::clamp(state.font_size_idx.get(), 0, kFontSizeOptionCount - 1);
 
     cfg.proc_view_mode = state.proc_view_mode.get();
     cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();

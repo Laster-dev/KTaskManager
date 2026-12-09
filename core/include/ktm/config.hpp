@@ -17,6 +17,9 @@ struct AppConfig {
     bool minimize_to_tray = false;
     bool auto_elevate_on_startup = false;
 
+    std::string font_family;      // 空字符串表示系统默认字体 (Segoe UI)
+    int font_size_idx = 1;        // 0=小, 1=标准, 2=大, 3=特大
+
     int proc_view_mode = 0;       // 0=grouped, 1=flat
     bool cpu_show_logical_cores = false;
     bool cpu_show_kernel_times = false;

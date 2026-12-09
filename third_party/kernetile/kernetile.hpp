@@ -1388,6 +1388,16 @@ std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float
                                                     uint16_t font_weight = 400, bool italic = false,
                                                     std::string_view font_family = "",
                                                     bool tabular_nums = false);
+
+// 全局默认字体族：当文本未显式指定 font_family 时生效。
+// 传入空字符串可恢复系统默认字体 (Segoe UI)。修改后会自动失效文本排版缓存。
+void set_default_font_family(std::string_view family);
+[[nodiscard]] std::string default_font_family();
+
+// 将空字体族解析为当前全局默认字体族。返回的视图指向线程本地存储，
+// 在当前线程下一次解析前保持有效（显式传入的字体族会原样返回）。
+[[nodiscard]] std::string_view resolve_font_family(std::string_view family);
+
 std::vector<size_t> grapheme_boundaries(std::string_view text);
 
 } // namespace kernetile::text
@@ -1451,6 +1461,7 @@ public:
         bool enable_stem_darkening = true)
     {
         TextStreamStats stats;
+        font_family = resolve_font_family(font_family);
         const float raster_size = font_size * render_scale;
         const auto layout = &m_engine == &shared_text_engine()
             ? layout_text(utf8_text, font_size, font_weight, italic, font_family, tabular_nums)

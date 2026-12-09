@@ -191,6 +191,9 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.minimize_to_tray = get_bool("minimize_to_tray", cfg.minimize_to_tray);
     cfg.auto_elevate_on_startup = get_bool("auto_elevate_on_startup", cfg.auto_elevate_on_startup);
 
+    cfg.font_family = get_str("font_family", cfg.font_family);
+    cfg.font_size_idx = std::clamp(get_int("font_size_idx", cfg.font_size_idx), 0, 3);
+
     cfg.proc_view_mode = std::clamp(get_int("proc_view_mode", cfg.proc_view_mode), 0, 1);
     cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
     cfg.cpu_show_kernel_times = get_bool("cpu_show_kernel_times", cfg.cpu_show_kernel_times);
@@ -240,6 +243,9 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("always_on_top", cfg.always_on_top ? "1" : "0");
     put("minimize_to_tray", cfg.minimize_to_tray ? "1" : "0");
     put("auto_elevate_on_startup", cfg.auto_elevate_on_startup ? "1" : "0");
+
+    put("font_family", cfg.font_family);
+    put("font_size_idx", std::to_string(cfg.font_size_idx));
 
     put("proc_view_mode", std::to_string(cfg.proc_view_mode));
     put("cpu_show_logical_cores", cfg.cpu_show_logical_cores ? "1" : "0");
