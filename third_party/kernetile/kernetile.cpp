@@ -806,6 +806,8 @@ std::atomic<uint64_t> g_font_registry_epoch{1};
 std::mutex g_default_font_mutex;
 std::string g_default_font_family;
 std::atomic<uint64_t> g_default_font_epoch{0};
+std::atomic<float> g_global_font_scale{1.0f};
+std::atomic<uint16_t> g_global_font_weight{400};
 
 constexpr size_t kTextLayoutCacheCapacity = 2048;
 constexpr size_t kTextLayoutCacheMaxBytes = 8 * 1024 * 1024; // 8 MB 总字节上限，防止长文本占满内存
@@ -880,6 +882,34 @@ std::string_view resolve_font_family(std::string_view family) {
         cached_epoch = epoch;
     }
     return cached_family;
+}
+
+void set_global_font_scale(float scale) {
+    const float clamped = std::clamp(scale, 0.5f, 4.0f);
+    g_global_font_scale.store(clamped, std::memory_order_release);
+    g_font_registry_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+float global_font_scale() {
+    return g_global_font_scale.load(std::memory_order_acquire);
+}
+
+void set_global_font_weight(uint16_t weight) {
+    g_global_font_weight.store(weight, std::memory_order_release);
+    g_font_registry_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint16_t global_font_weight() {
+    return g_global_font_weight.load(std::memory_order_acquire);
+}
+
+float adjust_font_size(float size) noexcept {
+    return size * g_global_font_scale.load(std::memory_order_acquire);
+}
+
+uint16_t adjust_font_weight(uint16_t weight) noexcept {
+    if (weight != 400u) return weight;
+    return g_global_font_weight.load(std::memory_order_acquire);
 }
 
 std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float size,
@@ -5994,6 +6024,8 @@ public:
         if (!m_text_streamer || text.empty()) return;
         // 未显式指定字体族时应用全局默认字体，并纳入字形图元缓存键
         font_family = kernetile::text::resolve_font_family(font_family);
+        font_size = kernetile::text::adjust_font_size(font_size);
+        font_weight = kernetile::text::adjust_font_weight(font_weight);
         uint16_t clip_idx = (m_clip_stack.depth() > 0) 
             ? static_cast<uint16_t>(m_clip_stack.current_clip_index()) 
             : core::INVALID_INDEX_U16;

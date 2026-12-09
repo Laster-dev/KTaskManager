@@ -1398,6 +1398,19 @@ void set_default_font_family(std::string_view family);
 // 在当前线程下一次解析前保持有效（显式传入的字体族会原样返回）。
 [[nodiscard]] std::string_view resolve_font_family(std::string_view family);
 
+// 全局字体缩放：所有通过 TextMeasure / 渲染器绘制的文字都会按此系数缩放，
+// 1.0 表示不缩放。修改后已有的文本排版缓存会失效。
+void set_global_font_scale(float scale);
+[[nodiscard]] float global_font_scale();
+
+// 全局常规字重覆盖：仅当文本使用 Regular(400) 时生效，显式设置的其他字重保持不变。
+void set_global_font_weight(uint16_t weight);
+[[nodiscard]] uint16_t global_font_weight();
+
+// 将逻辑字号 / 字重解析为实际用于排版与绘制的值。
+[[nodiscard]] float adjust_font_size(float size) noexcept;
+[[nodiscard]] uint16_t adjust_font_weight(uint16_t weight) noexcept;
+
 std::vector<size_t> grapheme_boundaries(std::string_view text);
 
 } // namespace kernetile::text
@@ -11049,11 +11062,12 @@ public:
         color.a *= m_opacity;
         PointF abs_pos = to_absolute_point(pos);
         const float eff_scale = m_has_transform ? (m_render_scale * m_transform.approx_scale()) : m_render_scale;
+        const float cull_font_size = kernetile::text::adjust_font_size(font_size);
         if (!m_clip_stack.empty()) {
             const Rect& clip = m_clip_stack.back();
             if (clip.is_empty() ||
-                abs_pos.y > clip.max_y + font_size * 0.5f ||
-                abs_pos.y + font_size * 2.0f < clip.min_y ||
+                abs_pos.y > clip.max_y + cull_font_size * 0.5f ||
+                abs_pos.y + cull_font_size * 2.0f < clip.min_y ||
                 abs_pos.x > clip.max_x + 4.0f) {
                 return;
             }
@@ -23823,6 +23837,8 @@ public:
     KTUI_TM_NOINLINE static Vec2 measure(std::string_view text, float font_size,
                         FontWeight weight = FontWeight::Regular, bool italic = false,
                         std::string_view font_family = "", bool tabular_nums = false) {
+        font_size = kernetile::text::adjust_font_size(font_size);
+        weight = static_cast<FontWeight>(kernetile::text::adjust_font_weight(static_cast<uint16_t>(weight)));
         const auto layout = kernetile::text::layout_text(
             text, font_size, static_cast<uint16_t>(weight), italic, font_family, tabular_nums);
         return {layout->total_width, layout->total_height};
@@ -23837,6 +23853,8 @@ public:
     KTUI_TM_NOINLINE static float cursor_x(std::string_view text, float font_size, size_t byte,
                                            FontWeight weight = FontWeight::Regular, bool italic = false,
                                            std::string_view font_family = "", bool tabular_nums = false) {
+        font_size = kernetile::text::adjust_font_size(font_size);
+        weight = static_cast<FontWeight>(kernetile::text::adjust_font_weight(static_cast<uint16_t>(weight)));
         const auto layout = kernetile::text::layout_text(
             text, font_size, static_cast<uint16_t>(weight), italic, font_family, tabular_nums);
         const auto it = std::upper_bound(layout->carets.begin(), layout->carets.end(), byte,
@@ -23847,6 +23865,8 @@ public:
     KTUI_TM_NOINLINE static size_t hit_test_cursor(std::string_view text, float font_size, float x,
                                                    FontWeight weight = FontWeight::Regular, bool italic = false,
                                                    std::string_view font_family = "", bool tabular_nums = false) {
+        font_size = kernetile::text::adjust_font_size(font_size);
+        weight = static_cast<FontWeight>(kernetile::text::adjust_font_weight(static_cast<uint16_t>(weight)));
         const auto layout = kernetile::text::layout_text(
             text, font_size, static_cast<uint16_t>(weight), italic, font_family, tabular_nums);
         const auto it = std::min_element(layout->carets.begin(), layout->carets.end(), [x](auto a, auto b) {
@@ -23860,6 +23880,8 @@ public:
         FontWeight weight = FontWeight::Regular, bool italic = false,
         std::string_view font_family = "", bool tabular_nums = false)
     {
+        font_size = kernetile::text::adjust_font_size(font_size);
+        weight = static_cast<FontWeight>(kernetile::text::adjust_font_weight(static_cast<uint16_t>(weight)));
         std::vector<std::string> lines;
         if (text.empty()) return lines;
         if (!(max_width > 0.0f) || !std::isfinite(max_width)) {

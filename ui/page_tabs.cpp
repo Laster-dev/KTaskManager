@@ -730,16 +730,19 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
 ktui::WidgetPtr build_settings_page(UiAppState& state) {
     const bool elevated = ktm::SystemController::is_elevated();
 
+    ensure_system_fonts(state);
+
     std::vector<ktui::ComboBoxItem> font_family_items;
-    font_family_items.reserve(kFontFamilyOptionCount);
-    for (int i = 0; i < kFontFamilyOptionCount; ++i) {
-        font_family_items.emplace_back(kFontFamilyOptions[i].label);
+    font_family_items.reserve(state.system_fonts.size() + 1);
+    font_family_items.emplace_back(kSystemDefaultFontLabel);
+    for (const auto& family : state.system_fonts) {
+        font_family_items.emplace_back(family);
     }
 
-    std::vector<ktui::ComboBoxItem> font_size_items;
-    font_size_items.reserve(kFontSizeOptionCount);
-    for (int i = 0; i < kFontSizeOptionCount; ++i) {
-        font_size_items.emplace_back(kFontSizeLabels[i]);
+    std::vector<ktui::ComboBoxItem> font_weight_items;
+    font_weight_items.reserve(kFontWeightOptionCount);
+    for (int i = 0; i < kFontWeightOptionCount; ++i) {
+        font_weight_items.emplace_back(kFontWeightOptions[i].label);
     }
 
     return ktui::ScrollView {
@@ -760,29 +763,46 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                     ),
 
                 ktui::SettingsCard("界面字体")
-                    .description("选择应用全局使用的字体族，任务列表、导航与图表文字都会同步更新")
+                    .description("选择系统已安装的字体；未显式指定字体的文本都会使用它")
                     .child(
                         ktui::ComboBox(std::move(font_family_items))
                             .selected_index(state.font_family_idx.get())
-                            .width(210.0f)
+                            .width(260.0f)
                             .on_change([&state](int idx, const std::string&) {
-                                const int clamped = std::clamp(idx, 0, kFontFamilyOptionCount - 1);
+                                const int clamped = std::clamp(idx, 0, static_cast<int>(state.system_fonts.size()));
                                 state.font_family_idx.set(clamped);
                                 apply_font_family(state, clamped);
                                 save_ui_config(state);
                             })
                     ),
 
-                ktui::SettingsCard("字体大小")
-                    .description("调整界面文字与控件的显示比例（同时缩放图标、间距与行高）")
+                ktui::SettingsCard("字号")
+                    .description("基础正文字号（9–28），标题与说明文字按比例缩放")
                     .child(
-                        ktui::ComboBox(std::move(font_size_items))
-                            .selected_index(state.font_size_idx.get())
+                        ktui::NumberBox(state.font_size.get())
+                            .minimum(static_cast<double>(kMinFontSize))
+                            .maximum(static_cast<double>(kMaxFontSize))
+                            .small_change(1.0)
+                            .precision(0)
                             .width(165.0f)
-                            .on_change([&state](int idx, const std::string&) {
-                                const int clamped = std::clamp(idx, 0, kFontSizeOptionCount - 1);
-                                state.font_size_idx.set(clamped);
+                            .on_change([&state](double value) {
+                                const double clamped = std::clamp(value, static_cast<double>(kMinFontSize), static_cast<double>(kMaxFontSize));
+                                state.font_size.set(clamped);
                                 apply_font_size(state, clamped);
+                                save_ui_config(state);
+                            })
+                    ),
+
+                ktui::SettingsCard("字体粗细")
+                    .description("设置正文常规字重；标题和强调文字保持原有层级")
+                    .child(
+                        ktui::ComboBox(std::move(font_weight_items))
+                            .selected_index(state.font_weight_idx.get())
+                            .width(200.0f)
+                            .on_change([&state](int idx, const std::string&) {
+                                const int clamped = std::clamp(idx, 0, kFontWeightOptionCount - 1);
+                                state.font_weight_idx.set(clamped);
+                                apply_font_weight(state, clamped);
                                 save_ui_config(state);
                             })
                     ),

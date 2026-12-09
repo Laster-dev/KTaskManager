@@ -192,7 +192,14 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.auto_elevate_on_startup = get_bool("auto_elevate_on_startup", cfg.auto_elevate_on_startup);
 
     cfg.font_family = get_str("font_family", cfg.font_family);
-    cfg.font_size_idx = std::clamp(get_int("font_size_idx", cfg.font_size_idx), 0, 3);
+    cfg.font_size = std::clamp(get_float("font_size", cfg.font_size), 9.0f, 28.0f);
+    if (kv.find("font_size") == kv.end()) {
+        // 兼容旧版预设字号（0=小, 1=标准, 2=大, 3=特大），换算为等效基础字号
+        static constexpr float kLegacyFontSizes[] = {11.0f, 13.0f, 14.5f, 16.5f};
+        const int legacy = get_int("font_size_idx", -1);
+        if (legacy >= 0 && legacy < 4) cfg.font_size = kLegacyFontSizes[legacy];
+    }
+    cfg.font_weight_idx = std::clamp(get_int("font_weight_idx", cfg.font_weight_idx), 0, 4);
 
     cfg.proc_view_mode = std::clamp(get_int("proc_view_mode", cfg.proc_view_mode), 0, 1);
     cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
@@ -245,7 +252,10 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("auto_elevate_on_startup", cfg.auto_elevate_on_startup ? "1" : "0");
 
     put("font_family", cfg.font_family);
-    put("font_size_idx", std::to_string(cfg.font_size_idx));
+    char fbuf[32]{};
+    std::snprintf(fbuf, sizeof(fbuf), "%.1f", cfg.font_size);
+    put("font_size", fbuf);
+    put("font_weight_idx", std::to_string(cfg.font_weight_idx));
 
     put("proc_view_mode", std::to_string(cfg.proc_view_mode));
     put("cpu_show_logical_cores", cfg.cpu_show_logical_cores ? "1" : "0");

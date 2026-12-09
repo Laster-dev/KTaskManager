@@ -1,10 +1,13 @@
 #include "ui_state.hpp"
 #include "win32_tray.hpp"
 #include "ktm/config.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <Windows.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <cwchar>
 
 namespace ktm::ui {
 
@@ -18,6 +21,40 @@ void mark_subtree_needs_layout(ktui::RenderNode* node) {
     for (ktui::RenderNode* child = node->first_child(); child; child = child->next_sibling()) {
         mark_subtree_needs_layout(child);
     }
+}
+
+int CALLBACK enum_font_family_proc(const LOGFONTW* lf, const TEXTMETRICW*, DWORD, LPARAM lparam) {
+    auto* names = reinterpret_cast<std::vector<std::wstring>*>(lparam);
+    if (lf && lf->lfFaceName[0] != L'\0' && lf->lfFaceName[0] != L'@') {
+        names->emplace_back(lf->lfFaceName);
+    }
+    return 1;
+}
+
+std::vector<std::string> enumerate_system_font_families() {
+    std::vector<std::wstring> names;
+    if (HDC hdc = ::GetDC(nullptr)) {
+        LOGFONTW lf{};
+        lf.lfCharSet = DEFAULT_CHARSET;
+        ::EnumFontFamiliesExW(hdc, &lf, enum_font_family_proc,
+                              reinterpret_cast<LPARAM>(&names), 0);
+        ::ReleaseDC(nullptr, hdc);
+    }
+    std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) {
+        return ::_wcsicmp(a.c_str(), b.c_str()) < 0;
+    });
+    names.erase(std::unique(names.begin(), names.end(),
+                            [](const std::wstring& a, const std::wstring& b) {
+                                return ::_wcsicmp(a.c_str(), b.c_str()) == 0;
+                            }),
+                names.end());
+
+    std::vector<std::string> result;
+    result.reserve(names.size());
+    for (const auto& name : names) {
+        result.push_back(ktm::win::wide_to_utf8(name));
+    }
+    return result;
 }
 } // namespace
 
@@ -918,16 +955,38 @@ void toggle_perf_summary_view(UiAppState& state, int mode) {
     save_ui_config(state);
 }
 
-int font_family_index_for(const std::string& family) noexcept {
-    for (int i = 0; i < kFontFamilyOptionCount; ++i) {
-        if (family == kFontFamilyOptions[i].family) return i;
+void ensure_system_fonts(UiAppState& state) {
+    if (state.system_fonts_loaded) return;
+    state.system_fonts = enumerate_system_font_families();
+    state.system_fonts_loaded = true;
+}
+
+int font_family_index_for(UiAppState& state, const std::string& family) {
+    if (family.empty()) return 0;
+    ensure_system_fonts(state);
+    for (int i = 0; i < static_cast<int>(state.system_fonts.size()); ++i) {
+        if (state.system_fonts[static_cast<size_t>(i)] == family) return i + 1;
     }
-    return 0;
+    // 配置文件中的字体不在当前枚举结果里时仍然保留它，避免选中项丢失
+    auto it = std::upper_bound(
+        state.system_fonts.begin(), state.system_fonts.end(), family,
+        [](const std::string& value, const std::string& elem) {
+            return ::_stricmp(value.c_str(), elem.c_str()) < 0;
+        });
+    const int index = static_cast<int>(it - state.system_fonts.begin()) + 1;
+    state.system_fonts.insert(it, family);
+    return index;
+}
+
+std::string font_family_for_index(const UiAppState& state, int idx) {
+    if (idx <= 0 || idx > static_cast<int>(state.system_fonts.size())) return {};
+    return state.system_fonts[static_cast<size_t>(idx - 1)];
 }
 
 void apply_font_family(UiAppState& state, int idx) {
-    idx = std::clamp(idx, 0, kFontFamilyOptionCount - 1);
-    kernetile::text::set_default_font_family(kFontFamilyOptions[idx].family);
+    const int max_idx = static_cast<int>(state.system_fonts.size());
+    idx = std::clamp(idx, 0, max_idx);
+    kernetile::text::set_default_font_family(font_family_for_index(state, idx));
     if (state.window) {
         // 字体度量发生变化，需整棵树重新排版（仅标根节点会因约束未变而跳过脏子树）
         mark_subtree_needs_layout(state.window->root_render_box());
@@ -935,10 +994,20 @@ void apply_font_family(UiAppState& state, int idx) {
     }
 }
 
-void apply_font_size(UiAppState& state, int idx) {
-    idx = std::clamp(idx, 0, kFontSizeOptionCount - 1);
-    ktui::Window::set_global_ui_scale(kFontSizeScales[idx]);
+void apply_font_size(UiAppState& state, double size) {
+    const float clamped = std::clamp(static_cast<float>(size), kMinFontSize, kMaxFontSize);
+    kernetile::text::set_global_font_scale(clamped / kBaseFontSize);
     if (state.window) {
+        mark_subtree_needs_layout(state.window->root_render_box());
+        state.window->request_redraw();
+    }
+}
+
+void apply_font_weight(UiAppState& state, int idx) {
+    idx = std::clamp(idx, 0, kFontWeightOptionCount - 1);
+    kernetile::text::set_global_font_weight(kFontWeightOptions[idx].weight);
+    if (state.window) {
+        mark_subtree_needs_layout(state.window->root_render_box());
         state.window->request_redraw();
     }
 }
@@ -967,11 +1036,14 @@ void load_ui_config(UiAppState& state) {
     state.minimize_to_tray.set(cfg.minimize_to_tray);
     state.auto_elevate_on_startup.set(cfg.auto_elevate_on_startup);
 
-    const int font_family_idx = font_family_index_for(cfg.font_family);
+    ensure_system_fonts(state);
+    const int font_family_idx = font_family_index_for(state, cfg.font_family);
     state.font_family_idx.set(font_family_idx);
     apply_font_family(state, font_family_idx);
-    state.font_size_idx.set(cfg.font_size_idx);
-    apply_font_size(state, cfg.font_size_idx);
+    state.font_size.set(static_cast<double>(std::clamp(cfg.font_size, kMinFontSize, kMaxFontSize)));
+    apply_font_size(state, state.font_size.get());
+    state.font_weight_idx.set(std::clamp(cfg.font_weight_idx, 0, kFontWeightOptionCount - 1));
+    apply_font_weight(state, state.font_weight_idx.get());
 
     state.proc_view_mode.set(cfg.proc_view_mode);
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
@@ -1027,9 +1099,12 @@ void save_ui_config(UiAppState& state) {
     cfg.minimize_to_tray = state.minimize_to_tray.get();
     cfg.auto_elevate_on_startup = state.auto_elevate_on_startup.get();
 
-    const int font_family_idx = std::clamp(state.font_family_idx.get(), 0, kFontFamilyOptionCount - 1);
-    cfg.font_family = kFontFamilyOptions[font_family_idx].family;
-    cfg.font_size_idx = std::clamp(state.font_size_idx.get(), 0, kFontSizeOptionCount - 1);
+    const int font_family_idx =
+        std::clamp(state.font_family_idx.get(), 0, static_cast<int>(state.system_fonts.size()));
+    cfg.font_family = font_family_for_index(state, font_family_idx);
+    cfg.font_size = static_cast<float>(
+        std::clamp(state.font_size.get(), static_cast<double>(kMinFontSize), static_cast<double>(kMaxFontSize)));
+    cfg.font_weight_idx = std::clamp(state.font_weight_idx.get(), 0, kFontWeightOptionCount - 1);
 
     cfg.proc_view_mode = state.proc_view_mode.get();
     cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();

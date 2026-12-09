@@ -21,28 +21,25 @@ struct CachedRowIcon {
 
 using RowIconMap = std::unordered_map<std::string, CachedRowIcon>;
 
-struct FontFamilyOption {
+inline constexpr float kBaseFontSize = 13.0f;   // KerneTile 基准正文字号
+inline constexpr float kMinFontSize = 9.0f;
+inline constexpr float kMaxFontSize = 28.0f;
+inline constexpr const char* kSystemDefaultFontLabel = "系统默认 (Segoe UI)";
+
+struct FontWeightOption {
     const char* label;
-    const char* family;
+    uint16_t weight;
 };
 
-inline constexpr FontFamilyOption kFontFamilyOptions[] = {
-    {"默认 (Segoe UI)", ""},
-    {"微软雅黑 UI", "Microsoft YaHei UI"},
-    {"微软雅黑", "Microsoft YaHei"},
-    {"宋体", "SimSun"},
-    {"黑体", "SimHei"},
-    {"等线", "DengXian"},
-    {"楷体", "KaiTi"},
-    {"等宽 (Consolas)", "Consolas"},
+inline constexpr FontWeightOption kFontWeightOptions[] = {
+    {"细体 (Light 300)", 300},
+    {"常规 (Regular 400)", 400},
+    {"中等 (Medium 500)", 500},
+    {"半粗 (SemiBold 600)", 600},
+    {"粗体 (Bold 700)", 700},
 };
-inline constexpr int kFontFamilyOptionCount =
-    static_cast<int>(sizeof(kFontFamilyOptions) / sizeof(kFontFamilyOptions[0]));
-
-inline constexpr const char* kFontSizeLabels[] = {"小", "标准", "大", "特大"};
-inline constexpr float kFontSizeScales[] = {0.95f, 1.12f, 1.25f, 1.40f};
-inline constexpr int kFontSizeOptionCount =
-    static_cast<int>(sizeof(kFontSizeLabels) / sizeof(kFontSizeLabels[0]));
+inline constexpr int kFontWeightOptionCount =
+    static_cast<int>(sizeof(kFontWeightOptions) / sizeof(kFontWeightOptions[0]));
 
 struct UiAppState {
     ktm::TaskManagerEngine engine;
@@ -67,8 +64,11 @@ struct UiAppState {
     int prev_non_paused_speed_idx = 1;
     ktui::State<int> byte_unit_idx{0};     // 0=Traditional (1024 KB/MB), 1=Binary IEC (KiB/MiB), 2=Decimal SI (1000 kB/MB)
     ktui::State<int> default_page_idx{0};
-    ktui::State<int> font_family_idx{0};
-    ktui::State<int> font_size_idx{1};     // 0=Small, 1=Standard, 2=Large, 3=Extra large
+    ktui::State<int> font_family_idx{0};   // 0=系统默认, >0=system_fonts 索引+1
+    ktui::State<double> font_size{13.0};
+    ktui::State<int> font_weight_idx{1};
+    std::vector<std::string> system_fonts;
+    bool system_fonts_loaded = false;
 
     // Processes page state
     ktui::State<uint32_t> selected_proc_pid{0};
@@ -192,9 +192,12 @@ void apply_update_speed(UiAppState& state, int speed_idx);
 void toggle_pause_update_speed(UiAppState& state);
 void load_ui_config(UiAppState& state);
 void save_ui_config(UiAppState& state);
-int font_family_index_for(const std::string& family) noexcept;
+void ensure_system_fonts(UiAppState& state);
+int font_family_index_for(UiAppState& state, const std::string& family);
+std::string font_family_for_index(const UiAppState& state, int idx);
 void apply_font_family(UiAppState& state, int idx);
-void apply_font_size(UiAppState& state, int idx);
+void apply_font_size(UiAppState& state, double size);
+void apply_font_weight(UiAppState& state, int idx);
 void toggle_perf_summary_view(UiAppState& state, int mode);
 
 // Page builders

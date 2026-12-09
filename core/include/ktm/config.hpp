@@ -18,7 +18,8 @@ struct AppConfig {
     bool auto_elevate_on_startup = false;
 
     std::string font_family;      // 空字符串表示系统默认字体 (Segoe UI)
-    int font_size_idx = 1;        // 0=小, 1=标准, 2=大, 3=特大
+    float font_size = 13.0f;      // 基础正文字号（逻辑像素）
+    int font_weight_idx = 1;      // 0=Light, 1=Regular, 2=Medium, 3=SemiBold, 4=Bold
 
     int proc_view_mode = 0;       // 0=grouped, 1=flat
     bool cpu_show_logical_cores = false;
