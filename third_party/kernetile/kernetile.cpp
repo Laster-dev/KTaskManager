@@ -6220,8 +6220,8 @@ public:
         if (m_color_atlas && (m_color_atlas->has_overflowed() || m_color_atlas->get_utilization() >= 0.92)) {
             const bool overflowed = m_color_atlas->has_overflowed();
             const uint32_t cur_sz = m_color_atlas->get_width();
-            if (overflowed && cur_sz < 4096u) {
-                const uint32_t next_sz = std::min(4096u, cur_sz * 2u);
+            if (overflowed && cur_sz < 2048u) {
+                const uint32_t next_sz = std::min(2048u, cur_sz * 2u);
                 m_color_atlas = std::make_unique<atlas::DynamicAtlas>(next_sz, next_sz, atlas::AtlasFormat::RGBA8_UNORM);
             } else {
                 m_color_atlas->reset();
@@ -6888,9 +6888,9 @@ public:
         if (tint.a <= 0.001f || img_width == 0 || img_height == 0) return;
 
         if (!m_color_atlas) {
-            uint32_t sz = std::clamp(m_config.color_atlas_size, 256u, 4096u);
+            uint32_t sz = std::clamp(m_config.color_atlas_size, 256u, 2048u);
             if (img_width + 2 > sz || img_height + 2 > sz) {
-                sz = std::min(4096u, std::max(sz, std::max(img_width + 2, img_height + 2)));
+                sz = std::min(2048u, std::max(sz, std::max(img_width + 2, img_height + 2)));
             }
             m_color_atlas = std::make_unique<atlas::DynamicAtlas>(sz, sz, atlas::AtlasFormat::RGBA8_UNORM);
         }
@@ -6916,7 +6916,7 @@ public:
                 // 若当帧彩色图集空间不足，倍增扩容后重试，避免原地 reset 覆盖同帧已提交的图像槽位
                 uint32_t cur_sz = m_color_atlas->get_width();
                 uint32_t req_sz = std::max(img_width + 2, img_height + 2);
-                uint32_t new_sz = std::min(4096u, std::max(cur_sz * 2u, req_sz));
+                uint32_t new_sz = std::min(2048u, std::max(cur_sz * 2u, req_sz));
                 if (new_sz > cur_sz) {
                     m_color_atlas = std::make_unique<atlas::DynamicAtlas>(new_sz, new_sz, atlas::AtlasFormat::RGBA8_UNORM);
                 } else {
@@ -27028,11 +27028,11 @@ void FluentChartStyle::paint_line_or_waveform(PaintContext& ctx, const Rect& bou
 
     // L1: 统一微秒级 1D 像素列 + 实时增量滚动数据画布 (仅向 KerneTile 提交 1 个 1:1 图像图元!)
     {
-        const float rs = std::clamp(ctx.render_scale(), 1.0f, 2.5f);
-        const uint32_t pw = static_cast<uint32_t>(std::clamp(std::lround(plot.width() * rs), 1L, 3840L));
-        const uint32_t ph = static_cast<uint32_t>(std::clamp(std::lround(plot.height() * rs), 1L, 2160L));
-        const uint32_t need_cap_w = std::min<uint32_t>(3840u, std::max<uint32_t>(128u, (pw + 127u) & ~127u));
-        const uint32_t need_cap_h = std::min<uint32_t>(2160u, std::max<uint32_t>(64u, (ph + 63u) & ~63u));
+        const float rs = std::clamp(ctx.render_scale(), 1.0f, 1.5f);
+        const uint32_t pw = static_cast<uint32_t>(std::clamp(std::lround(plot.width() * rs), 1L, 1536L));
+        const uint32_t ph = static_cast<uint32_t>(std::clamp(std::lround(plot.height() * rs), 1L, 896L));
+        const uint32_t need_cap_w = std::min<uint32_t>(1536u, std::max<uint32_t>(64u, (pw + 63u) & ~63u));
+        const uint32_t need_cap_h = std::min<uint32_t>(896u, std::max<uint32_t>(32u, (ph + 31u) & ~31u));
 
         bool full_rebuild = false;
         if (need_cap_w > m_plot_buf_cap_w || need_cap_h > m_plot_buf_cap_h) {

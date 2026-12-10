@@ -89,7 +89,8 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::shared_ptr<std::atomic<bool>> update_cancel = std::make_shared<std::atomic<bool>>(false);
     std::function<void(const std::string&, const std::string&)> on_tray_notify;
     ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=None
-    ktui::State<bool> hardware_acceleration{false}; // 默认关闭硬件加速，开启后使用 DirectX 12
+    ktui::State<int> ui_density{1};        // 0=紧凑, 1=正常, 2=宽松
+    ktui::State<bool> hardware_acceleration{false}; // 默认关闭硬件加速，开启后使用 DirectX 11
     ktui::State<int> animation_mode{0};    // 0=跟随系统, 1=开启, 2=关闭
     ktui::State<bool> pointer_reveal_enabled{true};
     ktui::State<int> settings_pivot_idx{0};
@@ -164,6 +165,8 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     float saved_normal_height = 760.0f;
     bool has_saved_normal_size = false;
     bool force_quitting = false;
+    bool in_tray_background = false;
+    std::function<void()> restore_from_tray;
 
     // Startup low-privilege InfoBar visibility
     ktui::State<bool> low_priv_infobar_open{false};
@@ -251,6 +254,10 @@ std::string font_family_for_index(const UiAppState& state, int idx);
 void apply_font_family(UiAppState& state, int idx);
 void apply_font_size(UiAppState& state, double size);
 void apply_font_weight(UiAppState& state, int idx);
+void apply_ui_density(UiAppState& state, int density) noexcept;
+float density_row_height(const UiAppState& state) noexcept;
+void release_inactive_page_caches(UiAppState& state, const std::string& active_page_id);
+void trim_process_memory(UiAppState& state, bool deep_tray_release);
 void toggle_perf_summary_view(UiAppState& state, int mode);
 
 // Page builders

@@ -28,6 +28,194 @@ constexpr uint32_t kNetColor     = 0xA74F01;
 constexpr uint32_t kGpuColor     = 0x9B4DCA;
 constexpr uint32_t kBatteryColor = 0x52B748;
 
+// Zero-atlas native GPU vector waveform renderer (1:1 Win11 Task Manager style):
+// Zero m_plot_rgba bitmaps, zero m_color_atlas uploads — keeps D3D11 memory glued to baseline!
+struct VectorSeries {
+    std::vector<float> vals;
+    uint32_t rgb{kCpuColor};
+    float stroke_w{1.3f};
+    bool fill_area{true};
+    bool dashed{false};
+};
+
+void draw_dashed_line_seg(ktui::PaintContext& ctx, ktui::PointF p0, ktui::PointF p1,
+                          ktui::Color color, float stroke_w, float& dash_acc,
+                          float dash_len = 5.0f, float gap_len = 3.5f) {
+    const float dx = p1.x - p0.x;
+    const float dy = p1.y - p0.y;
+    const float seg_len = std::sqrt(dx * dx + dy * dy);
+    if (seg_len <= 0.01f) return;
+    const float period = dash_len + gap_len;
+    float pos = 0.0f;
+    while (pos < seg_len) {
+        const float cycle = std::fmod(dash_acc, period);
+        const bool in_dash = (cycle < dash_len);
+        const float rem = in_dash ? (dash_len - cycle) : (period - cycle);
+        const float step = std::min(rem, seg_len - pos);
+        if (in_dash && step > 0.25f) {
+            const float t0 = pos / seg_len;
+            const float t1 = (pos + step) / seg_len;
+            ctx.draw_line(
+                ktui::PointF{p0.x + dx * t0, p0.y + dy * t0},
+                ktui::PointF{p0.x + dx * t1, p0.y + dy * t1},
+                color, stroke_w);
+        }
+        pos += step;
+        dash_acc = std::fmod(dash_acc + step, period);
+    }
+}
+
+void draw_win11_waveform(
+    ktui::PaintContext& ctx,
+    ktui::Rect box,
+    const std::vector<VectorSeries>& series_list,
+    float max_val,
+    uint32_t accent_rgb,
+    bool is_dark,
+    int grid_cols,
+    int grid_rows,
+    float stream_phase = 0.0f) {
+    if (box.width() < 6.0f || box.height() < 6.0f) return;
+    if (max_val <= 0.0001f) max_val = 100.0f;
+
+    const ktui::Color bg = is_dark ? ktui::Color{0.085f, 0.09f, 0.10f, 0.90f}
+                                   : ktui::Color{1.0f, 1.0f, 1.0f, 0.95f};
+    const ktui::Color border_c = color_hex(accent_rgb, is_dark ? 0.65f : 0.75f);
+    const ktui::Color grid_c = color_hex(accent_rgb, is_dark ? 0.14f : 0.12f);
+
+    ctx.draw_rect(box, bg, 0.0f, 0.0f);
+
+    const ktui::Rect plot = ktui::Rect::from_xywh(
+        box.min_x + 1.0f, box.min_y + 1.0f,
+        std::max(2.0f, box.width() - 2.0f),
+        std::max(2.0f, box.height() - 2.0f));
+    ctx.push_clip(plot, 0.0f);
+
+    if (grid_rows > 1) {
+        for (int r = 1; r < grid_rows; ++r) {
+            const float y = std::round(plot.min_y + plot.height() * (static_cast<float>(r) / static_cast<float>(grid_rows))) + 0.5f;
+            ctx.draw_line(ktui::PointF{plot.min_x, y}, ktui::PointF{plot.max_x, y}, grid_c, 1.0f);
+        }
+    }
+    if (grid_cols > 1) {
+        const float col_w = plot.width() / static_cast<float>(grid_cols);
+        for (int c = 1; c < grid_cols; ++c) {
+            const float x = std::round(plot.min_x + static_cast<float>(c) * col_w) + 0.5f;
+            ctx.draw_line(ktui::PointF{x, plot.min_y}, ktui::PointF{x, plot.max_y}, grid_c, 1.0f);
+        }
+    }
+
+    const float phase = std::clamp(stream_phase, 0.0f, 0.999f);
+    for (const auto& s : series_list) {
+        const size_t n = s.vals.size();
+        if (n < 2) continue;
+        const bool scroll = (phase > 0.001f && n >= 4);
+        const float denom = static_cast<float>(scroll ? (n - 2) : (n - 1));
+        const float dx = plot.width() / std::max(1.0f, denom);
+        const float usable_h = std::max(1.0f, plot.height() - 1.5f);
+
+        auto pt_at = [&](size_t i) -> ktui::PointF {
+            const float v = std::clamp(s.vals[i] / max_val, 0.0f, 1.0f);
+            const float x = plot.min_x + (scroll ? ((static_cast<float>(i) - phase) * dx) : (static_cast<float>(i) * dx));
+            const float y = plot.max_y - v * usable_h - 0.5f;
+            return ktui::PointF{x, y};
+        };
+
+        if (s.fill_area) {
+            const ktui::Color fill_c = color_hex(s.rgb, is_dark ? 0.22f : 0.16f);
+            // Sample on a stationary physical-pixel-snapped column grid (zero overlap, zero gaps, zero shimmer)
+            // and merge consecutive equal-height columns (e.g., flat Memory line -> 1 single draw_rect!).
+            const float rs = std::max(1.0f, ctx.render_scale());
+            const float inv_rs = 1.0f / rs;
+            const int32_t px_min = static_cast<int32_t>(std::floor(plot.min_x * rs));
+            const int32_t px_max = static_cast<int32_t>(std::ceil(plot.max_x * rs));
+            const int32_t total_px = std::max<int32_t>(1, px_max - px_min);
+            const int32_t step_px = std::max<int32_t>(1, total_px / 180);
+            const float inv_dx = (dx > 1e-4f) ? (1.0f / dx) : 0.0f;
+
+            auto eval_y_at = [&](float x) -> float {
+                const float fidx = (x - plot.min_x) * inv_dx + (scroll ? phase : 0.0f);
+                if (fidx <= 0.0f) {
+                    const float v0 = std::clamp(s.vals.front() / max_val, 0.0f, 1.0f);
+                    return plot.max_y - v0 * usable_h - 0.5f;
+                }
+                const size_t i0 = static_cast<size_t>(fidx);
+                if (i0 + 1 >= n) {
+                    const float vn = std::clamp(s.vals.back() / max_val, 0.0f, 1.0f);
+                    return plot.max_y - vn * usable_h - 0.5f;
+                }
+                const float frac = fidx - static_cast<float>(i0);
+                const float v = std::clamp((s.vals[i0] + (s.vals[i0 + 1] - s.vals[i0]) * frac) / max_val, 0.0f, 1.0f);
+                return plot.max_y - v * usable_h - 0.5f;
+            };
+
+            bool run_active = false;
+            int32_t run_x0 = px_min;
+            int32_t run_x1 = px_min;
+            float run_y = plot.max_y;
+
+            auto flush_run = [&]() {
+                if (!run_active || run_x1 <= run_x0) return;
+                const float fh = plot.max_y - run_y;
+                if (fh > 0.5f) {
+                    const float lx0 = static_cast<float>(run_x0) * inv_rs;
+                    const float lx1 = static_cast<float>(run_x1) * inv_rs;
+                    ctx.draw_rect(ktui::Rect::from_xywh(lx0, run_y, lx1 - lx0, fh), fill_c, 0.0f, 0.0f);
+                }
+                run_active = false;
+            };
+
+            for (int32_t cx = px_min; cx < px_max; cx += step_px) {
+                const int32_t nx = std::min<int32_t>(px_max, cx + step_px);
+                const float mid_x = (static_cast<float>(cx + nx) * 0.5f) * inv_rs;
+                const float sy = std::round(eval_y_at(mid_x) * rs) * inv_rs;
+                if (plot.max_y - sy <= 0.5f) {
+                    flush_run();
+                    continue;
+                }
+                if (run_active && std::abs(sy - run_y) < (0.5f * inv_rs)) {
+                    run_x1 = nx;
+                } else {
+                    flush_run();
+                    run_active = true;
+                    run_x0 = cx;
+                    run_x1 = nx;
+                    run_y = sy;
+                }
+            }
+            flush_run();
+        }
+
+        const ktui::Color line_c = color_hex(s.rgb, 0.95f);
+        float dash_acc = 0.0f;
+        for (size_t i = 0; i + 1 < n; ++i) {
+            const ktui::PointF p0 = pt_at(i);
+            const ktui::PointF p1 = pt_at(i + 1);
+            if (p1.x < plot.min_x - 2.0f || p0.x > plot.max_x + 2.0f) continue;
+            if (s.dashed) {
+                draw_dashed_line_seg(ctx, p0, p1, line_c, s.stroke_w, dash_acc);
+            } else {
+                ctx.draw_line(p0, p1, line_c, s.stroke_w);
+            }
+        }
+    }
+
+    ctx.pop_clip();
+    ctx.draw_rect(box, border_c, 0.0f, 1.0f);
+}
+
+ktui::MenuFlyoutItem make_update_speed_submenu(UiAppState& state) {
+    const int sp = state.update_speed_idx.get();
+    return ktui::MenuFlyoutItem(KTMT("Update speed"))
+        .svg(menu_icons::kSpeed)
+        .sub_items({
+            ktui::MenuFlyoutItem(KTMT("High")).radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
+            ktui::MenuFlyoutItem(KTMT("Normal")).radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
+            ktui::MenuFlyoutItem(KTMT("Low")).radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
+            ktui::MenuFlyoutItem(KTMT("Paused")).radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
+        });
+}
+
 float compute_stream_phase(const UiAppState& state) noexcept {
     const int sp = state.update_speed_idx.get();
     if (sp == 3) return 0.0f; // Paused
@@ -49,6 +237,65 @@ std::vector<float> pad_history_60(const ktm::RingBuffer<float, 60>& rb) {
         return padded;
     }
     return vals;
+}
+
+std::string single_chart_top_left(const UiAppState& state) {
+    const std::string sel = state.perf_selected.get();
+    if (sel == "cpu") return KTMT("% utilization");
+    if (sel == "battery") return KTMT("Battery level");
+    if (sel.rfind("net:", 0) == 0) return KTMT("Throughput");
+    return KTMT("% utilization");
+}
+
+std::string single_chart_top_right(const UiAppState& state) {
+    const std::string sel = state.perf_selected.get();
+    if (sel.rfind("net:", 0) == 0 && state.snapshot) {
+        size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
+        const auto& nets = state.snapshot->performance.networks;
+        if (idx < nets.size()) {
+            float peak = 100.0f;
+            for (float v : pad_history_60(nets[idx].recv_kbps_history)) if (v > peak) peak = v;
+            for (float v : pad_history_60(nets[idx].send_kbps_history)) if (v > peak) peak = v;
+            const float hi = peak * 1.15f;
+            char b[48]{};
+            if (hi >= 1000.0f) {
+                std::snprintf(b, sizeof(b), "%.1f Mbps", hi / 1000.0f);
+            } else {
+                std::snprintf(b, sizeof(b), "%.0f Kbps", hi);
+            }
+            return b;
+        }
+    }
+    return "100%";
+}
+
+std::string disk_transfer_top_right(const UiAppState& state) {
+    if (!state.snapshot) return "100 KB/s";
+    const std::string sel = state.perf_selected.get();
+    if (sel.rfind("disk:", 0) != 0) return "100 KB/s";
+    size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
+    const auto& disks = state.snapshot->performance.disks;
+    if (idx >= disks.size()) return "100 KB/s";
+    float peak_kbps = 100.0f;
+    for (float v : pad_history_60(disks[idx].read_kbps_history)) if (v > peak_kbps) peak_kbps = v;
+    for (float v : pad_history_60(disks[idx].write_kbps_history)) if (v > peak_kbps) peak_kbps = v;
+    const float hi = peak_kbps * 1.15f;
+    char b[48]{};
+    if (hi >= 1024.0f) {
+        std::snprintf(b, sizeof(b), "%.1f MB/s", hi / 1024.0f);
+    } else {
+        std::snprintf(b, sizeof(b), "%.0f KB/s", hi);
+    }
+    return b;
+}
+
+ktui::WidgetPtr make_time_axis_row() {
+    const auto muted = ktui::ThemeContext::current().colors.text_secondary;
+    return ktui::HStack {
+        ktui::Text(KTMT("60 seconds")).font_size(11.0f).color(muted),
+        ktui::Spacer(),
+        ktui::Text("0").font_size(11.0f).color(muted).tabular_nums(true)
+    }.align_items(ktui::AlignItems::Center);
 }
 
 // Sharp 0px-radius waveform box (used for sidebar 56x40 mini-graphs and CPU logical-processor grid)
@@ -201,144 +448,107 @@ std::string build_perf_header_model(const UiAppState& state) {
     return "";
 }
 
-// Single-chart sync for CPU overall, Disk, Network, Battery
-void sync_single_chart(ktui::RenderChart& chart, const UiAppState& state) {
-    if (!state.snapshot) return;
-    const auto& perf = state.snapshot->performance;
-    const std::string sel = state.perf_selected.get();
+// Single-chart painter for CPU overall, Network, Battery
+void paint_single_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
+    if (sz.x < 8.0f || sz.y < 8.0f) return;
+    const auto& theme = ktui::ThemeContext::current();
+    const ktui::Rect box = ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
+    const float phase = state.chart_scroll_phase.get();
 
-    std::vector<ktui::ChartSeries> series;
-    if (sel == "cpu") {
-        chart.set_title(KTMT("% utilization (60 s)"));
-        chart.set_y_range(0.0f, 100.0f);
-        series.push_back(ktui::ChartSeries(KTMT("Total utilization"), pad_history_60(perf.cpu.total_history))
-                             .color(color_hex(kCpuColor))
-                             .stroke_width(1.8f)
-                             .fill_area(true));
-        if (state.cpu_show_kernel_times.get()) {
-            series.push_back(ktui::ChartSeries(KTMT("Kernel time"), pad_history_60(perf.cpu.kernel_history))
-                                 .color(color_hex(0xD83B01))
-                                 .stroke_width(1.35f)
-                                 .dashed(true)
-                                 .dash_length(5.0f)
-                                 .dash_gap(4.0f)
-                                 .fill_area(true));
-        }
-    } else if (sel == "battery") {
-        chart.set_title(KTMT("Battery level % (60 s)"));
-        chart.set_y_range(0.0f, 100.0f);
-        series.push_back(ktui::ChartSeries(KTMT("Charge"), pad_history_60(perf.battery.charge_history))
-                             .color(color_hex(kBatteryColor))
-                             .stroke_width(1.8f)
-                             .fill_area(true));
-    } else if (sel.rfind("disk:", 0) == 0) {
-        size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
-        if (idx < perf.disks.size()) {
-            chart.set_title(KTMT("Active time % (60 s)"));
-            chart.set_y_range(0.0f, 100.0f);
-            series.push_back(ktui::ChartSeries(KTMT("Active time"), pad_history_60(perf.disks[idx].active_history))
-                                 .color(color_hex(kDiskColor))
-                                 .stroke_width(1.8f)
-                                 .fill_area(true));
-        }
-    } else if (sel.rfind("net:", 0) == 0) {
-        size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
-        if (idx < perf.networks.size()) {
-            auto recv = pad_history_60(perf.networks[idx].recv_kbps_history);
-            auto send = pad_history_60(perf.networks[idx].send_kbps_history);
-            float peak = 100.0f;
-            for (float v : recv) if (v > peak) peak = v;
-            for (float v : send) if (v > peak) peak = v;
-            chart.set_title(KTMT("Throughput Kbps (60 s)"));
-            chart.set_y_range(0.0f, peak * 1.15f);
-            series.push_back(ktui::ChartSeries(KTMT("Receive"), std::move(recv))
-                                 .color(color_hex(kNetColor))
-                                 .stroke_width(1.8f)
-                                 .fill_area(true));
-            series.push_back(ktui::ChartSeries(KTMT("Send"), std::move(send))
-                                 .color(color_hex(0xE89B3C))
-                                 .stroke_width(1.4f)
-                                 .dashed(true)
-                                 .dash_length(6.0f)
-                                 .dash_gap(4.0f)
-                                 .fill_area(false));
+    std::vector<VectorSeries> series;
+    float max_val = 100.0f;
+    uint32_t accent = kCpuColor;
+
+    if (state.snapshot) {
+        const auto& perf = state.snapshot->performance;
+        const std::string sel = state.perf_selected.get();
+        if (sel == "cpu") {
+            accent = kCpuColor;
+            series.push_back({pad_history_60(perf.cpu.total_history), kCpuColor, 1.5f, true, false});
+            if (state.cpu_show_kernel_times.get()) {
+                series.push_back({pad_history_60(perf.cpu.kernel_history), 0xD83B01, 1.25f, true, true});
+            }
+        } else if (sel == "battery") {
+            accent = kBatteryColor;
+            series.push_back({pad_history_60(perf.battery.charge_history), kBatteryColor, 1.5f, true, false});
+        } else if (sel.rfind("net:", 0) == 0) {
+            accent = kNetColor;
+            size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
+            if (idx < perf.networks.size()) {
+                auto recv = pad_history_60(perf.networks[idx].recv_kbps_history);
+                auto send = pad_history_60(perf.networks[idx].send_kbps_history);
+                float peak = 100.0f;
+                for (float v : recv) if (v > peak) peak = v;
+                for (float v : send) if (v > peak) peak = v;
+                max_val = peak * 1.15f;
+                series.push_back({std::move(recv), kNetColor, 1.5f, true, false});
+                series.push_back({std::move(send), 0xE89B3C, 1.3f, false, true});
+            }
         }
     }
-
     if (series.empty()) {
-        series.push_back(ktui::ChartSeries(KTMT("Utilization"), std::vector<float>(60, 0.0f))
-                             .color(color_hex(kCpuColor))
-                             .fill_area(true));
+        series.push_back({std::vector<float>(60, 0.0f), accent, 1.5f, true, false});
     }
-    chart.set_series_immediate(std::move(series));
+    draw_win11_waveform(ctx, box, series, max_val, accent, theme.is_dark, 10, 10, phase);
 }
 
-void sync_mem_chart(ktui::RenderChart& chart, const UiAppState& state) {
-    if (!state.snapshot) return;
-    const auto& mem = state.snapshot->performance.memory;
-    chart.set_title(KTMT("Memory usage (") + fmt_bytes(mem.total_physical_bytes) + ")");
-    chart.set_y_range(0.0f, 100.0f);
-    chart.set_series_immediate({
-        ktui::ChartSeries(KTMT("Memory usage"), pad_history_60(mem.history))
-            .color(color_hex(kMemColor))
-            .stroke_width(1.8f)
-            .fill_area(true)
-    });
-}
-
-void sync_disk_active_chart(ktui::RenderChart& chart, const UiAppState& state) {
-    if (!state.snapshot) return;
-    const std::string sel = state.perf_selected.get();
-    if (sel.rfind("disk:", 0) != 0) return;
-    size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
-    const auto& disks = state.snapshot->performance.disks;
-    if (idx >= disks.size()) return;
-    chart.set_title(KTMT("Active time % (60 s)"));
-    chart.set_y_range(0.0f, 100.0f);
-    chart.set_series_immediate({
-        ktui::ChartSeries(KTMT("Active time"), pad_history_60(disks[idx].active_history))
-            .color(color_hex(kDiskColor))
-            .stroke_width(1.6f)
-            .fill_area(true)
-    });
-}
-
-void sync_disk_transfer_chart(ktui::RenderChart& chart, const UiAppState& state) {
-    if (!state.snapshot) return;
-    const std::string sel = state.perf_selected.get();
-    if (sel.rfind("disk:", 0) != 0) return;
-    size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
-    const auto& disks = state.snapshot->performance.disks;
-    if (idx >= disks.size()) return;
-    auto rd = pad_history_60(disks[idx].read_kbps_history);
-    auto wr = pad_history_60(disks[idx].write_kbps_history);
-    float peak_kbps = 100.0f;
-    for (float v : rd) if (v > peak_kbps) peak_kbps = v;
-    for (float v : wr) if (v > peak_kbps) peak_kbps = v;
-    const bool use_mb = (peak_kbps >= 1024.0f);
-    if (use_mb) {
-        for (float& v : rd) v /= 1024.0f;
-        for (float& v : wr) v /= 1024.0f;
-        peak_kbps /= 1024.0f;
+void paint_mem_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
+    if (sz.x < 8.0f || sz.y < 8.0f) return;
+    const auto& theme = ktui::ThemeContext::current();
+    std::vector<VectorSeries> series;
+    if (state.snapshot) {
+        series.push_back({pad_history_60(state.snapshot->performance.memory.history), kMemColor, 1.5f, true, false});
+    } else {
+        series.push_back({std::vector<float>(60, 0.0f), kMemColor, 1.5f, true, false});
     }
-    char tbuf[96]{};
-    std::snprintf(tbuf, sizeof(tbuf), KTMT("Disk transfer rate   max %.1f %s/s"),
-                  peak_kbps * 1.15f, use_mb ? "MB" : "KB");
-    chart.set_title(tbuf);
-    chart.set_y_range(0.0f, peak_kbps * 1.15f);
-    chart.set_series_immediate({
-        ktui::ChartSeries(KTMT("Read"), std::move(rd))
-            .color(color_hex(kDiskColor))
-            .stroke_width(1.2f)
-            .fill_area(true),
-        ktui::ChartSeries(KTMT("Write"), std::move(wr))
-            .color(color_hex(0x9BC53D))
-            .stroke_width(1.3f)
-            .dashed(true)
-            .dash_length(6.0f)
-            .dash_gap(4.0f)
-            .fill_area(false)
-    });
+    draw_win11_waveform(ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
+                        series, 100.0f, kMemColor, theme.is_dark, 10, 10, state.chart_scroll_phase.get());
+}
+
+void paint_disk_active_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
+    if (sz.x < 8.0f || sz.y < 8.0f) return;
+    const auto& theme = ktui::ThemeContext::current();
+    std::vector<VectorSeries> series;
+    if (state.snapshot) {
+        const std::string sel = state.perf_selected.get();
+        if (sel.rfind("disk:", 0) == 0) {
+            size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
+            const auto& disks = state.snapshot->performance.disks;
+            if (idx < disks.size()) {
+                series.push_back({pad_history_60(disks[idx].active_history), kDiskColor, 1.4f, true, false});
+            }
+        }
+    }
+    if (series.empty()) series.push_back({std::vector<float>(60, 0.0f), kDiskColor, 1.4f, true, false});
+    draw_win11_waveform(ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
+                        series, 100.0f, kDiskColor, theme.is_dark, 10, 6, state.chart_scroll_phase.get());
+}
+
+void paint_disk_transfer_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
+    if (sz.x < 8.0f || sz.y < 8.0f) return;
+    const auto& theme = ktui::ThemeContext::current();
+    std::vector<VectorSeries> series;
+    float max_val = 100.0f;
+    if (state.snapshot) {
+        const std::string sel = state.perf_selected.get();
+        if (sel.rfind("disk:", 0) == 0) {
+            size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
+            const auto& disks = state.snapshot->performance.disks;
+            if (idx < disks.size()) {
+                auto rd = pad_history_60(disks[idx].read_kbps_history);
+                auto wr = pad_history_60(disks[idx].write_kbps_history);
+                float peak_kbps = 100.0f;
+                for (float v : rd) if (v > peak_kbps) peak_kbps = v;
+                for (float v : wr) if (v > peak_kbps) peak_kbps = v;
+                max_val = peak_kbps * 1.15f;
+                series.push_back({std::move(rd), kDiskColor, 1.25f, true, false});
+                series.push_back({std::move(wr), 0x9BC53D, 1.25f, false, true});
+            }
+        }
+    }
+    if (series.empty()) series.push_back({std::vector<float>(60, 0.0f), kDiskColor, 1.25f, true, false});
+    draw_win11_waveform(ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
+                        series, max_val, kDiskColor, theme.is_dark, 10, 4, state.chart_scroll_phase.get());
 }
 
 // Resolve which engine a given GPU slot (0..7) displays
@@ -353,85 +563,51 @@ const ktm::GpuEngineUsage* resolve_gpu_slot_engine(const UiAppState& state, cons
     return nullptr;
 }
 
-void sync_gpu_engine_chart(ktui::RenderChart& chart, const UiAppState& state, size_t slot) {
-    const auto* g = current_gpu(state);
-    if (!g) return;
-
-    static constexpr const char* kFallbackNames[8] = {
-        "3D", "Copy", "Overlay", "Video Decode", "Security", "Video Encode", "Video Processing", "VR"
-    };
-    std::string ename = kFallbackNames[slot % 8];
-    double pct = 0.0;
+void paint_gpu_engine_chart(const UiAppState& state, size_t slot, ktui::PaintContext& ctx, ktui::Vec2 sz) {
+    if (sz.x < 8.0f || sz.y < 8.0f) return;
+    const auto& theme = ktui::ThemeContext::current();
     std::vector<float> vals(60, 0.0f);
-
-    if (const auto* eng = resolve_gpu_slot_engine(state, *g, slot)) {
-        ename = eng->name;
-        pct = eng->utilization_percent;
-        vals = pad_history_60(eng->history);
-    } else if (slot == 0) {
-        pct = g->overall_utilization;
-        vals = pad_history_60(g->overall_history);
+    if (const auto* g = current_gpu(state)) {
+        if (const auto* eng = resolve_gpu_slot_engine(state, *g, slot)) {
+            vals = pad_history_60(eng->history);
+        } else if (slot == 0) {
+            vals = pad_history_60(g->overall_history);
+        }
     }
-
-    char title_buf[96]{};
-    std::snprintf(title_buf, sizeof(title_buf), "%s   %.0f%%", ename.c_str(), pct);
-    chart.set_title(title_buf);
-    chart.set_y_range(0.0f, 100.0f);
-    chart.set_series_immediate({
-        ktui::ChartSeries(ename, std::move(vals))
-            .color(color_hex(kGpuColor))
-            .stroke_width(1.0f)
-            .fill_area(true)
-    });
+    std::vector<VectorSeries> series{{std::move(vals), kGpuColor, 1.15f, true, false}};
+    draw_win11_waveform(ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
+                        series, 100.0f, kGpuColor, theme.is_dark, 6, 5, state.chart_scroll_phase.get());
 }
 
-void sync_gpu_focus_chart(ktui::RenderChart& chart, const UiAppState& state) {
-    const auto* g = current_gpu(state);
-    if (!g) return;
-    std::string wanted = state.gpu_focus_engine.get();
-    const ktm::GpuEngineUsage* found = nullptr;
-    for (const auto& e : g->engines) {
-        if (e.name == wanted) { found = &e; break; }
+void paint_gpu_focus_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
+    if (sz.x < 8.0f || sz.y < 8.0f) return;
+    const auto& theme = ktui::ThemeContext::current();
+    std::vector<float> vals(60, 0.0f);
+    if (const auto* g = current_gpu(state)) {
+        std::string wanted = state.gpu_focus_engine.get();
+        const ktm::GpuEngineUsage* found = nullptr;
+        for (const auto& e : g->engines) {
+            if (e.name == wanted) { found = &e; break; }
+        }
+        if (!found && !g->engines.empty()) found = &g->engines[0];
+        vals = found ? pad_history_60(found->history) : pad_history_60(g->overall_history);
     }
-    if (!found && !g->engines.empty()) found = &g->engines[0];
-
-    std::string ename = found ? found->name : "3D";
-    double pct = found ? found->utilization_percent : g->overall_utilization;
-    std::vector<float> vals = found ? pad_history_60(found->history) : pad_history_60(g->overall_history);
-
-    char title_buf[96]{};
-    std::snprintf(title_buf, sizeof(title_buf), KTMT("%s   %.0f%% (60 s)"), ename.c_str(), pct);
-    chart.set_title(title_buf);
-    chart.set_y_range(0.0f, 100.0f);
-    chart.set_series_immediate({
-        ktui::ChartSeries(ename, std::move(vals))
-            .color(color_hex(kGpuColor))
-            .stroke_width(1.8f)
-            .fill_area(true)
-    });
+    std::vector<VectorSeries> series{{std::move(vals), kGpuColor, 1.5f, true, false}};
+    draw_win11_waveform(ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
+                        series, 100.0f, kGpuColor, theme.is_dark, 10, 10, state.chart_scroll_phase.get());
 }
 
-void sync_gpu_mem_single_chart(ktui::RenderChart& chart, const UiAppState& state, bool dedicated) {
-    const auto* g = current_gpu(state);
-    if (!g) return;
-    chart.set_y_range(0.0f, 100.0f);
-    if (dedicated) {
-        chart.set_title(std::string(KTMT("Dedicated GPU memory")) + "   " + fmt_bytes(g->dedicated_used_bytes) + " / " + fmt_bytes(g->dedicated_total_bytes));
-        chart.set_series_immediate({
-            ktui::ChartSeries(KTMT("Dedicated GPU memory"), pad_history_60(g->dedicated_mem_history))
-                .color(color_hex(kGpuColor))
-                .stroke_width(1.1f)
-                .fill_area(true)
-        });
-    } else {
-        chart.set_title(std::string(KTMT("Shared GPU memory")) + "   " + fmt_bytes(g->shared_used_bytes) + " / " + fmt_bytes(g->shared_total_bytes));
-        chart.set_series_immediate({
-            ktui::ChartSeries(KTMT("Shared GPU memory"), pad_history_60(g->shared_mem_history))
-                .color(color_hex(kCpuColor))
-                .stroke_width(1.1f)
-                .fill_area(true)
-        });
+void paint_gpu_mem_single_chart(const UiAppState& state, bool dedicated, ktui::PaintContext& ctx, ktui::Vec2 sz) {
+    if (sz.x < 8.0f || sz.y < 8.0f) return;
+    const auto& theme = ktui::ThemeContext::current();
+    const uint32_t col = dedicated ? kGpuColor : kCpuColor;
+    std::vector<float> vals(60, 0.0f);
+    if (const auto* g = current_gpu(state)) {
+        vals = pad_history_60(dedicated ? g->dedicated_mem_history : g->shared_mem_history);
     }
+    std::vector<VectorSeries> series{{std::move(vals), col, 1.15f, true, false}};
+    draw_win11_waveform(ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
+                        series, 100.0f, col, theme.is_dark, 10, 3, state.chart_scroll_phase.get());
 }
 
 void paint_gpu_engine_list(UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
@@ -468,28 +644,20 @@ void paint_cpu_logical_grid(UiAppState& state, ktui::PaintContext& ctx, ktui::Ve
     if (!state.snapshot || sz.x < 60.0f || sz.y < 60.0f) return;
     const auto& cpu = state.snapshot->performance.cpu;
     const auto& theme = ktui::ThemeContext::current();
-    const ktui::Color muted = theme.colors.text_secondary;
-
-    std::string top_l = KTMT("Utilization % over 60 s");
-    if (cpu.p_cores > 0 && cpu.e_cores > 0) {
-        top_l += "  (" + std::to_string(cpu.p_cores) + "P + " + std::to_string(cpu.e_cores) + "E)";
-    }
-    ctx.draw_text(top_l, ktui::PointF{0.0f, 0.0f}, 11.5f, muted);
-    float rw = ktui::TextMeasure::measure_width("100%", 11.5f);
-    ctx.draw_text("100%", ktui::PointF{std::max(0.0f, sz.x - rw), 0.0f}, 11.5f, muted);
 
     const int n = static_cast<int>(cpu.per_core_history.size());
     if (n <= 0) return;
 
     const int cols = (n <= 4) ? n : ((n <= 16) ? 4 : ((n <= 20) ? 5 : ((n <= 24) ? 6 : 8)));
     const int rows = (n + cols - 1) / cols;
-    const float top_y = 18.0f;
-    const float gap = 6.0f;
+    const float top_y = 0.0f;
+    const float gap = 4.0f;
     const float avail_h = std::max(40.0f, sz.y - top_y);
     const float cw = (sz.x - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
     const float ch = (avail_h - gap * static_cast<float>(rows - 1)) / static_cast<float>(rows);
 
     const bool show_kern = state.cpu_show_kernel_times.get();
+    const float phase = state.chart_scroll_phase.get();
     for (int i = 0; i < n; ++i) {
         int r = i / cols;
         int c = i % cols;
@@ -497,13 +665,12 @@ void paint_cpu_logical_grid(UiAppState& state, ktui::PaintContext& ctx, ktui::Ve
             static_cast<float>(c) * (cw + gap),
             top_y + static_cast<float>(r) * (ch + gap),
             cw, ch);
-        auto hist = pad_history_60(cpu.per_core_history[static_cast<size_t>(i)]);
-        std::vector<float> khist;
+        std::vector<VectorSeries> series;
+        series.push_back({pad_history_60(cpu.per_core_history[static_cast<size_t>(i)]), kCpuColor, 1.05f, true, false});
         if (show_kern && static_cast<size_t>(i) < cpu.per_core_kernel_history.size()) {
-            khist = pad_history_60(cpu.per_core_kernel_history[static_cast<size_t>(i)]);
+            series.push_back({pad_history_60(cpu.per_core_kernel_history[static_cast<size_t>(i)]), 0xD83B01, 1.0f, true, true});
         }
-        draw_sharp_waveform(ctx, cell, hist, 100.0f, kCpuColor, theme.is_dark, true,
-                            khist.empty() ? nullptr : &khist);
+        draw_win11_waveform(ctx, cell, series, 100.0f, kCpuColor, theme.is_dark, 6, 5, phase);
     }
 }
 
@@ -535,7 +702,7 @@ void paint_memory_composition_bar(UiAppState& state, ktui::PaintContext& ctx, kt
     ctx.draw_rect(bar, color_hex(kMemColor, 0.70f), 0.0f, 1.0f);
 }
 
-// Borderless Win11/Argus bottom metrics & hardware specs panel
+// Borderless Win11/Argus bottom metrics & hardware specs panel (locale-safe dynamic text measurement)
 void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
     if (!state.snapshot || sz.x < 100.0f || sz.y < 60.0f) return;
     const auto& perf = state.snapshot->performance;
@@ -544,141 +711,174 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
     const ktui::Color primary = theme.colors.text_primary;
     const ktui::Color muted = theme.colors.text_secondary;
 
-    auto draw_kpi = [&](float x, float y, const char* label, const std::string& val) {
-        ctx.draw_text(label, ktui::PointF{x, y}, 11.5f, muted);
-        ctx.draw_text(val, ktui::PointF{x, y + 16.0f}, 19.0f, primary, ktui::FontWeight::Regular, false, "", true);
+    struct KpiItem {
+        const char* label;
+        std::string val;
+    };
+    struct SpecItem {
+        const char* key;
+        std::string val;
     };
 
-    const float right_x = std::clamp(sz.x * 0.45f, 270.0f, 360.0f);
-    const float val_x = right_x + 96.0f;
-    auto draw_spec = [&](int row_idx, const char* key, const std::string& val) {
-        float y = static_cast<float>(row_idx) * 20.0f;
-        ctx.draw_text(key, ktui::PointF{right_x, y}, 12.0f, muted);
-        ctx.draw_text(val, ktui::PointF{val_x, y}, 12.0f, primary, ktui::FontWeight::Regular, false, "", true);
+    float left_max_x = 0.0f;
+    auto draw_kpi_row = [&](float y, const std::vector<KpiItem>& row) {
+        float x = 0.0f;
+        for (size_t i = 0; i < row.size(); ++i) {
+            const float lw = ktui::TextMeasure::measure_width(row[i].label, 11.5f);
+            const float vw = ktui::TextMeasure::measure_width(row[i].val, 19.0f);
+            const float w = std::max({56.0f, lw, vw});
+            ctx.draw_text(row[i].label, ktui::PointF{x, y}, 11.5f, muted);
+            ctx.draw_text(row[i].val, ktui::PointF{x, y + 16.0f}, 19.0f, primary, ktui::FontWeight::Regular, false, "", true);
+            x += w;
+            left_max_x = std::max(left_max_x, x);
+            if (i + 1 < row.size()) {
+                x += 22.0f;
+            }
+        }
     };
+
+    std::vector<SpecItem> specs;
+    bool has_signal_row = false;
+    uint32_t signal_strength = 0;
 
     char buf[96]{};
     if (sel == "cpu") {
+        std::vector<KpiItem> row0;
         std::snprintf(buf, sizeof(buf), "%.0f%%", perf.cpu.total_utilization);
-        draw_kpi(0.0f, 0.0f, KTMT("Utilization"), buf);
+        row0.push_back({KTMT("Utilization"), buf});
         std::snprintf(buf, sizeof(buf), "%.2f GHz", perf.cpu.current_speed_ghz);
-        draw_kpi(76.0f, 0.0f, KTMT("Speed"), buf);
+        row0.push_back({KTMT("Speed"), buf});
         if (perf.cpu.power_watts >= 0.0) {
             std::snprintf(buf, sizeof(buf), "%.1f W", perf.cpu.power_watts);
-            draw_kpi(184.0f, 0.0f, KTMT("Power"), buf);
+            row0.push_back({KTMT("Power"), buf});
         }
+        draw_kpi_row(0.0f, row0);
 
-        draw_kpi(0.0f, 52.0f, KTMT("Processes"), std::to_string(perf.cpu.process_count));
-        draw_kpi(76.0f, 52.0f, KTMT("Threads"), std::to_string(perf.cpu.thread_count));
-        draw_kpi(152.0f, 52.0f, KTMT("Handles"), std::to_string(perf.cpu.handle_count));
-        draw_kpi(0.0f, 104.0f, KTMT("Uptime"), fmt_uptime(perf.cpu.uptime_seconds));
+        draw_kpi_row(52.0f, {
+            {KTMT("Processes"), std::to_string(perf.cpu.process_count)},
+            {KTMT("Threads"), std::to_string(perf.cpu.thread_count)},
+            {KTMT("Handles"), std::to_string(perf.cpu.handle_count)}
+        });
+        draw_kpi_row(104.0f, {
+            {KTMT("Uptime"), fmt_uptime(perf.cpu.uptime_seconds)}
+        });
 
         std::snprintf(buf, sizeof(buf), "%.2f GHz", perf.cpu.base_speed_ghz);
-        draw_spec(0, KTMT("Base speed:"), buf);
-        draw_spec(1, KTMT("Sockets:"), std::to_string(perf.cpu.sockets));
+        specs.push_back({KTMT("Base speed:"), buf});
+        specs.push_back({KTMT("Sockets:"), std::to_string(perf.cpu.sockets)});
         std::string cores_str = std::to_string(perf.cpu.physical_cores);
         if (perf.cpu.p_cores > 0 && perf.cpu.e_cores > 0) {
             cores_str += " (" + std::to_string(perf.cpu.p_cores) + "P + " + std::to_string(perf.cpu.e_cores) + "E)";
         }
-        draw_spec(2, KTMT("Cores:"), cores_str);
-        draw_spec(3, KTMT("Logical processors:"), std::to_string(perf.cpu.logical_processors));
-        draw_spec(4, KTMT("Virtualization:"), perf.cpu.virtualization_enabled ? KTMT("Enabled") : KTMT("Disabled"));
-        draw_spec(5, KTMT("L1 cache:"), fmt_bytes(perf.cpu.l1_cache_bytes));
-        draw_spec(6, KTMT("L2 cache:"), fmt_bytes(perf.cpu.l2_cache_bytes));
-        draw_spec(7, KTMT("L3 cache:"), fmt_bytes(perf.cpu.l3_cache_bytes));
+        specs.push_back({KTMT("Cores:"), std::move(cores_str)});
+        specs.push_back({KTMT("Logical processors:"), std::to_string(perf.cpu.logical_processors)});
+        specs.push_back({KTMT("Virtualization:"), perf.cpu.virtualization_enabled ? KTMT("Enabled") : KTMT("Disabled")});
+        specs.push_back({KTMT("L1 cache:"), fmt_bytes(perf.cpu.l1_cache_bytes)});
+        specs.push_back({KTMT("L2 cache:"), fmt_bytes(perf.cpu.l2_cache_bytes)});
+        specs.push_back({KTMT("L3 cache:"), fmt_bytes(perf.cpu.l3_cache_bytes)});
     } else if (sel == "mem") {
-        draw_kpi(0.0f, 0.0f, KTMT("In use"), fmt_bytes(perf.memory.in_use_bytes));
-        draw_kpi(118.0f, 0.0f, KTMT("Available"), fmt_bytes(perf.memory.available_bytes));
-        draw_kpi(0.0f, 52.0f, KTMT("Committed"), fmt_bytes(perf.memory.committed_bytes) + "/" + fmt_bytes(perf.memory.commit_limit_bytes));
-        draw_kpi(0.0f, 104.0f, KTMT("Cached"), fmt_bytes(perf.memory.cached_bytes));
-        draw_kpi(118.0f, 104.0f, KTMT("Paged pool"), fmt_bytes(perf.memory.paged_pool_bytes));
+        draw_kpi_row(0.0f, {
+            {KTMT("In use"), fmt_bytes(perf.memory.in_use_bytes)},
+            {KTMT("Available"), fmt_bytes(perf.memory.available_bytes)}
+        });
+        draw_kpi_row(52.0f, {
+            {KTMT("Committed"), fmt_bytes(perf.memory.committed_bytes) + "/" + fmt_bytes(perf.memory.commit_limit_bytes)}
+        });
+        draw_kpi_row(104.0f, {
+            {KTMT("Cached"), fmt_bytes(perf.memory.cached_bytes)},
+            {KTMT("Paged pool"), fmt_bytes(perf.memory.paged_pool_bytes)}
+        });
 
-        draw_spec(0, KTMT("Speed:"), std::to_string(perf.memory.speed_mts) + " MT/s");
-        draw_spec(1, KTMT("Slots used:"), std::to_string(perf.memory.slots_used) + " / " + std::to_string(perf.memory.slots_total));
-        draw_spec(2, KTMT("Form factor:"), perf.memory.form_factor);
-        draw_spec(3, KTMT("Hardware reserved:"), fmt_bytes(perf.memory.hardware_reserved_bytes));
-        draw_spec(4, KTMT("Non-paged pool:"), fmt_bytes(perf.memory.non_paged_pool_bytes));
-        draw_spec(5, KTMT("Modified:"), fmt_bytes(perf.memory.modified_bytes));
+        specs.push_back({KTMT("Speed:"), std::to_string(perf.memory.speed_mts) + " MT/s"});
+        specs.push_back({KTMT("Slots used:"), std::to_string(perf.memory.slots_used) + " / " + std::to_string(perf.memory.slots_total)});
+        specs.push_back({KTMT("Form factor:"), perf.memory.form_factor});
+        specs.push_back({KTMT("Hardware reserved:"), fmt_bytes(perf.memory.hardware_reserved_bytes)});
+        specs.push_back({KTMT("Non-paged pool:"), fmt_bytes(perf.memory.non_paged_pool_bytes)});
+        specs.push_back({KTMT("Modified:"), fmt_bytes(perf.memory.modified_bytes)});
     } else if (sel == "battery") {
         const auto& b = perf.battery;
-        draw_kpi(0.0f, 0.0f, KTMT("Current charge"), std::to_string(b.charge_percent) + "%");
         std::snprintf(buf, sizeof(buf), "%.1f W", std::abs(b.power_watts));
-        draw_kpi(108.0f, 0.0f, b.is_charging ? KTMT("Charge rate") : KTMT("Discharge rate"), buf);
+        draw_kpi_row(0.0f, {
+            {KTMT("Current charge"), std::to_string(b.charge_percent) + "%"},
+            {b.is_charging ? KTMT("Charge rate") : KTMT("Discharge rate"), buf}
+        });
         std::snprintf(buf, sizeof(buf), "%.1f%%", b.health_percent);
-        draw_kpi(0.0f, 52.0f, KTMT("Battery health"), buf);
+        std::string health_s = buf;
         std::snprintf(buf, sizeof(buf), "%.2f V", b.voltage_v);
-        draw_kpi(108.0f, 52.0f, KTMT("Current voltage"), buf);
-        draw_kpi(0.0f, 104.0f, KTMT("Estimated time remaining"), b.estimated_remaining_sec > 0 ? fmt_uptime(b.estimated_remaining_sec) : (b.ac_online ? KTMT("Plugged in") : KTMT("Calculating")));
+        draw_kpi_row(52.0f, {
+            {KTMT("Battery health"), std::move(health_s)},
+            {KTMT("Current voltage"), buf}
+        });
+        draw_kpi_row(104.0f, {
+            {KTMT("Estimated time remaining"), b.estimated_remaining_sec > 0 ? fmt_uptime(b.estimated_remaining_sec) : (b.ac_online ? KTMT("Plugged in") : KTMT("Calculating"))}
+        });
 
-        draw_spec(0, KTMT("Power status:"), b.is_charging ? KTMT("Charging") : (b.ac_online ? KTMT("Full / AC power") : KTMT("On battery")));
-        draw_spec(1, KTMT("Design capacity:"), std::to_string(b.design_capacity_mwh) + " mWh");
-        draw_spec(2, KTMT("Full charge capacity:"), std::to_string(b.full_charged_capacity_mwh) + " mWh");
-        draw_spec(3, KTMT("Remaining capacity:"), std::to_string(b.remaining_capacity_mwh) + " mWh");
-        draw_spec(4, KTMT("Cycle count:"), b.cycle_count > 0 ? std::to_string(b.cycle_count) : "-");
+        specs.push_back({KTMT("Power status:"), b.is_charging ? KTMT("Charging") : (b.ac_online ? KTMT("Full / AC power") : KTMT("On battery"))});
+        specs.push_back({KTMT("Design capacity:"), std::to_string(b.design_capacity_mwh) + " mWh"});
+        specs.push_back({KTMT("Full charge capacity:"), std::to_string(b.full_charged_capacity_mwh) + " mWh"});
+        specs.push_back({KTMT("Remaining capacity:"), std::to_string(b.remaining_capacity_mwh) + " mWh"});
+        specs.push_back({KTMT("Cycle count:"), b.cycle_count > 0 ? std::to_string(b.cycle_count) : "-"});
     } else if (sel.rfind("disk:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
         if (idx < perf.disks.size()) {
             const auto& d = perf.disks[idx];
             std::snprintf(buf, sizeof(buf), "%.0f%%", d.active_time_percent);
-            draw_kpi(0.0f, 0.0f, KTMT("Active time"), buf);
+            std::string act_s = buf;
             std::snprintf(buf, sizeof(buf), KTMT("%.1f ms"), d.avg_response_time_ms);
-            draw_kpi(100.0f, 0.0f, KTMT("Average response time"), buf);
-            draw_kpi(0.0f, 52.0f, KTMT("Read speed"), fmt_rate_mb(d.read_bytes_per_sec));
-            draw_kpi(120.0f, 52.0f, KTMT("Write speed"), fmt_rate_mb(d.write_bytes_per_sec));
+            draw_kpi_row(0.0f, {
+                {KTMT("Active time"), std::move(act_s)},
+                {KTMT("Average response time"), buf}
+            });
+            draw_kpi_row(52.0f, {
+                {KTMT("Read speed"), fmt_rate_mb(d.read_bytes_per_sec)},
+                {KTMT("Write speed"), fmt_rate_mb(d.write_bytes_per_sec)}
+            });
             if (d.temperature_c >= 0.0) {
                 std::snprintf(buf, sizeof(buf), "%.0f °C", d.temperature_c);
-                draw_kpi(0.0f, 104.0f, KTMT("Disk temperature"), buf);
+                draw_kpi_row(104.0f, {
+                    {KTMT("Disk temperature"), buf}
+                });
             }
 
-            draw_spec(0, KTMT("Capacity:"), fmt_bytes(d.capacity_bytes));
-            draw_spec(1, KTMT("Formatted:"), fmt_bytes(d.formatted_bytes));
-            draw_spec(2, KTMT("System disk:"), d.is_system_disk ? KTMT("Yes") : KTMT("No"));
-            draw_spec(3, KTMT("Page file:"), d.has_page_file ? KTMT("Yes") : KTMT("No"));
-            draw_spec(4, KTMT("Type:"), media_type_label(d.media_type));
-            draw_spec(5, KTMT("SMART status:"), d.smart_healthy ? KTMT("Healthy") : KTMT("Warning"));
+            specs.push_back({KTMT("Capacity:"), fmt_bytes(d.capacity_bytes)});
+            specs.push_back({KTMT("Formatted:"), fmt_bytes(d.formatted_bytes)});
+            specs.push_back({KTMT("System disk:"), d.is_system_disk ? KTMT("Yes") : KTMT("No")});
+            specs.push_back({KTMT("Page file:"), d.has_page_file ? KTMT("Yes") : KTMT("No")});
+            specs.push_back({KTMT("Type:"), media_type_label(d.media_type)});
+            specs.push_back({KTMT("SMART status:"), d.smart_healthy ? KTMT("Healthy") : KTMT("Warning")});
         }
     } else if (sel.rfind("net:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
         if (idx < perf.networks.size()) {
             const auto& n = perf.networks[idx];
-            draw_kpi(0.0f, 0.0f, KTMT("Send"), fmt_net_mbps(n.send_bps));
-            draw_kpi(120.0f, 0.0f, KTMT("Receive"), fmt_net_mbps(n.recv_bps));
+            draw_kpi_row(0.0f, {
+                {KTMT("Send"), fmt_net_mbps(n.send_bps)},
+                {KTMT("Receive"), fmt_net_mbps(n.recv_bps)}
+            });
 
-            int r = 0;
-            draw_spec(r++, KTMT("Adapter name:"), n.name.empty() ? "-" : n.name);
+            specs.push_back({KTMT("Adapter name:"), n.name.empty() ? "-" : n.name});
             if (!n.ssid.empty()) {
-                draw_spec(r++, "SSID:", n.ssid);
+                specs.push_back({"SSID:", n.ssid});
             }
-            draw_spec(r++, KTMT("Connection type:"), n.connection_type);
-            draw_spec(r++, KTMT("Link speed:"), fmt_net_mbps(static_cast<double>(n.link_speed_bps)));
-            draw_spec(r++, KTMT("IPv4 address:"), n.ipv4_address.empty() ? "-" : n.ipv4_address);
-            draw_spec(r++, KTMT("IPv6 address:"), n.ipv6_address.empty() ? "-" : n.ipv6_address);
+            specs.push_back({KTMT("Connection type:"), n.connection_type});
+            specs.push_back({KTMT("Link speed:"), fmt_net_mbps(static_cast<double>(n.link_speed_bps))});
+            specs.push_back({KTMT("IPv4 address:"), n.ipv4_address.empty() ? "-" : n.ipv4_address});
+            specs.push_back({KTMT("IPv6 address:"), n.ipv6_address.empty() ? "-" : n.ipv6_address});
             if (!n.ssid.empty() || n.signal_strength > 0) {
-                const float sy = static_cast<float>(r) * 20.0f;
-                ctx.draw_text(KTMT("Signal strength:"), ktui::PointF{right_x, sy}, 12.0f, muted);
-                const int bars = static_cast<int>(std::clamp((n.signal_strength + 19u) / 20u, 0u, 5u));
-                const ktui::Color bar_on = color_hex(kNetColor);
-                const ktui::Color bar_off = theme.is_dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.16f}
-                                                          : ktui::Color{0.0f, 0.0f, 0.0f, 0.16f};
-                for (int b = 0; b < 5; ++b) {
-                    const float bh = 3.0f + static_cast<float>(b) * 2.4f;
-                    const float bx = val_x + static_cast<float>(b) * 5.0f;
-                    const float by = sy + 14.0f - bh;
-                    ctx.draw_rect(ktui::Rect::from_xywh(bx, by, 3.0f, bh), (b < bars) ? bar_on : bar_off, 0.5f, 0.0f);
-                }
-                ctx.draw_text(std::to_string(n.signal_strength) + "%",
-                              ktui::PointF{val_x + 30.0f, sy}, 12.0f, primary, ktui::FontWeight::Regular, false, "", true);
+                has_signal_row = true;
+                signal_strength = n.signal_strength;
             }
         }
     } else if (const auto* g = current_gpu(state)) {
+        std::vector<KpiItem> row0;
         std::snprintf(buf, sizeof(buf), "%.0f%%", g->overall_utilization);
-        draw_kpi(0.0f, 0.0f, KTMT("Utilization"), buf);
+        row0.push_back({KTMT("Utilization"), buf});
 
         if (g->temperature_c >= 0.0) {
             std::snprintf(buf, sizeof(buf), "%.0f °C", g->temperature_c);
-            draw_kpi(82.0f, 0.0f, KTMT("GPU temperature"), buf);
+            row0.push_back({KTMT("GPU temperature"), buf});
         } else {
-            draw_kpi(82.0f, 0.0f, KTMT("GPU temperature"), KTMT("None"));
+            row0.push_back({KTMT("GPU temperature"), KTMT("None")});
         }
 
         if (g->power_watts >= 0.0) {
@@ -687,43 +887,80 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
             } else {
                 std::snprintf(buf, sizeof(buf), "%.1f W", g->power_watts);
             }
-            draw_kpi(168.0f, 0.0f, KTMT("Power"), buf);
+            row0.push_back({KTMT("Power"), buf});
         }
+        draw_kpi_row(0.0f, row0);
 
+        std::vector<KpiItem> row1;
         if (g->core_clock_mhz > 0) {
-            draw_kpi(0.0f, 52.0f, KTMT("Core clock"), std::to_string(g->core_clock_mhz) + " MHz");
+            row1.push_back({KTMT("Core clock"), std::to_string(g->core_clock_mhz) + " MHz"});
             if (g->mem_clock_mhz > 0) {
-                draw_kpi(125.0f, 52.0f, KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz");
+                row1.push_back({KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz"});
             }
         } else if (g->mem_clock_mhz > 0) {
-            draw_kpi(0.0f, 52.0f, KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz");
+            row1.push_back({KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz"});
         } else {
             const uint64_t total_vram_used = g->dedicated_used_bytes + g->shared_used_bytes;
             const uint64_t total_vram_cap = g->dedicated_total_bytes + g->shared_total_bytes;
-            draw_kpi(0.0f, 52.0f, KTMT("GPU memory"),
-                     fmt_bytes(total_vram_used) + "/" + fmt_bytes(total_vram_cap));
+            row1.push_back({KTMT("GPU memory"), fmt_bytes(total_vram_used) + "/" + fmt_bytes(total_vram_cap)});
         }
-        draw_kpi(0.0f, 104.0f, KTMT("Dedicated / shared VRAM"),
-                 fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes) +
-                 "  |  " + fmt_bytes(g->shared_used_bytes) + "/" + fmt_bytes(g->shared_total_bytes));
+        draw_kpi_row(52.0f, row1);
 
-        int r = 0;
-        draw_spec(r++, KTMT("Driver version:"), g->driver_version.empty() ? "-" : g->driver_version);
-        if (!g->driver_date.empty()) draw_spec(r++, KTMT("Driver date:"), g->driver_date);
-        draw_spec(r++, KTMT("DirectX version:"), g->directx_version.empty() ? "DirectX 12" : g->directx_version);
-        if (!g->physical_location.empty()) draw_spec(r++, KTMT("Physical location:"), g->physical_location);
-        if (!g->power_source.empty()) draw_spec(r++, KTMT("Power source:"), g->power_source);
+        draw_kpi_row(104.0f, {
+            {KTMT("Dedicated / shared VRAM"),
+             fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes) +
+             "  |  " + fmt_bytes(g->shared_used_bytes) + "/" + fmt_bytes(g->shared_total_bytes)}
+        });
+
+        specs.push_back({KTMT("Driver version:"), g->driver_version.empty() ? "-" : g->driver_version});
+        if (!g->driver_date.empty()) specs.push_back({KTMT("Driver date:"), g->driver_date});
+        specs.push_back({KTMT("DirectX version:"), g->directx_version.empty() ? "DirectX 12" : g->directx_version});
+        if (!g->physical_location.empty()) specs.push_back({KTMT("Physical location:"), g->physical_location});
+        if (!g->power_source.empty()) specs.push_back({KTMT("Power source:"), g->power_source});
         if (g->power_limit_watts > 0.0) {
             std::snprintf(buf, sizeof(buf), "%.0f W", g->power_limit_watts);
-            draw_spec(r++, KTMT("Power limit:"), buf);
+            specs.push_back({KTMT("Power limit:"), buf});
         }
         if (g->max_temp_c > 0.0) {
             std::snprintf(buf, sizeof(buf), "%.0f °C", g->max_temp_c);
-            draw_spec(r++, KTMT("Max temperature:"), buf);
+            specs.push_back({KTMT("Max temperature:"), buf});
         }
         if (g->max_core_clock_mhz > 0) {
-            draw_spec(r++, KTMT("Max core clock:"), std::to_string(g->max_core_clock_mhz) + " MHz");
+            specs.push_back({KTMT("Max core clock:"), std::to_string(g->max_core_clock_mhz) + " MHz"});
         }
+    }
+
+    // Dynamically measure spec keys so long English / European labels never collide with values or left KPIs
+    float max_key_w = 88.0f;
+    for (const auto& sp : specs) {
+        max_key_w = std::max(max_key_w, ktui::TextMeasure::measure_width(sp.key, 12.0f));
+    }
+    if (has_signal_row) {
+        max_key_w = std::max(max_key_w, ktui::TextMeasure::measure_width(KTMT("Signal strength:"), 12.0f));
+    }
+    const float right_x = std::max(left_max_x + 28.0f, std::clamp(sz.x * 0.45f, 270.0f, 380.0f));
+    const float val_x = right_x + max_key_w + 14.0f;
+
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const float y = static_cast<float>(i) * 20.0f;
+        ctx.draw_text(specs[i].key, ktui::PointF{right_x, y}, 12.0f, muted);
+        ctx.draw_text(specs[i].val, ktui::PointF{val_x, y}, 12.0f, primary, ktui::FontWeight::Regular, false, "", true);
+    }
+    if (has_signal_row) {
+        const float sy = static_cast<float>(specs.size()) * 20.0f;
+        ctx.draw_text(KTMT("Signal strength:"), ktui::PointF{right_x, sy}, 12.0f, muted);
+        const int bars = static_cast<int>(std::clamp((signal_strength + 19u) / 20u, 0u, 5u));
+        const ktui::Color bar_on = color_hex(kNetColor);
+        const ktui::Color bar_off = theme.is_dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.16f}
+                                                  : ktui::Color{0.0f, 0.0f, 0.0f, 0.16f};
+        for (int b = 0; b < 5; ++b) {
+            const float bh = 3.0f + static_cast<float>(b) * 2.4f;
+            const float bx = val_x + static_cast<float>(b) * 5.0f;
+            const float by = sy + 14.0f - bh;
+            ctx.draw_rect(ktui::Rect::from_xywh(bx, by, 3.0f, bh), (b < bars) ? bar_on : bar_off, 0.5f, 0.0f);
+        }
+        ctx.draw_text(std::to_string(signal_strength) + "%",
+                      ktui::PointF{val_x + 30.0f, sy}, 12.0f, primary, ktui::FontWeight::Regular, false, "", true);
     }
 }
 
@@ -737,42 +974,41 @@ bool is_single_chart_mode(const std::string& sel, bool logical_cores) {
 ktui::WidgetPtr build_performance_page(UiAppState& state) {
     auto last_card_click_key = std::make_shared<std::string>();
     auto last_card_click_ts = std::make_shared<std::chrono::steady_clock::time_point>();
-    auto make_device_card = [&state, last_card_click_key, last_card_click_ts](std::string key, std::string title, uint32_t accent_rgb,
+    const int density = std::clamp(state.ui_density.get(), 0, 2);
+    const float mini_w = (density == 0) ? 48.0f : ((density == 2) ? 62.0f : 56.0f);
+    const float mini_h = (density == 0) ? 32.0f : ((density == 2) ? 44.0f : 40.0f);
+    const float card_pad_v = (density == 0) ? 4.0f : ((density == 2) ? 8.0f : 6.0f);
+    const float card_pad_h = (density == 0) ? 6.0f : ((density == 2) ? 10.0f : 8.0f);
+    const float card_gap = (density == 0) ? 1.0f : ((density == 2) ? 4.0f : 2.0f);
+
+    auto make_device_card = [&state, last_card_click_key, last_card_click_ts, mini_w, mini_h, card_pad_v, card_pad_h](std::string key, std::string title, uint32_t accent_rgb,
                                 std::function<std::vector<float>(const ktm::PerformanceSnapshot&)> hist_fn,
                                 std::function<std::string(const ktm::PerformanceSnapshot&)> line1_fn,
                                 std::function<std::string(const ktm::PerformanceSnapshot&)> line2_fn) -> ktui::WidgetPtr {
         const bool is_net_card = (key.rfind("net:", 0) == 0);
-        auto sync_mini = [&state, accent_rgb, hist_fn, is_net_card](ktui::RenderChart& ch) {
-            if (!state.snapshot) return;
-            auto vals = hist_fn(state.snapshot->performance);
-            float max_v = is_net_card ? 10.0f : 100.0f;
-            for (float v : vals) {
-                if (v > max_v) max_v = is_net_card ? (v * 1.15f) : v;
-            }
-            ch.set_y_range(0.0f, max_v);
-            ch.set_series_immediate({
-                ktui::ChartSeries("")
-                    .color(color_hex(accent_rgb))
-                    .fill_area(true)
-                    .values(std::move(vals))
-            });
-        };
         return ktui::ContextMenuArea {
             ktui::Box {
                 ktui::HStack {
-                    ktui::Chart(ktui::ChartType::Waveform)
-                        .width(56.0f)
-                        .height(40.0f)
-                        .compact(true)
-                        .corner_radius(0.0f)
-                        .y_range(0.0f, 100.0f)
-                        .show_grid(false)
-                        .show_legend(false)
-                        .show_tooltip(false)
-                        .live(false)
-                        .bind(state.rev, [sync_mini](ktui::RenderChart& ch, uint64_t) {
-                            sync_mini(ch);
-                        }),
+                    ktui::Canvas([&state, accent_rgb, hist_fn, is_net_card](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                        std::vector<float> vals(60, 0.0f);
+                        float max_v = is_net_card ? 10.0f : 100.0f;
+                        if (state.snapshot) {
+                            vals = hist_fn(state.snapshot->performance);
+                            for (float v : vals) {
+                                if (v > max_v) max_v = is_net_card ? (v * 1.15f) : v;
+                            }
+                        }
+                        std::vector<VectorSeries> series{{std::move(vals), accent_rgb, 1.05f, true, false}};
+                        draw_win11_waveform(ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
+                                            series, max_v, accent_rgb, ktui::ThemeContext::current().is_dark, 0, 0, 0.0f);
+                    })
+                    .width(mini_w)
+                    .height(mini_h)
+                    .corner_radius(0.0f)
+                    .border_width(0.0f)
+                    .background_color(ktui::Color::transparent())
+                    .border_color(ktui::Color::transparent())
+                    .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); }),
 
                     ktui::Expanded {
                         ktui::VStack {
@@ -805,7 +1041,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 .align_items(ktui::AlignItems::Center)
             }
             .corner_radius(4.0f)
-            .padding(6.0f, 8.0f)
+            .padding(card_pad_v, card_pad_h)
             .pointer_reveal(true)
             .bind(state.perf_selected, [key](ktui::RenderDecoratedBox& b, const std::string& cur) {
                 const bool dark = ktui::ThemeContext::current().is_dark;
@@ -834,19 +1070,17 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         .items_builder([&state, key]() -> std::vector<ktui::MenuFlyoutItem> {
             state.perf_selected.set(key);
             const int sm = state.perf_summary_mode.get();
-            const int sp = state.update_speed_idx.get();
             return {
-                make_inline_action_row({
-                    {KTMT("Summary view (left list)"), menu_icons::kViewMode, [&state]() { toggle_perf_summary_view(state, 1); }, false, false, sm == 1},
-                    {KTMT("Graph summary view (right chart)"), menu_icons::kChart, [&state]() { toggle_perf_summary_view(state, 2); }, false, false, sm == 2}
-                }),
+                ktui::MenuFlyoutItem(KTMT("Summary view (left list)"))
+                    .is_checkable(true)
+                    .checked(sm == 1)
+                    .on_click([&state]() { toggle_perf_summary_view(state, 1); }),
+                ktui::MenuFlyoutItem(KTMT("Graph summary view (right chart)"))
+                    .is_checkable(true)
+                    .checked(sm == 2)
+                    .on_click([&state]() { toggle_perf_summary_view(state, 2); }),
                 ktui::MenuFlyoutItem::separator(),
-                make_compact_choice_row({
-                    {KTMT("High"), "", [&state]() { apply_update_speed(state, 0); }, false, false, sp == 0},
-                    {KTMT("Normal"), "", [&state]() { apply_update_speed(state, 1); }, false, false, sp == 1},
-                    {KTMT("Low"), "", [&state]() { apply_update_speed(state, 2); }, false, false, sp == 2},
-                    {KTMT("Paused"), "", [&state]() { apply_update_speed(state, 3); }, false, false, sp == 3}
-                })
+                make_update_speed_submenu(state)
             };
         });
     };
@@ -863,7 +1097,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                (p.battery.present ? "1" : "0");
     };
 
-    auto build_sidebar_stack = [&state, make_device_card]() -> ktui::WidgetPtr {
+    auto build_sidebar_stack = [&state, make_device_card, card_gap]() -> ktui::WidgetPtr {
         std::vector<ktui::WidgetPtr> sidebar_items;
         sidebar_items.push_back(make_device_card(
             "cpu", "CPU", kCpuColor,
@@ -987,7 +1221,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
 
         return ktui::VStack(std::move(sidebar_items))
             .align_items(ktui::AlignItems::Stretch)
-            .spacing(2.0f);
+            .spacing(card_gap);
     };
 
     auto last_dev_sig = std::make_shared<std::string>(
@@ -1012,41 +1246,60 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     }.reserve_scrollbar_space(true);
 
     auto make_gpu_engine_chart = [&](size_t slot) -> ktui::WidgetPtr {
+        const auto muted = ktui::ThemeContext::current().colors.text_secondary;
+        auto slot_title = [&state, slot]() -> std::string {
+            static constexpr const char* kFallbackNames[8] = {
+                "3D", "Copy", "Overlay", "Video Decode", "Security", "Video Encode", "Video Processing", "VR"
+            };
+            if (const auto* g = current_gpu(state)) {
+                if (const auto* eng = resolve_gpu_slot_engine(state, *g, slot)) {
+                    return eng->name;
+                }
+            }
+            return kFallbackNames[slot % 8];
+        };
         return ktui::Expanded {
             ktui::ContextMenuArea {
-                ktui::Chart(ktui::ChartType::Waveform)
-                    .height(-1.0f)
-                    .y_range(0.0f, 100.0f)
-                    .show_grid(false)
-                    .show_legend(false)
-                    .show_tooltip(true)
-                    .title_font_size(11.0f)
-                    .live(false)
-                    .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                        if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0) {
-                            ch.set_stream_scroll_phase(phase);
-                        }
-                    })
-                    .bind(state.rev, [&state, slot](ktui::RenderChart& ch, uint64_t) {
-                        if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0) {
-                            sync_gpu_engine_chart(ch, state, slot);
-                        }
-                    })
-                    .bind(state.perf_selected, [&state, slot](ktui::RenderChart& ch, const std::string&) {
-                        sync_gpu_engine_chart(ch, state, slot);
-                    })
-                    .bind(state.gpu_slots_rev, [&state, slot](ktui::RenderChart& ch, uint64_t) {
-                        sync_gpu_engine_chart(ch, state, slot);
-                    })
+                ktui::VStack {
+                    ktui::HStack {
+                        ktui::Text(slot_title())
+                            .font_size(11.0f)
+                            .color(muted)
+                            .bind(state.perf_selected, [slot_title](ktui::RenderText& t, const std::string&) { t.set_text(slot_title()); })
+                            .bind(state.gpu_slots_rev, [slot_title](ktui::RenderText& t, uint64_t) { t.set_text(slot_title()); })
+                            .bind(state.rev, [slot_title](ktui::RenderText& t, uint64_t) { t.set_text(slot_title()); }),
+                        ktui::Spacer(),
+                        ktui::Text("100%").font_size(11.0f).color(muted).tabular_nums(true)
+                    }.align_items(ktui::AlignItems::Center),
+                    ktui::Expanded {
+                        ktui::Canvas([&state, slot](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                            paint_gpu_engine_chart(state, slot, ctx, sz);
+                        })
+                        .height(-1.0f)
+                        .corner_radius(0.0f)
+                        .border_width(0.0f)
+                        .background_color(ktui::Color::transparent())
+                        .border_color(ktui::Color::transparent())
+                        .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                            if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0) {
+                                c.mark_needs_paint();
+                            }
+                        })
+                        .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                            if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0) {
+                                c.mark_needs_paint();
+                            }
+                        })
+                        .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
+                        .bind(state.gpu_slots_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
+                    }
+                }
+                .align_items(ktui::AlignItems::Stretch)
+                .spacing(2.0f)
             }
             .items_builder([&state, slot]() -> std::vector<ktui::MenuFlyoutItem> {
                 std::vector<ktui::MenuFlyoutItem> items;
                 const int vm = state.gpu_view_mode.get();
-                items.push_back(make_compact_choice_row({
-                    {KTMT("Grid"), "", [&state]() { state.gpu_view_mode.set(0); }, false, false, vm == 0},
-                    {KTMT("Focus"), "", [&state]() { state.gpu_view_mode.set(1); }, false, false, vm == 1},
-                    {KTMT("List"), "", [&state]() { state.gpu_view_mode.set(2); }, false, false, vm == 2}
-                }));
                 if (const auto* g = current_gpu(state)) {
                     std::vector<ktui::MenuFlyoutItem> eng_items;
                     const auto* cur = resolve_gpu_slot_engine(state, *g, slot);
@@ -1065,12 +1318,18 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                                 }));
                     }
                     if (!eng_items.empty()) {
-                        items.push_back(ktui::MenuFlyoutItem::separator());
                         items.push_back(ktui::MenuFlyoutItem(KTMT("Switch engine for this slot"))
                             .svg(menu_icons::kChip)
                             .sub_items(std::move(eng_items)));
                     }
                 }
+                items.push_back(ktui::MenuFlyoutItem(KTMT("View mode"))
+                    .svg(menu_icons::kViewMode)
+                    .sub_items({
+                        ktui::MenuFlyoutItem(KTMT("Grid")).radio(true).checked(vm == 0).on_click([&state]() { state.gpu_view_mode.set(0); }),
+                        ktui::MenuFlyoutItem(KTMT("Focus")).radio(true).checked(vm == 1).on_click([&state]() { state.gpu_view_mode.set(1); }),
+                        ktui::MenuFlyoutItem(KTMT("List")).radio(true).checked(vm == 2).on_click([&state]() { state.gpu_view_mode.set(2); })
+                    }));
                 items.push_back(ktui::MenuFlyoutItem::separator());
                 items.push_back(ktui::MenuFlyoutItem(KTMT("Open Resource Monitor"))
                     .svg(menu_icons::kMonitor)
@@ -1082,32 +1341,58 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         };
     };
 
-    // Layer 1: Single built-in Chart with 24 FPS smooth scrolling (CPU overall, Disk, Network, Battery)
+    const auto muted_lbl = ktui::ThemeContext::current().colors.text_secondary;
+
+    // Layer 1: Single Win11-style borderless-card Chart (CPU overall, Network, Battery)
     auto layer_single_chart = ktui::Visibility {
-        ktui::Chart(ktui::ChartType::Waveform)
-            .title(KTMT("% utilization (60 s)"))
-            .height(-1.0f)
-            .y_range(0.0f, 100.0f)
-            .show_grid(true)
-            .show_legend(true)
-            .show_tooltip(true)
-            .live(false)
-            .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                if (is_single_chart_mode(state.perf_selected.get(), state.cpu_show_logical_cores.get())) {
-                    ch.set_stream_scroll_phase(phase);
-                }
-            })
-            .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                if (is_single_chart_mode(state.perf_selected.get(), state.cpu_show_logical_cores.get())) {
-                    sync_single_chart(ch, state);
-                }
-            })
-            .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
-                sync_single_chart(ch, state);
-            })
-            .bind(state.cpu_show_kernel_times, [&state](ktui::RenderChart& ch, bool) {
-                sync_single_chart(ch, state);
-            })
+        ktui::VStack {
+            ktui::HStack {
+                ktui::Text(single_chart_top_left(state))
+                    .font_size(11.5f)
+                    .color(muted_lbl)
+                    .bind(state.perf_selected, [&state](ktui::RenderText& t, const std::string&) {
+                        t.set_text(single_chart_top_left(state));
+                    }),
+                ktui::Spacer(),
+                ktui::Text(single_chart_top_right(state))
+                    .font_size(11.5f)
+                    .color(muted_lbl)
+                    .tabular_nums(true)
+                    .bind(state.perf_selected, [&state](ktui::RenderText& t, const std::string&) {
+                        t.set_text(single_chart_top_right(state));
+                    })
+                    .bind(state.rev, [&state](ktui::RenderText& t, uint64_t) {
+                        if (state.perf_selected.get().rfind("net:", 0) == 0) {
+                            t.set_text(single_chart_top_right(state));
+                        }
+                    })
+            }.align_items(ktui::AlignItems::Center),
+            ktui::Expanded {
+                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                    paint_single_chart(state, ctx, sz);
+                })
+                .height(-1.0f)
+                .corner_radius(0.0f)
+                .border_width(0.0f)
+                .background_color(ktui::Color::transparent())
+                .border_color(ktui::Color::transparent())
+                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                    if (is_single_chart_mode(state.perf_selected.get(), state.cpu_show_logical_cores.get())) {
+                        c.mark_needs_paint();
+                    }
+                })
+                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                    if (is_single_chart_mode(state.perf_selected.get(), state.cpu_show_logical_cores.get())) {
+                        c.mark_needs_paint();
+                    }
+                })
+                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
+                .bind(state.cpu_show_kernel_times, [](ktui::RenderCanvas& c, bool) { c.mark_needs_paint(); })
+            },
+            make_time_axis_row()
+        }
+        .align_items(ktui::AlignItems::Stretch)
+        .spacing(3.0f)
     }
     .visible(true)
     .bind(state.perf_selected, [&state](ktui::RenderVisibility& v, const std::string& sel) {
@@ -1117,100 +1402,38 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         v.set_visible(is_single_chart_mode(state.perf_selected.get(), lc));
     });
 
-    // Layer 2: CPU Logical Processors full grid — 100% native ktui::Chart controls
-    const size_t logical_cores = std::clamp<size_t>(
-        (state.snapshot && state.snapshot->performance.cpu.logical_processors > 0)
-            ? static_cast<size_t>(state.snapshot->performance.cpu.logical_processors)
-            : static_cast<size_t>(std::max(1u, std::thread::hardware_concurrency())),
-        1, 64);
-    const size_t cpu_grid_cols = (logical_cores <= 4) ? 2 : ((logical_cores <= 16) ? 4 : ((logical_cores <= 20) ? 5 : 8));
-    const size_t cpu_grid_rows = (logical_cores + cpu_grid_cols - 1) / cpu_grid_cols;
-
-    auto sync_cpu_core_chart = [&state](ktui::RenderChart& ch, size_t core_idx) {
-        if (!state.snapshot) return;
-        const auto& cpu = state.snapshot->performance.cpu;
-        if (core_idx >= cpu.per_core_history.size()) return;
-        const double pct = (core_idx < cpu.per_core_utilization.size()) ? cpu.per_core_utilization[core_idx] : 0.0;
-        char tbuf[32]{};
-        std::snprintf(tbuf, sizeof(tbuf), "CPU %zu  %.0f%%", core_idx, pct);
-        ch.set_title(tbuf);
-        ch.set_y_range(0.0f, 100.0f);
-
-        std::vector<ktui::ChartSeries> series;
-        series.push_back(
-            ktui::ChartSeries(KTMT("Total utilization"))
-                .color(color_hex(kCpuColor))
-                .stroke_width(1.0f)
-                .fill_area(true)
-                .values(pad_history_60(cpu.per_core_history[core_idx]))
-        );
-
-        if (state.cpu_show_kernel_times.get() && core_idx < cpu.per_core_kernel_history.size()) {
-            series.push_back(
-                ktui::ChartSeries(KTMT("Kernel time"))
-                    .color(ktui::Color{0.92f, 0.34f, 0.24f, 0.92f})
-                    .stroke_width(1.1f)
-                    .dashed(true)
-                    .dash_length(4.0f)
-                    .dash_gap(3.0f)
-                    .fill_area(true)
-                    .values(pad_history_60(cpu.per_core_kernel_history[core_idx]))
-            );
-        }
-        ch.set_series_immediate(std::move(series));
-    };
-
-    std::vector<ktui::WidgetPtr> cpu_row_widgets;
-    cpu_row_widgets.reserve(cpu_grid_rows);
-    for (size_t r = 0; r < cpu_grid_rows; ++r) {
-        std::vector<ktui::WidgetPtr> row_cells;
-        row_cells.reserve(cpu_grid_cols);
-        for (size_t c = 0; c < cpu_grid_cols; ++c) {
-            const size_t core_idx = r * cpu_grid_cols + c;
-            if (core_idx < logical_cores) {
-                row_cells.push_back(
-                    ktui::Expanded {
-                        ktui::Chart(ktui::ChartType::Waveform)
-                            .title("CPU " + std::to_string(core_idx))
-                            .height(-1.0f)
-                            .y_range(0.0f, 100.0f)
-                            .show_grid(false)
-                            .show_legend(false)
-                            .show_tooltip(true)
-                            .title_font_size(11.0f)
-                            .live(false)
-                            .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                                if (state.perf_selected.get() == "cpu" && state.cpu_show_logical_cores.get()) {
-                                    ch.set_stream_scroll_phase(phase);
-                                }
-                            })
-                            .bind(state.rev, [&state, sync_cpu_core_chart, core_idx](ktui::RenderChart& ch, uint64_t) {
-                                if (state.perf_selected.get() == "cpu" && state.cpu_show_logical_cores.get()) {
-                                    sync_cpu_core_chart(ch, core_idx);
-                                }
-                            })
-                            .bind(state.cpu_show_kernel_times, [sync_cpu_core_chart, core_idx](ktui::RenderChart& ch, bool) {
-                                sync_cpu_core_chart(ch, core_idx);
-                            })
-                    }
-                );
-            } else {
-                row_cells.push_back(ktui::Expanded { ktui::Box{} });
-            }
-        }
-        cpu_row_widgets.push_back(
-            ktui::Expanded {
-                ktui::HStack(std::move(row_cells))
-                    .spacing(6.0f)
-                    .align_items(ktui::AlignItems::Stretch)
-            }
-        );
-    }
-
+    // Layer 2: CPU Logical Processors full grid — single zero-atlas GPU vector Canvas (1:1 Win11 Task Manager)
     auto layer_cpu_cores = ktui::Visibility {
-        ktui::VStack(std::move(cpu_row_widgets))
-            .spacing(6.0f)
-            .align_items(ktui::AlignItems::Stretch)
+        ktui::VStack {
+            ktui::HStack {
+                ktui::Text(KTMT("Utilization % over 60 s")).font_size(11.5f).color(muted_lbl),
+                ktui::Spacer(),
+                ktui::Text("100%").font_size(11.5f).color(muted_lbl).tabular_nums(true)
+            }.align_items(ktui::AlignItems::Center),
+            ktui::Expanded {
+                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                    paint_cpu_logical_grid(state, ctx, sz);
+                })
+                .height(-1.0f)
+                .corner_radius(0.0f)
+                .border_width(0.0f)
+                .background_color(ktui::Color::transparent())
+                .border_color(ktui::Color::transparent())
+                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                    if (state.perf_selected.get() == "cpu" && state.cpu_show_logical_cores.get()) {
+                        c.mark_needs_paint();
+                    }
+                })
+                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                    if (state.perf_selected.get() == "cpu" && state.cpu_show_logical_cores.get()) {
+                        c.mark_needs_paint();
+                    }
+                })
+                .bind(state.cpu_show_kernel_times, [](ktui::RenderCanvas& c, bool) { c.mark_needs_paint(); })
+            }
+        }
+        .spacing(4.0f)
+        .align_items(ktui::AlignItems::Stretch)
     }
     .visible(false)
     .bind(state.perf_selected, [&state](ktui::RenderVisibility& v, const std::string& sel) {
@@ -1220,36 +1443,43 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         v.set_visible(state.perf_selected.get() == "cpu" && lc);
     });
 
-    // Layer 3: Memory built-in Chart (60 FPS smooth) + Memory Composition Bar
+    // Layer 3: Memory Win11-style Chart + Memory Composition Bar
+    auto mem_total_label = [&state]() -> std::string {
+        return state.snapshot ? fmt_bytes(state.snapshot->performance.memory.total_physical_bytes) : "100%";
+    };
     auto layer_memory = ktui::Visibility {
         ktui::VStack {
+            ktui::HStack {
+                ktui::Text(KTMT("Memory usage")).font_size(11.5f).color(muted_lbl),
+                ktui::Spacer(),
+                ktui::Text(mem_total_label())
+                    .font_size(11.5f)
+                    .color(muted_lbl)
+                    .tabular_nums(true)
+                    .bind(state.rev, [mem_total_label](ktui::RenderText& t, uint64_t) { t.set_text(mem_total_label()); })
+            }.align_items(ktui::AlignItems::Center),
             ktui::Expanded {
-                ktui::Chart(ktui::ChartType::Waveform)
-                    .title(KTMT("Memory usage"))
-                    .height(-1.0f)
-                    .y_range(0.0f, 100.0f)
-                    .show_grid(true)
-                    .show_legend(true)
-                    .show_tooltip(true)
-                    .live(false)
-                    .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                        if (state.perf_selected.get() == "mem") {
-                            ch.set_stream_scroll_phase(phase);
-                        }
-                    })
-                    .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                        if (state.perf_selected.get() == "mem") {
-                            sync_mem_chart(ch, state);
-                        }
-                    })
-                    .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
-                        sync_mem_chart(ch, state);
-                    })
+                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                    paint_mem_chart(state, ctx, sz);
+                })
+                .height(-1.0f)
+                .corner_radius(0.0f)
+                .border_width(0.0f)
+                .background_color(ktui::Color::transparent())
+                .border_color(ktui::Color::transparent())
+                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                    if (state.perf_selected.get() == "mem") c.mark_needs_paint();
+                })
+                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                    if (state.perf_selected.get() == "mem") c.mark_needs_paint();
+                })
+                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
             },
+            make_time_axis_row(),
             ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
                 paint_memory_composition_bar(state, ctx, sz);
             })
-            .height(50.0f)
+            .height(48.0f)
             .corner_radius(0.0f)
             .border_width(0.0f)
             .background_color(ktui::Color::transparent())
@@ -1257,7 +1487,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
         }
         .align_items(ktui::AlignItems::Stretch)
-        .spacing(8.0f)
+        .spacing(4.0f)
     }
     .visible(false)
     .bind(state.perf_selected, [](ktui::RenderVisibility& v, const std::string& sel) {
@@ -1267,54 +1497,64 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     // Layer 3b: Disk (Top: Active Time %, Bottom: Disk Transfer Rate Read/Write) — 1:1 with Win11 Task Manager
     auto layer_disk = ktui::Visibility {
         ktui::VStack {
+            ktui::HStack {
+                ktui::Text(KTMT("Active time")).font_size(11.5f).color(muted_lbl),
+                ktui::Spacer(),
+                ktui::Text("100%").font_size(11.5f).color(muted_lbl).tabular_nums(true)
+            }.align_items(ktui::AlignItems::Center),
             ktui::Expanded {
-                ktui::Chart(ktui::ChartType::Waveform)
-                    .title(KTMT("Active time % (60 s)"))
-                    .height(-1.0f)
-                    .y_range(0.0f, 100.0f)
-                    .show_grid(true)
-                    .show_legend(true)
-                    .show_tooltip(true)
-                    .live(false)
-                    .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                        if (state.perf_selected.get().rfind("disk:", 0) == 0) {
-                            ch.set_stream_scroll_phase(phase);
-                        }
-                    })
-                    .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                        if (state.perf_selected.get().rfind("disk:", 0) == 0) {
-                            sync_disk_active_chart(ch, state);
-                        }
-                    })
-                    .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
-                        sync_disk_active_chart(ch, state);
-                    })
+                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                    paint_disk_active_chart(state, ctx, sz);
+                })
+                .height(-1.0f)
+                .corner_radius(0.0f)
+                .border_width(0.0f)
+                .background_color(ktui::Color::transparent())
+                .border_color(ktui::Color::transparent())
+                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                    if (state.perf_selected.get().rfind("disk:", 0) == 0) c.mark_needs_paint();
+                })
+                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                    if (state.perf_selected.get().rfind("disk:", 0) == 0) c.mark_needs_paint();
+                })
+                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
             },
-            ktui::Chart(ktui::ChartType::Waveform)
-                .title(KTMT("Disk transfer rate"))
-                .height(96.0f)
-                .y_range(0.0f, 100.0f)
-                .show_grid(false)
-                .show_legend(true)
-                .show_tooltip(true)
-                .title_font_size(11.0f)
-                .live(false)
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                    if (state.perf_selected.get().rfind("disk:", 0) == 0) {
-                        ch.set_stream_scroll_phase(phase);
-                    }
-                })
-                .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                    if (state.perf_selected.get().rfind("disk:", 0) == 0) {
-                        sync_disk_transfer_chart(ch, state);
-                    }
-                })
-                .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
-                    sync_disk_transfer_chart(ch, state);
-                })
+            make_time_axis_row(),
+            ktui::HStack {
+                ktui::Text(KTMT("Disk transfer rate")).font_size(11.5f).color(muted_lbl),
+                ktui::Spacer(),
+                ktui::Text(disk_transfer_top_right(state))
+                    .font_size(11.5f)
+                    .color(muted_lbl)
+                    .tabular_nums(true)
+                    .bind(state.rev, [&state](ktui::RenderText& t, uint64_t) {
+                        if (state.perf_selected.get().rfind("disk:", 0) == 0) {
+                            t.set_text(disk_transfer_top_right(state));
+                        }
+                    })
+                    .bind(state.perf_selected, [&state](ktui::RenderText& t, const std::string&) {
+                        t.set_text(disk_transfer_top_right(state));
+                    })
+            }.align_items(ktui::AlignItems::Center),
+            ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                paint_disk_transfer_chart(state, ctx, sz);
+            })
+            .height(82.0f)
+            .corner_radius(0.0f)
+            .border_width(0.0f)
+            .background_color(ktui::Color::transparent())
+            .border_color(ktui::Color::transparent())
+            .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                if (state.perf_selected.get().rfind("disk:", 0) == 0) c.mark_needs_paint();
+            })
+            .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                if (state.perf_selected.get().rfind("disk:", 0) == 0) c.mark_needs_paint();
+            })
+            .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); }),
+            make_time_axis_row()
         }
         .align_items(ktui::AlignItems::Stretch)
-        .spacing(8.0f)
+        .spacing(3.0f)
     }
     .visible(false)
     .bind(state.perf_selected, [](ktui::RenderVisibility& v, const std::string& sel) {
@@ -1347,26 +1587,52 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     .visible(true)
     .bind(state.gpu_view_mode, [](ktui::RenderVisibility& v, int m) { v.set_visible(m == 0); });
 
+    auto gpu_focus_title_fn = [&state]() -> std::string {
+        const auto* g = current_gpu(state);
+        if (!g) return "3D";
+        std::string wanted = state.gpu_focus_engine.get();
+        for (const auto& e : g->engines) {
+            if (e.name == wanted) return e.name;
+        }
+        return !g->engines.empty() ? g->engines[0].name : "3D";
+    };
     auto gpu_engine_focus = ktui::Visibility {
-        ktui::Chart(ktui::ChartType::Waveform)
-            .height(-1.0f)
-            .y_range(0.0f, 100.0f)
-            .show_grid(true)
-            .show_legend(true)
-            .show_tooltip(true)
-            .live(false)
-            .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1) {
-                    ch.set_stream_scroll_phase(phase);
-                }
-            })
-            .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1) {
-                    sync_gpu_focus_chart(ch, state);
-                }
-            })
-            .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) { sync_gpu_focus_chart(ch, state); })
-            .bind(state.gpu_focus_engine, [&state](ktui::RenderChart& ch, const std::string&) { sync_gpu_focus_chart(ch, state); })
+        ktui::VStack {
+            ktui::HStack {
+                ktui::Text(gpu_focus_title_fn())
+                    .font_size(11.5f)
+                    .color(muted_lbl)
+                    .bind(state.perf_selected, [gpu_focus_title_fn](ktui::RenderText& t, const std::string&) { t.set_text(gpu_focus_title_fn()); })
+                    .bind(state.gpu_focus_engine, [gpu_focus_title_fn](ktui::RenderText& t, const std::string&) { t.set_text(gpu_focus_title_fn()); }),
+                ktui::Spacer(),
+                ktui::Text("100%").font_size(11.5f).color(muted_lbl).tabular_nums(true)
+            }.align_items(ktui::AlignItems::Center),
+            ktui::Expanded {
+                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                    paint_gpu_focus_chart(state, ctx, sz);
+                })
+                .height(-1.0f)
+                .corner_radius(0.0f)
+                .border_width(0.0f)
+                .background_color(ktui::Color::transparent())
+                .border_color(ktui::Color::transparent())
+                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                    if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1) {
+                        c.mark_needs_paint();
+                    }
+                })
+                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                    if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1) {
+                        c.mark_needs_paint();
+                    }
+                })
+                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
+                .bind(state.gpu_focus_engine, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
+            },
+            make_time_axis_row()
+        }
+        .align_items(ktui::AlignItems::Stretch)
+        .spacing(3.0f)
     }
     .visible(false)
     .bind(state.gpu_view_mode, [](ktui::RenderVisibility& v, int m) { v.set_visible(m == 1); });
@@ -1385,6 +1651,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     .visible(false)
     .bind(state.gpu_view_mode, [](ktui::RenderVisibility& v, int m) { v.set_visible(m == 2); });
 
+    auto gpu_vram_cap_label = [&state](bool dedicated) -> std::string {
+        const auto* g = current_gpu(state);
+        if (!g) return "100%";
+        const uint64_t cap = dedicated ? g->dedicated_total_bytes : g->shared_total_bytes;
+        return (cap > 0) ? fmt_bytes(cap) : "100%";
+    };
+
     auto layer_gpu = ktui::Visibility {
         ktui::VStack {
             ktui::Expanded {
@@ -1394,50 +1667,64 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     std::move(gpu_engine_list)
                 }.fit(ktui::StackFit::Expand)
             },
-            ktui::Chart(ktui::ChartType::Waveform)
-                .title(KTMT("Dedicated GPU memory"))
-                .height(74.0f)
-                .y_range(0.0f, 100.0f)
-                .show_grid(false)
-                .show_legend(true)
-                .show_tooltip(true)
-                .title_font_size(11.0f)
-                .live(false)
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) {
-                        ch.set_stream_scroll_phase(phase);
-                    }
+            ktui::VStack {
+                ktui::HStack {
+                    ktui::Text(KTMT("Dedicated GPU memory")).font_size(11.0f).color(muted_lbl),
+                    ktui::Spacer(),
+                    ktui::Text(gpu_vram_cap_label(true))
+                        .font_size(11.0f)
+                        .color(muted_lbl)
+                        .tabular_nums(true)
+                        .bind(state.perf_selected, [gpu_vram_cap_label](ktui::RenderText& t, const std::string&) { t.set_text(gpu_vram_cap_label(true)); })
+                        .bind(state.rev, [gpu_vram_cap_label](ktui::RenderText& t, uint64_t) { t.set_text(gpu_vram_cap_label(true)); })
+                }.align_items(ktui::AlignItems::Center),
+                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                    paint_gpu_mem_single_chart(state, true, ctx, sz);
                 })
-                .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) {
-                        sync_gpu_mem_single_chart(ch, state, true);
-                    }
+                .height(58.0f)
+                .corner_radius(0.0f)
+                .border_width(0.0f)
+                .background_color(ktui::Color::transparent())
+                .border_color(ktui::Color::transparent())
+                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) c.mark_needs_paint();
                 })
-                .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
-                    sync_gpu_mem_single_chart(ch, state, true);
-                }),
-            ktui::Chart(ktui::ChartType::Waveform)
-                .title(KTMT("Shared GPU memory"))
-                .height(74.0f)
-                .y_range(0.0f, 100.0f)
-                .show_grid(false)
-                .show_legend(true)
-                .show_tooltip(true)
-                .title_font_size(11.0f)
-                .live(false)
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderChart& ch, float phase) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) {
-                        ch.set_stream_scroll_phase(phase);
-                    }
+                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) c.mark_needs_paint();
                 })
-                .bind(state.rev, [&state](ktui::RenderChart& ch, uint64_t) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) {
-                        sync_gpu_mem_single_chart(ch, state, false);
-                    }
+                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
+            }
+            .align_items(ktui::AlignItems::Stretch)
+            .spacing(2.0f),
+            ktui::VStack {
+                ktui::HStack {
+                    ktui::Text(KTMT("Shared GPU memory")).font_size(11.0f).color(muted_lbl),
+                    ktui::Spacer(),
+                    ktui::Text(gpu_vram_cap_label(false))
+                        .font_size(11.0f)
+                        .color(muted_lbl)
+                        .tabular_nums(true)
+                        .bind(state.perf_selected, [gpu_vram_cap_label](ktui::RenderText& t, const std::string&) { t.set_text(gpu_vram_cap_label(false)); })
+                        .bind(state.rev, [gpu_vram_cap_label](ktui::RenderText& t, uint64_t) { t.set_text(gpu_vram_cap_label(false)); })
+                }.align_items(ktui::AlignItems::Center),
+                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                    paint_gpu_mem_single_chart(state, false, ctx, sz);
                 })
-                .bind(state.perf_selected, [&state](ktui::RenderChart& ch, const std::string&) {
-                    sync_gpu_mem_single_chart(ch, state, false);
+                .height(58.0f)
+                .corner_radius(0.0f)
+                .border_width(0.0f)
+                .background_color(ktui::Color::transparent())
+                .border_color(ktui::Color::transparent())
+                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) c.mark_needs_paint();
                 })
+                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
+                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) c.mark_needs_paint();
+                })
+                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
+            }
+            .align_items(ktui::AlignItems::Stretch)
+            .spacing(2.0f)
         }
         .align_items(ktui::AlignItems::Stretch)
         .spacing(6.0f)
@@ -1526,7 +1813,6 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         std::vector<ktui::MenuFlyoutItem> items;
         const std::string sel = state.perf_selected.get();
         const int sm = state.perf_summary_mode.get();
-        const int sp = state.update_speed_idx.get();
 
         auto copy_perf_summary = [&state]() {
             if (!state.snapshot) return;
@@ -1551,22 +1837,15 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             copy_text_to_clipboard(text);
         };
 
-        items.push_back(make_action_tile_bar({
-            {KTMT("Copy summary"), menu_icons::kCopy, copy_perf_summary},
-            {KTMT("Graph summary"), menu_icons::kChart, [&state]() { toggle_perf_summary_view(state, 2); }, false, false, sm == 2},
-            {KTMT("Resource Monitor"), menu_icons::kMonitor, []() {
-                notify_status(KTMT("Open Resource Monitor"), ktm::SystemController::open_resource_monitor());
-            }}
-        }));
-        items.push_back(ktui::MenuFlyoutItem::separator());
-
         if (sel == "cpu") {
             const bool lc = state.cpu_show_logical_cores.get();
             const bool kt = state.cpu_show_kernel_times.get();
-            items.push_back(make_compact_choice_row({
-                {KTMT("Overall utilization"), "", [&state]() { state.cpu_show_logical_cores.set(false); }, false, false, !lc},
-                {KTMT("Logical processors"), "", [&state]() { state.cpu_show_logical_cores.set(true); }, false, false, lc}
-            }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Change graph to"))
+                .svg(menu_icons::kChart)
+                .sub_items({
+                    ktui::MenuFlyoutItem(KTMT("Overall utilization")).radio(true).checked(!lc).on_click([&state]() { state.cpu_show_logical_cores.set(false); }),
+                    ktui::MenuFlyoutItem(KTMT("Logical processors")).radio(true).checked(lc).on_click([&state]() { state.cpu_show_logical_cores.set(true); })
+                }));
             items.push_back(
                 ktui::MenuFlyoutItem(KTMT("Show kernel time"))
                     .is_checkable(true)
@@ -1577,11 +1856,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem::separator());
         } else if (const auto* g = current_gpu(state)) {
             const int vm = state.gpu_view_mode.get();
-            items.push_back(make_compact_choice_row({
-                {KTMT("Grid"), "", [&state]() { state.gpu_view_mode.set(0); }, false, false, vm == 0},
-                {KTMT("Focus"), "", [&state]() { state.gpu_view_mode.set(1); }, false, false, vm == 1},
-                {KTMT("List"), "", [&state]() { state.gpu_view_mode.set(2); }, false, false, vm == 2}
-            }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("View mode"))
+                .svg(menu_icons::kViewMode)
+                .sub_items({
+                    ktui::MenuFlyoutItem(KTMT("Grid")).radio(true).checked(vm == 0).on_click([&state]() { state.gpu_view_mode.set(0); }),
+                    ktui::MenuFlyoutItem(KTMT("Focus")).radio(true).checked(vm == 1).on_click([&state]() { state.gpu_view_mode.set(1); }),
+                    ktui::MenuFlyoutItem(KTMT("List")).radio(true).checked(vm == 2).on_click([&state]() { state.gpu_view_mode.set(2); })
+                }));
             if (!g->engines.empty()) {
                 std::vector<ktui::MenuFlyoutItem> focus_items;
                 std::string cur_focus = state.gpu_focus_engine.get();
@@ -1603,27 +1884,37 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem::separator());
         }
 
-        items.push_back(make_compact_choice_row({
-            {KTMT("High"), "", [&state]() { apply_update_speed(state, 0); }, false, false, sp == 0},
-            {KTMT("Normal"), "", [&state]() { apply_update_speed(state, 1); }, false, false, sp == 1},
-            {KTMT("Low"), "", [&state]() { apply_update_speed(state, 2); }, false, false, sp == 2},
-            {KTMT("Paused"), "", [&state]() { apply_update_speed(state, 3); }, false, false, sp == 3}
-        }));
+        items.push_back(make_update_speed_submenu(state));
         items.push_back(
             ktui::MenuFlyoutItem(KTMT("Summary view (left list)"))
                 .is_checkable(true)
                 .checked(sm == 1)
                 .on_click([&state]() { toggle_perf_summary_view(state, 1); }));
+        items.push_back(
+            ktui::MenuFlyoutItem(KTMT("Graph summary view (right chart)"))
+                .is_checkable(true)
+                .checked(sm == 2)
+                .on_click([&state]() { toggle_perf_summary_view(state, 2); }));
+        items.push_back(ktui::MenuFlyoutItem::separator());
+        items.push_back(ktui::MenuFlyoutItem(KTMT("Copy summary"))
+            .svg(menu_icons::kCopy)
+            .on_click(copy_perf_summary));
+        items.push_back(ktui::MenuFlyoutItem(KTMT("Open Resource Monitor"))
+            .svg(menu_icons::kMonitor)
+            .on_click([]() {
+                notify_status(KTMT("Open Resource Monitor"), ktm::SystemController::open_resource_monitor());
+            }));
         return items;
     });
 
+    const float left_w = (density == 0) ? 232.0f : ((density == 2) ? 266.0f : 248.0f);
     // Keep all widgets inside one permanent KTUI widget tree (never orphan BindingGroups!)
     return ktui::HStack {
         ktui::Visibility {
             ktui::Box { std::move(left_pane) }
-                .width(248.0f)
-                .bind(state.perf_summary_mode, [](ktui::RenderDecoratedBox& b, int m) {
-                    b.set_width(m == 1 ? 284.0f : 248.0f);
+                .width(left_w)
+                .bind(state.perf_summary_mode, [left_w](ktui::RenderDecoratedBox& b, int m) {
+                    b.set_width(m == 1 ? 284.0f : left_w);
                 })
         }
         .visible(true)

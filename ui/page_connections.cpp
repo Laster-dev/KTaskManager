@@ -114,7 +114,7 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
                 ktui::DataGridColumn(KTMT("Remote port")).width(82.0f).sortable(true).numeric(true),
                 ktui::DataGridColumn(KTMT("Status")).width(116.0f).sortable(true)
             })
-            .row_height(28.0f)
+            .row_height(density_row_height(state))
             .tabular_nums(true)
             .style(RealIconDataGridStyle(state.conn_row_icons))
             .on_row_selected([&state](size_t idx) {
@@ -133,20 +133,26 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
                                            " -> " + c.remote_addr + ":" + std::to_string(c.remote_port);
 
                 return {
-                    make_action_tile_bar({
-                        {KTMT("Disconnect"), menu_icons::kDisconnect, [c]() {
+                    ktui::MenuFlyoutItem(KTMT("Disconnect"))
+                        .svg(menu_icons::kDisconnect)
+                        .disabled(!can_close)
+                        .on_click([c]() {
                             auto st = ktm::ConnectionCollector::close_tcp_connection(
                                 c.local_addr_v4, c.local_port, c.remote_addr_v4, c.remote_port);
                             notify_status(KTMT("Disconnect TCP connection"), st);
-                        }, !can_close, true},
-                        {KTMT("Copy endpoint"), menu_icons::kCopy, [endpoint_str]() {
-                            copy_text_to_clipboard(endpoint_str);
-                        }},
-                        {KTMT("End task"), menu_icons::kEndTask, [pid = c.pid]() {
+                        }),
+                    ktui::MenuFlyoutItem(KTMT("End task"))
+                        .svg(menu_icons::kEndTask)
+                        .disabled(c.pid <= 4)
+                        .on_click([pid = c.pid]() {
                             notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
-                        }, c.pid <= 4, true}
-                    }),
+                        }),
                     ktui::MenuFlyoutItem::separator(),
+                    ktui::MenuFlyoutItem(KTMT("Copy endpoint"))
+                        .svg(menu_icons::kCopy)
+                        .on_click([endpoint_str]() {
+                            copy_text_to_clipboard(endpoint_str);
+                        }),
                     ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                         .svg(menu_icons::kInspector)
                         .disabled(c.pid == 0)

@@ -4,6 +4,7 @@
 #include "ktm/win_utils.hpp"
 
 #include <Windows.h>
+#include <objbase.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -367,6 +368,9 @@ void notify_status(const std::string& title, const ktm::Status& st) {
 
 void relaunch_self(UiAppState& state) {
     save_ui_config(state);
+    if (state.window) {
+        state.window->hide();
+    }
     ktm::win32_tray::release_single_instance_mutex();
     wchar_t exe_path[1024]{};
     const DWORD len = ::GetModuleFileNameW(nullptr, exe_path, 1024);
@@ -387,6 +391,9 @@ void relaunch_self(UiAppState& state) {
         state.app->quit(0);
     } else {
         ktm::win32_tray::acquire_single_instance_mutex();
+        if (state.window) {
+            state.window->show();
+        }
         ktui::Toast(KTMT("Failed to restart Task Manager. Please reopen it manually."))
             .title(KTMT("Restart failed"))
             .severity(ktui::ToastSeverity::Error)
@@ -395,15 +402,40 @@ void relaunch_self(UiAppState& state) {
 }
 
 void relaunch_self_as_admin(UiAppState& state) {
-    // Release single-instance mutex before spawning elevated self so the new instance is not blocked
-    ktm::win32_tray::release_single_instance_mutex();
-    auto st = ktm::SystemController::relaunch_as_admin();
-    if (st.ok() && state.app) {
-        state.app->quit(0);
-    } else {
-        ktm::win32_tray::acquire_single_instance_mutex();
-        notify_status(KTMT("Administrator elevation"), st);
+    save_ui_config(state);
+    // Hide the old window immediately and run elevation off the UI thread so the old window
+    // never freezes or appears "Not Responding" while COM/TaskScheduler/UAC spawns the new process.
+    if (state.window) {
+        state.window->hide();
     }
+    ktm::win32_tray::release_single_instance_mutex();
+
+    auto st_ptr = state.shared_from_this();
+    std::thread([st_ptr]() {
+        const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ktm::Status res = ktm::Status::success();
+        if (!ktm::SystemController::try_launch_via_scheduled_task()) {
+            res = ktm::SystemController::relaunch_as_admin();
+        }
+        if (SUCCEEDED(hr)) {
+            ::CoUninitialize();
+        }
+
+        if (st_ptr->app) {
+            st_ptr->app->dispatcher().post_task([st_ptr, res]() {
+                if (res.ok()) {
+                    st_ptr->force_quitting = true;
+                    st_ptr->app->quit(0);
+                } else {
+                    ktm::win32_tray::acquire_single_instance_mutex();
+                    if (st_ptr->window) {
+                        st_ptr->window->show();
+                    }
+                    notify_status(KTMT("Administrator elevation"), res);
+                }
+            });
+        }
+    }).detach();
 }
 
 void show_run_new_task_dialog(UiAppState& state) {
@@ -1062,6 +1094,88 @@ void apply_font_weight(UiAppState& state, int idx) {
     }
 }
 
+void apply_ui_density(UiAppState& state, int density) noexcept {
+    (void)density;
+    // Keep global UI scale constant so font size is strictly controlled by Settings -> Font size
+    // and never silently shrinks/grows out of sync when switching layout density.
+    ktui::Window::set_global_ui_scale(1.12f);
+    if (state.window) {
+        mark_subtree_needs_layout(state.window->root_render_box());
+        state.window->request_redraw();
+    }
+}
+
+float density_row_height(const UiAppState& state) noexcept {
+    static constexpr float kRowHeights[3] = {
+        24.0f, // 0 = Compact (Win11 native Task Manager density, keeps full crisp font)
+        30.0f, // 1 = Normal
+        36.0f  // 2 = Comfortable
+    };
+    return kRowHeights[std::clamp(state.ui_density.get(), 0, 2)];
+}
+
+void release_inactive_page_caches(UiAppState& state, const std::string& active_page_id) {
+    if (active_page_id != "processes") {
+        if (state.proc_row_icons) state.proc_row_icons->clear();
+        state.proc_row_pids.clear();
+        state.proc_row_pids.shrink_to_fit();
+    }
+    if (active_page_id != "details") {
+        if (state.detail_row_icons) state.detail_row_icons->clear();
+        state.detail_row_pids.clear();
+        state.detail_row_pids.shrink_to_fit();
+    }
+    if (active_page_id != "app_history") {
+        if (state.app_history_row_icons) state.app_history_row_icons->clear();
+    }
+    if (active_page_id != "startup") {
+        if (state.startup_row_icons) state.startup_row_icons->clear();
+        state.startup_sorted_items.clear();
+        state.startup_sorted_items.shrink_to_fit();
+    }
+    if (active_page_id != "users") {
+        if (state.user_row_icons) state.user_row_icons->clear();
+        state.user_row_pids.clear();
+        state.user_row_pids.shrink_to_fit();
+        state.user_row_sessions.clear();
+        state.user_row_sessions.shrink_to_fit();
+    }
+    if (active_page_id != "services") {
+        if (state.service_row_icons) state.service_row_icons->clear();
+        state.service_row_names.clear();
+        state.service_row_names.shrink_to_fit();
+        state.service_row_pids.clear();
+        state.service_row_pids.shrink_to_fit();
+    }
+    if (active_page_id != "connections") {
+        if (state.conn_row_icons) state.conn_row_icons->clear();
+        state.conn_sorted_items.clear();
+        state.conn_sorted_items.shrink_to_fit();
+    }
+    if (active_page_id != "file_lock") {
+        if (state.file_lock_row_icons) state.file_lock_row_icons->clear();
+        state.file_lock_pids.clear();
+        state.file_lock_pids.shrink_to_fit();
+    }
+    if (state.engine.icon_cache().cached_count() > 192) {
+        state.engine.icon_cache().clear();
+    }
+    ::HeapCompact(::GetProcessHeap(), 0);
+}
+
+void trim_process_memory(UiAppState& state, bool deep_tray_release) {
+    release_inactive_page_caches(state, "");
+    if (deep_tray_release) {
+        state.engine.icon_cache().clear();
+        state.system_fonts.clear();
+        state.system_fonts.shrink_to_fit();
+        state.system_fonts_loaded = false;
+        state.snapshot.reset();
+    }
+    ::HeapCompact(::GetProcessHeap(), 0);
+    ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+}
+
 void load_ui_config(UiAppState& state) {
     ktm::AppConfig cfg = ktm::AppConfig::load();
     state.is_dark.set(cfg.is_dark);
@@ -1098,6 +1212,8 @@ void load_ui_config(UiAppState& state) {
     state.skipped_update_version = cfg.skipped_update_version;
     state.hardware_acceleration.set(cfg.hardware_acceleration);
     ktui::Application::set_hardware_acceleration_enabled(cfg.hardware_acceleration);
+    state.ui_density.set(std::clamp(cfg.ui_density, 0, 2));
+    apply_ui_density(state, state.ui_density.get());
     state.animation_mode.set(std::clamp(cfg.animation_mode, 0, 2));
     state.pointer_reveal_enabled.set(cfg.pointer_reveal_enabled);
     apply_motion_settings(state.animation_mode.get(), state.pointer_reveal_enabled.get());
@@ -1155,6 +1271,7 @@ void save_ui_config(UiAppState& state) {
     ktm::AppConfig cfg;
     cfg.is_dark = state.is_dark.get();
     cfg.backdrop_idx = state.backdrop_idx.get();
+    cfg.ui_density = std::clamp(state.ui_density.get(), 0, 2);
     cfg.hardware_acceleration = state.hardware_acceleration.get();
     cfg.animation_mode = std::clamp(state.animation_mode.get(), 0, 2);
     cfg.pointer_reveal_enabled = state.pointer_reveal_enabled.get();

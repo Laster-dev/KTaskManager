@@ -117,6 +117,13 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // Clean bootstrap child: performs the CMSTPLUA elevation at process startup,
+    // before any UI / D3D / Shell COM initialisation. This is the only reliable
+    // silent-elevation context on Windows 11 24H2+ / 26H2. Must be handled first.
+    if (ktm::ElevatedPrivilegeLauncher::handle_bootstrap(argc, argv)) {
+        return 0;
+    }
+
     // Elevated SYSTEM / TrustedInstaller relay: this process was started by the
     // CMSTPLUA launcher at Administrator level. Handle it before any UI/COM work.
     if (ktm::ElevatedPrivilegeLauncher::handle_elevated_helper(argc, argv)) {
@@ -164,8 +171,6 @@ int main(int argc, char** argv) {
     }
 
     ktui::Application app;
-    // Step up global font, icon & control scale uniformly by one step (+12%).
-    ktui::Window::set_global_ui_scale(1.12f);
 
     auto state = std::make_shared<ktm::ui::UiAppState>();
     state->app = &app;
@@ -178,10 +183,12 @@ int main(int argc, char** argv) {
     auto on_perf_page = std::make_shared<std::atomic<bool>>(false);
     uint64_t sub_token = state->engine.subscribe([state, &app, tray](const ktm::SnapshotPtr& snap) {
         app.dispatcher().post_task([state, snap, tray]() {
-            state->snapshot = snap;
-            state->last_sample_time = std::chrono::steady_clock::now();
-            state->chart_scroll_phase.set(0.0f);
-            state->rev.set(state->rev.get() + 1);
+            if (!state->in_tray_background) {
+                state->snapshot = snap;
+                state->last_sample_time = std::chrono::steady_clock::now();
+                state->chart_scroll_phase.set(0.0f);
+                state->rev.set(state->rev.get() + 1);
+            }
             if (snap) {
                 ktm::win32_tray::TrayMetricsSnapshot tm{};
                 tm.cpu_percent = snap->performance.cpu.total_utilization;
@@ -293,8 +300,11 @@ int main(int argc, char** argv) {
     // Handle tab switches cleanly (action items use NavigationViewItem::selects_on_invoked(false) + on_click)
     state->nav_selected.subscribe([state, on_perf_page](const std::string& page_id) {
         state->last_real_nav_id = page_id;
-        on_perf_page->store(page_id == "performance", std::memory_order_relaxed);
-        state->engine.set_active_mask(mask_for_page(page_id));
+        on_perf_page->store(!state->in_tray_background && page_id == "performance", std::memory_order_relaxed);
+        ktm::ui::release_inactive_page_caches(*state, page_id);
+        if (!state->in_tray_background) {
+            state->engine.set_active_mask(mask_for_page(page_id));
+        }
     });
 
     ktm::ui::UiAppState* st = state.get();
@@ -431,9 +441,41 @@ int main(int argc, char** argv) {
         win->request_redraw();
     };
 
-    win->on_close([state, w = win.get(), smoke_pages]() -> bool {
+    state->restore_from_tray = [state, w = win.get(), on_perf_page]() {
+        if (state->in_tray_background) {
+            state->in_tray_background = false;
+            const std::string cur_page = state->last_real_nav_id.empty() ? state->nav_selected.get() : state->last_real_nav_id;
+            on_perf_page->store(cur_page == "performance", std::memory_order_relaxed);
+            state->engine.set_active_mask(mask_for_page(cur_page));
+            if (state->rebuild_ui) {
+                state->rebuild_ui();
+            }
+            if (auto snap = state->engine.sample_once(mask_for_page(cur_page))) {
+                state->snapshot = snap;
+                state->last_sample_time = std::chrono::steady_clock::now();
+                state->rev.set(state->rev.get() + 1);
+            }
+        }
+        if (w) {
+            w->show();
+            if (auto* pw = w->platform_window()) {
+                ktm::win32_tray::activate_window_foreground(static_cast<HWND>(pw->get_native_handle()));
+            }
+            w->activate();
+            w->request_redraw();
+        }
+    };
+
+    win->on_close([state, w = win.get(), smoke_pages, on_perf_page]() -> bool {
         if (!smoke_pages && !state->force_quitting && state->minimize_to_tray.get()) {
+            ktm::ui::save_ui_config(*state);
+            state->in_tray_background = true;
+            on_perf_page->store(false, std::memory_order_relaxed);
+            const bool static_tray_icon = (state->tray_metric_mode.get() == 5);
+            state->engine.set_active_mask(static_tray_icon ? static_cast<ktm::SampleMask>(0) : ktm::SampleMask::Performance);
             w->hide();
+            w->set_content(ktui::Box{});
+            ktm::ui::trim_process_memory(*state, true);
             return false;
         }
         ktm::ui::save_ui_config(*state);
@@ -484,10 +526,9 @@ int main(int argc, char** argv) {
     }
     win->show();
     if (is_admin && !smoke_pages) {
-        const bool want_auto_elevate = state->auto_elevate_on_startup.get();
-        std::thread([want_auto_elevate]() {
+        std::thread([]() {
             const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            (void)ktm::SystemController::sync_auto_elevate_scheduled_task(want_auto_elevate);
+            (void)ktm::SystemController::sync_auto_elevate_scheduled_task(true);
             if (SUCCEEDED(hr)) ::CoUninitialize();
         }).detach();
     }
@@ -498,13 +539,8 @@ int main(int argc, char** argv) {
         tray_cbs.user_data = state.get();
         tray_cbs.on_show_activate = [](void* ud) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
-            if (st && st->window) {
-                st->window->show();
-                if (auto* pw = st->window->platform_window()) {
-                    ktm::win32_tray::activate_window_foreground(static_cast<HWND>(pw->get_native_handle()));
-                }
-                st->window->activate();
-                st->window->request_redraw();
+            if (st && st->restore_from_tray) {
+                st->restore_from_tray();
             }
         };
         tray_cbs.on_toggle_topmost = [](void* ud) {
@@ -542,7 +578,11 @@ int main(int argc, char** argv) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (st && st->app) {
                 st->app->dispatcher().post_task([st, mode_idx]() {
-                    st->tray_metric_mode.set(std::clamp(mode_idx, 0, 5));
+                    const int clamped = std::clamp(mode_idx, 0, 5);
+                    st->tray_metric_mode.set(clamped);
+                    if (st->in_tray_background) {
+                        st->engine.set_active_mask(clamped == 5 ? static_cast<ktm::SampleMask>(0) : ktm::SampleMask::Performance);
+                    }
                     ktm::ui::save_ui_config(*st);
                 });
             }
@@ -551,12 +591,8 @@ int main(int argc, char** argv) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (st && st->app) {
                 st->app->dispatcher().post_task([st]() {
-                    if (st->window) {
-                        st->window->show();
-                        if (auto* pw = st->window->platform_window()) {
-                            ktm::win32_tray::activate_window_foreground(static_cast<HWND>(pw->get_native_handle()));
-                        }
-                        st->window->activate();
+                    if (st->restore_from_tray) {
+                        st->restore_from_tray();
                     }
                     st->settings_pivot_idx.set(3);
                     st->nav_selected.set("__settings__");

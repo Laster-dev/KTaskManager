@@ -9,7 +9,8 @@ namespace ktm {
 struct AppConfig {
     bool is_dark = true;
     int backdrop_idx = 0;         // 0=Mica, 1=MicaAlt, 2=None
-    bool hardware_acceleration = false; // Default OFF (CPU GDI); when ON uses DirectX 12 GPU
+    int ui_density = 1;           // 0=Compact, 1=Normal, 2=Comfortable
+    bool hardware_acceleration = false; // Default OFF (CPU GDI); when ON uses DirectX 11 GPU
     int animation_mode = 0;       // 0=Follow System, 1=Enabled, 2=Disabled
     bool pointer_reveal_enabled = true;
     int update_speed_idx = 1;     // 0=High(0.5s), 1=Normal(1s), 2=Low(2s), 3=Paused

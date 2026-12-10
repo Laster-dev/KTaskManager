@@ -435,7 +435,7 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
         .multi_select(false)
         .reserve_scrollbar_space(true)
         .columns(build_detail_grid_columns(state))
-        .row_height(28.0f)
+        .row_height(density_row_height(state))
         .tabular_nums(true)
         .style(RealIconDataGridStyle(state.detail_row_icons))
         .on_row_selected([&state](size_t idx) {
@@ -445,17 +445,19 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
         })
         .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent&) -> std::vector<ktui::MenuFlyoutItem> {
             return {
-                make_inline_action_row({
-                    {KTMT("Select columns..."), menu_icons::kColumns, [&state]() { show_select_columns_dialog(state); }},
-                    {KTMT("Restore default columns"), menu_icons::kRestart, [&state]() {
+                ktui::MenuFlyoutItem(KTMT("Select columns..."))
+                    .svg(menu_icons::kColumns)
+                    .on_click([&state]() { show_select_columns_dialog(state); }),
+                ktui::MenuFlyoutItem(KTMT("Restore default columns"))
+                    .svg(menu_icons::kRestart)
+                    .on_click([&state]() {
                         state.detail_visible_cols.clear();
                         state.detail_col_widths.clear();
                         ensure_detail_cols_init(state);
                         ++state.detail_cols_rev;
                         state.rev.set(state.rev.get() + 1);
                         save_ui_config(state);
-                    }}
-                })
+                    })
             };
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
@@ -485,27 +487,28 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
             };
 
             return {
-                make_action_tile_bar({
-                    {KTMT("End task"), menu_icons::kEndTask, [pid]() {
+                ktui::MenuFlyoutItem(KTMT("End task"))
+                    .svg(menu_icons::kEndTask)
+                    .on_click([pid]() {
                         notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
-                    }, false, true},
-                    {KTMT("Suspend"), menu_icons::kPause, [pid]() {
+                    }),
+                ktui::MenuFlyoutItem(KTMT("End process tree"))
+                    .svg(menu_icons::kProcessTree)
+                    .on_click([pid]() { notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid)); }),
+                ktui::MenuFlyoutItem(KTMT("Suspend"))
+                    .svg(menu_icons::kPause)
+                    .on_click([pid]() {
                         notify_status(KTMT("Suspend process"), ktm::ProcessController::suspend_process(pid));
-                    }},
-                    {KTMT("Resume"), menu_icons::kPlay, [pid]() {
+                    }),
+                ktui::MenuFlyoutItem(KTMT("Resume"))
+                    .svg(menu_icons::kPlay)
+                    .on_click([pid]() {
                         notify_status(KTMT("Resume process"), ktm::ProcessController::resume_process(pid));
-                    }},
-                    {KTMT("Properties"), menu_icons::kInfo, [ppath]() {
-                        notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
-                    }, ppath.empty()}
-                }),
+                    }),
                 ktui::MenuFlyoutItem::separator(),
                 ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                     .svg(menu_icons::kInspector)
                     .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
-                ktui::MenuFlyoutItem(KTMT("End process tree"))
-                    .svg(menu_icons::kProcessTree)
-                    .on_click([pid]() { notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid)); }),
                 ktui::MenuFlyoutItem(KTMT("Open file location"))
                     .svg(menu_icons::kFolderOpen)
                     .disabled(ppath.empty())
@@ -515,6 +518,12 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                     .on_click([&state, pid]() {
                         state.pending_select_service_pid = pid;
                         state.nav_selected.set("services");
+                    }),
+                ktui::MenuFlyoutItem(KTMT("Properties"))
+                    .svg(menu_icons::kInfo)
+                    .disabled(ppath.empty())
+                    .on_click([ppath]() {
+                        notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
                     }),
                 ktui::MenuFlyoutItem::separator(),
                 ktui::MenuFlyoutItem(KTMT("Set priority"))

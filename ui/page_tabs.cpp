@@ -169,7 +169,7 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                     ktui::DataGridColumn(KTMT("Metered network")).width(140.0f).sortable(true).numeric(true),
                     ktui::DataGridColumn(KTMT("Tile updates")).width(120.0f).sortable(true).numeric(true)
                 })
-                .row_height(30.0f)
+                .row_height(density_row_height(state))
                 .tabular_nums(true)
                 .style(RealIconDataGridStyle(state.app_history_row_icons))
                 .context_menu_builder([reset_usage_history, visible_app_names](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
@@ -179,17 +179,16 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                     }
                     std::vector<ktui::MenuFlyoutItem> items;
                     if (!app_name.empty()) {
-                        items.push_back(make_inline_action_row({
-                            {KTMT("Search online"), menu_icons::kSearch, [app_name]() {
+                        items.push_back(ktui::MenuFlyoutItem(KTMT("Search online"))
+                            .svg(menu_icons::kSearch)
+                            .on_click([app_name]() {
                                 ktm::SystemController::search_online(app_name);
-                            }},
-                            {KTMT("Delete usage history"), menu_icons::kTrash, reset_usage_history, false, true}
-                        }));
-                    } else {
-                        items.push_back(ktui::MenuFlyoutItem(KTMT("Delete usage history"))
-                            .svg(menu_icons::kTrash)
-                            .on_click(reset_usage_history));
+                            }));
+                        items.push_back(ktui::MenuFlyoutItem::separator());
                     }
+                    items.push_back(ktui::MenuFlyoutItem(KTMT("Delete usage history"))
+                        .svg(menu_icons::kTrash)
+                        .on_click(reset_usage_history));
                     return items;
                 })
                 .bind(state.rev, [update_rows](ktui::RenderDataGrid& g, uint64_t) { update_rows(g); })
@@ -375,7 +374,7 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                 ktui::DataGridColumn(KTMT("Status")).width(95.0f).sortable(true),
                 ktui::DataGridColumn(KTMT("Location / identifier")).width(340.0f).sortable(true)
             })
-            .row_height(30.0f)
+            .row_height(density_row_height(state))
             .style(RealIconDataGridStyle(state.startup_row_icons))
             .on_row_selected([&state](size_t idx) {
                 state.selected_startup_idx.set(static_cast<int>(idx));
@@ -391,30 +390,21 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                 const bool can_enable = item.can_toggle && !item.enabled;
                 const bool can_disable = item.can_toggle && item.enabled;
                 return {
-                    make_action_tile_bar({
-                        {KTMT("Enable"), menu_icons::kPlay, [toggle_selected]() { toggle_selected(true); }, !can_enable},
-                        {KTMT("Disable"), menu_icons::kDisable, [toggle_selected]() { toggle_selected(false); }, !can_disable},
-                        {KTMT("Open file location"), menu_icons::kFolderOpen, [target]() {
-                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(target));
-                        }, target.empty()},
-                        {KTMT("Delete"), menu_icons::kTrash, [&state, item]() {
-                            ktui::ContentDialog(KTMT("Delete startup item"))
-                                .content(KTMT("Permanently delete startup item “") + item.name + KTMT("”? This cannot be undone."))
-                                .primary_button(KTMT("Delete"))
-                                .close_button(KTMT("Cancel"))
-                                .on_result([&state, item](ktui::ContentDialogResult res) {
-                                    if (res == ktui::ContentDialogResult::Primary) {
-                                        auto st = ktm::StartupController::delete_startup_entry(item);
-                                        notify_status(KTMT("Delete startup item"), st);
-                                        if (st.ok()) {
-                                            state.engine.invalidate_startup_cache();
-                                        }
-                                    }
-                                })
-                                .show();
-                        }, !item.can_delete, true}
-                    }),
+                    ktui::MenuFlyoutItem(KTMT("Enable"))
+                        .svg(menu_icons::kPlay)
+                        .disabled(!can_enable)
+                        .on_click([toggle_selected]() { toggle_selected(true); }),
+                    ktui::MenuFlyoutItem(KTMT("Disable"))
+                        .svg(menu_icons::kDisable)
+                        .disabled(!can_disable)
+                        .on_click([toggle_selected]() { toggle_selected(false); }),
                     ktui::MenuFlyoutItem::separator(),
+                    ktui::MenuFlyoutItem(KTMT("Open file location"))
+                        .svg(menu_icons::kFolderOpen)
+                        .disabled(target.empty())
+                        .on_click([target]() {
+                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(target));
+                        }),
                     ktui::MenuFlyoutItem(KTMT("Copy command / path"))
                         .svg(menu_icons::kCopy)
                         .disabled(copy_text.empty())
@@ -432,6 +422,26 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                         .disabled(target.empty())
                         .on_click([target]() {
                             notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(target));
+                        }),
+                    ktui::MenuFlyoutItem::separator(),
+                    ktui::MenuFlyoutItem(KTMT("Delete"))
+                        .svg(menu_icons::kTrash)
+                        .disabled(!item.can_delete)
+                        .on_click([&state, item]() {
+                            ktui::ContentDialog(KTMT("Delete startup item"))
+                                .content(KTMT("Permanently delete startup item “") + item.name + KTMT("”? This cannot be undone."))
+                                .primary_button(KTMT("Delete"))
+                                .close_button(KTMT("Cancel"))
+                                .on_result([&state, item](ktui::ContentDialogResult res) {
+                                    if (res == ktui::ContentDialogResult::Primary) {
+                                        auto st = ktm::StartupController::delete_startup_entry(item);
+                                        notify_status(KTMT("Delete startup item"), st);
+                                        if (st.ok()) {
+                                            state.engine.invalidate_startup_cache();
+                                        }
+                                    }
+                                })
+                                .show();
                         })
                 };
             })
@@ -657,7 +667,7 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 ktui::DataGridColumn(KTMT("Disk")).summary("0%").width(105.0f).sortable(true).numeric(true),
                 ktui::DataGridColumn(KTMT("Network")).summary("0%").width(105.0f).sortable(true).numeric(true)
             })
-            .row_height(30.0f)
+            .row_height(density_row_height(state))
             .tabular_nums(true)
             .style(RealIconDataGridStyle(state.user_row_icons))
             .on_row_selected([&state](size_t idx) { state.selected_user_idx.set(static_cast<int>(idx)); })
@@ -688,14 +698,16 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 uint32_t sid = state.user_row_sessions[static_cast<size_t>(idx)];
                 if (pid == 0) {
                     return {
-                        make_action_tile_bar({
-                            {KTMT("Disconnect"), menu_icons::kDisconnect, [sid]() {
+                        ktui::MenuFlyoutItem(KTMT("Disconnect"))
+                            .svg(menu_icons::kDisconnect)
+                            .on_click([sid]() {
                                 notify_status(KTMT("Disconnect user session"), ktm::UserController::disconnect_session(sid));
-                            }},
-                            {KTMT("Sign out"), menu_icons::kSignOut, [sid]() {
+                            }),
+                        ktui::MenuFlyoutItem(KTMT("Sign out"))
+                            .svg(menu_icons::kSignOut)
+                            .on_click([sid]() {
                                 notify_status(KTMT("Sign out user session"), ktm::UserController::logoff_session(sid));
-                            }, false, true}
-                        }),
+                            }),
                         ktui::MenuFlyoutItem::separator(),
                         ktui::MenuFlyoutItem(KTMT("Manage user accounts"))
                             .svg(menu_icons::kUsers)
@@ -709,17 +721,11 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 std::string ppath = proc ? proc->image_path : "";
                 bool is_eff = proc ? proc->is_efficiency_mode : false;
                 return {
-                    make_action_tile_bar({
-                        {KTMT("End task"), menu_icons::kEndTask, [pid]() {
+                    ktui::MenuFlyoutItem(KTMT("End task"))
+                        .svg(menu_icons::kEndTask)
+                        .on_click([pid]() {
                             notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
-                        }, false, true},
-                        {KTMT("Open file location"), menu_icons::kFolderOpen, [ppath]() {
-                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
-                        }, ppath.empty()},
-                        {KTMT("Properties"), menu_icons::kInfo, [ppath]() {
-                            notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
-                        }, ppath.empty()}
-                    }),
+                        }),
                     ktui::MenuFlyoutItem::separator(),
                     ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                         .svg(menu_icons::kInspector)
@@ -738,6 +744,19 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                             state.selected_detail_pid.set(pid);
                             state.pending_select_detail_pid = pid;
                             state.nav_selected.set("details");
+                        }),
+                    ktui::MenuFlyoutItem::separator(),
+                    ktui::MenuFlyoutItem(KTMT("Open file location"))
+                        .svg(menu_icons::kFolderOpen)
+                        .disabled(ppath.empty())
+                        .on_click([ppath]() {
+                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
+                        }),
+                    ktui::MenuFlyoutItem(KTMT("Properties"))
+                        .svg(menu_icons::kInfo)
+                        .disabled(ppath.empty())
+                        .on_click([ppath]() {
+                            notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
                         })
                 };
             })
@@ -844,7 +863,7 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 ktui::DataGridColumn(KTMT("Status")).width(96.0f).sortable(true),
                 ktui::DataGridColumn(KTMT("Group")).width(160.0f).sortable(true)
             })
-            .row_height(28.0f)
+            .row_height(density_row_height(state))
             .tabular_nums(true)
             .style(RealIconDataGridStyle(state.service_row_icons))
             .on_row_selected([&state](size_t idx) { state.selected_service_idx.set(static_cast<int>(idx)); })
@@ -863,11 +882,15 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 std::string sname = state.service_row_names[static_cast<size_t>(idx)];
                 uint32_t spid = state.service_row_pids[static_cast<size_t>(idx)];
                 return {
-                    make_action_tile_bar({
-                        {KTMT("Start"), menu_icons::kPlay, [svc_action]() { svc_action(0); }},
-                        {KTMT("Stop"), menu_icons::kStop, [svc_action]() { svc_action(1); }, false, true},
-                        {KTMT("Restart"), menu_icons::kRestart, [svc_action]() { svc_action(2); }}
-                    }),
+                    ktui::MenuFlyoutItem(KTMT("Start"))
+                        .svg(menu_icons::kPlay)
+                        .on_click([svc_action]() { svc_action(0); }),
+                    ktui::MenuFlyoutItem(KTMT("Stop"))
+                        .svg(menu_icons::kStop)
+                        .on_click([svc_action]() { svc_action(1); }),
+                    ktui::MenuFlyoutItem(KTMT("Restart"))
+                        .svg(menu_icons::kRestart)
+                        .on_click([svc_action]() { svc_action(2); }),
                     ktui::MenuFlyoutItem::separator(),
                     ktui::MenuFlyoutItem(KTMT("Startup type"))
                         .svg(menu_icons::kPriority)
@@ -1058,7 +1081,7 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
             ktui::DataGridColumn(KTMT("User name")).width(140.0f).sortable(true),
             ktui::DataGridColumn(KTMT("Executable path")).width(380.0f).sortable(true)
         })
-        .row_height(30.0f)
+        .row_height(density_row_height(state))
         .tabular_nums(true)
         .style(RealIconDataGridStyle(state.file_lock_row_icons))
         .on_row_selected([&state](size_t row_idx) {
@@ -1080,33 +1103,15 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
             const bool has_path = !exe_path.empty();
 
             return {
-                make_action_tile_bar({
-                    {
-                        KTMT("End task"), menu_icons::kEndTask,
-                        [&state, pid]() {
-                            auto st = ktm::ProcessController::terminate_process(pid);
-                            notify_status(KTMT("End locking process"), st);
-                            if (st.ok() && !state.file_lock_path.get().empty()) {
-                                run_file_lock_check(state, state.file_lock_path.get());
-                            }
-                        },
-                        false, true
-                    },
-                    {
-                        KTMT("Open file location"), menu_icons::kFolderOpen,
-                        [exe_path]() {
-                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(exe_path));
-                        },
-                        !has_path, false
-                    },
-                    {
-                        KTMT("Properties"), menu_icons::kInfo,
-                        [exe_path]() {
-                            notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(exe_path));
-                        },
-                        !has_path, false
-                    }
-                }),
+                ktui::MenuFlyoutItem(KTMT("End task"))
+                    .svg(menu_icons::kEndTask)
+                    .on_click([&state, pid]() {
+                        auto st = ktm::ProcessController::terminate_process(pid);
+                        notify_status(KTMT("End locking process"), st);
+                        if (st.ok() && !state.file_lock_path.get().empty()) {
+                            run_file_lock_check(state, state.file_lock_path.get());
+                        }
+                    }),
                 ktui::MenuFlyoutItem::separator(),
                 ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                     .svg(menu_icons::kInspector)
@@ -1119,6 +1124,19 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
                         state.selected_detail_pid.set(pid);
                         state.pending_select_detail_pid = pid;
                         state.nav_selected.set("details");
+                    }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem(KTMT("Open file location"))
+                    .svg(menu_icons::kFolderOpen)
+                    .disabled(!has_path)
+                    .on_click([exe_path]() {
+                        notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(exe_path));
+                    }),
+                ktui::MenuFlyoutItem(KTMT("Properties"))
+                    .svg(menu_icons::kInfo)
+                    .disabled(!has_path)
+                    .on_click([exe_path]() {
+                        notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(exe_path));
                     })
             };
         })
@@ -1157,8 +1175,8 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     auto build_appearance_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
         const bool hw_active = state.window && state.window->is_hardware_accelerated();
         const std::string hw_desc = hw_active
-            ? KTMT("Improves UI smoothness at the cost of higher memory usage and slightly slower startup (currently running: DirectX 12 hardware acceleration)")
-            : KTMT("Improves UI smoothness at the cost of higher memory usage and slightly slower startup (off by default; currently running: CPU software rendering)");
+            ? KTMT("Improves UI smoothness, but increases memory usage (currently running: DirectX 11 hardware acceleration)")
+            : KTMT("Improves UI smoothness, but increases memory usage (off by default; currently running: CPU software rendering)");
 
         std::vector<ktui::ComboBoxItem> language_items;
         language_items.reserve(ktm::i18n::kLanguageCount);
@@ -1217,6 +1235,33 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                             save_ui_config(state);
                         })
                         .bind_two_way(state.is_dark)
+                )
+        );
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Interface density"))
+                .description(KTMT("Adjust table row height and layout spacing without changing font size (Compact matches native Windows Task Manager density)"))
+                .child(
+                    ktui::ComboBox {
+                        ktui::ComboBoxItem(KTMT("Compact")),
+                        ktui::ComboBoxItem(KTMT("Normal")),
+                        ktui::ComboBoxItem(KTMT("Comfortable"))
+                    }
+                    .selected_index(state.ui_density.get())
+                    .width(165.0f)
+                    .on_change([&state](int idx, const std::string&) {
+                        const int clamped = std::clamp(idx, 0, 2);
+                        state.ui_density.set(clamped);
+                        apply_ui_density(state, clamped);
+                        save_ui_config(state);
+                        if (state.app) {
+                            state.app->dispatcher().post_task([&state]() {
+                                if (state.rebuild_ui) state.rebuild_ui();
+                            });
+                        } else if (state.rebuild_ui) {
+                            state.rebuild_ui();
+                        }
+                    })
+                    .bind_two_way(state.ui_density)
                 )
         );
         cards.push_back(
@@ -1293,7 +1338,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard(KTMT("Hardware acceleration (DirectX 12)"))
+            ktui::SettingsCard(KTMT("Hardware acceleration (DirectX 11)"))
                 .description(hw_desc)
                 .child(
                     ktui::ToggleSwitch()
@@ -1302,7 +1347,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                             save_ui_config(state);
                             ktui::ContentDialog(KTMT("Restart required"))
                                 .content(on
-                                    ? KTMT("DirectX 12 hardware acceleration has been enabled. Restart Task Manager now for it to take effect?")
+                                    ? KTMT("DirectX 11 hardware acceleration has been enabled. Restart Task Manager now for it to take effect?")
                                     : KTMT("Hardware acceleration has been disabled (switched to CPU software rendering). Restart Task Manager now for it to take effect?"))
                                 .primary_button(KTMT("Restart now"))
                                 .close_button(KTMT("Restart later"))
@@ -1505,10 +1550,10 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .checked(state.auto_elevate_on_startup.get())
                         .on_change([&state](bool checked) {
                             save_ui_config(state);
-                            if (ktm::SystemController::is_elevated()) {
-                                std::thread([checked]() {
+                            if (checked && ktm::SystemController::is_elevated()) {
+                                std::thread([]() {
                                     const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-                                    (void)ktm::SystemController::sync_auto_elevate_scheduled_task(checked);
+                                    (void)ktm::SystemController::sync_auto_elevate_scheduled_task(true);
                                     if (SUCCEEDED(hr)) ::CoUninitialize();
                                 }).detach();
                             }
@@ -1721,7 +1766,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
 
     auto build_about_tab = [&state, elevated]() -> ktui::WidgetPtr {
         const bool hw_active = state.window && state.window->is_hardware_accelerated();
-        const std::string render_mode_text = hw_active ? KTMT("DirectX 12 hardware acceleration") : KTMT("CPU software rendering (dirty-tile rasterization)");
+        const std::string render_mode_text = hw_active ? KTMT("DirectX 11 hardware acceleration") : KTMT("CPU software rendering (dirty-tile rasterization)");
         const std::string priv_text = elevated ? KTMT("Administrator") : KTMT("Standard user");
 
         auto make_info_row = [](const std::string& label, const std::string& value) -> ktui::WidgetPtr {
@@ -1792,7 +1837,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         make_info_row(KTMT("Render mode"), render_mode_text),
                         make_info_row(KTMT("Privilege level"), priv_text),
                         make_info_row(KTMT("Collection core"), KTMT("ktm_core (ETW / DXGI / PDH / NT Native API · Zero-exception & Zero-RTTI)")),
-                        make_info_row(KTMT("UI & Renderer"), KTMT("KerneTile & KTUI v2.3 (DirectX 12 / CPU Dual-Tile Engine · Fluent 2 / Mica)"))
+                        make_info_row(KTMT("UI & Renderer"), KTMT("KerneTile & KTUI v2.6 (DirectX 11 / CPU Dual-Tile Engine · Fluent 2 / Mica)"))
                     }
                     .align_items(ktui::AlignItems::Stretch)
                     .spacing(8.0f),

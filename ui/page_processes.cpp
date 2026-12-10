@@ -656,7 +656,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
         .multi_select(false)
         .reserve_scrollbar_space(true)
         .columns(build_proc_grid_columns(state))
-        .row_height(30.0f)
+        .row_height(density_row_height(state))
         .tabular_nums(true)
         .style(RealIconDataGridStyle(state.proc_row_icons))
         .on_row_selected([&state](size_t idx) {
@@ -695,17 +695,19 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                         }));
             }
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(make_inline_action_row({
-                {KTMT("Select columns..."), menu_icons::kColumns, [&state]() { show_select_proc_columns_dialog(state); }},
-                {KTMT("Restore default columns"), menu_icons::kRestart, [&state]() {
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Select columns..."))
+                .svg(menu_icons::kColumns)
+                .on_click([&state]() { show_select_proc_columns_dialog(state); }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Restore default columns"))
+                .svg(menu_icons::kRestart)
+                .on_click([&state]() {
                     state.proc_visible_cols.clear();
                     state.proc_col_widths.clear();
                     ensure_proc_cols_init(state);
                     ++state.proc_cols_rev;
                     state.rev.set(state.rev.get() + 1);
                     save_ui_config(state);
-                }}
-            }));
+                }));
             return items;
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
@@ -724,46 +726,59 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             uint64_t hwnd = (proc && !proc->windows.empty()) ? proc->windows.front().hwnd : 0;
 
             std::vector<ktui::MenuFlyoutItem> items;
-            // Win11 顶部快捷操作栏：高频动作一排直达
-            items.push_back(make_action_tile_bar({
-                {KTMT("End task"), menu_icons::kEndTask, [pid]() {
+            items.push_back(ktui::MenuFlyoutItem(KTMT("End task"))
+                .svg(menu_icons::kEndTask)
+                .on_click([pid]() {
                     notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
-                }, false, true},
-                {KTMT("Restart"), menu_icons::kRestart, [pid]() {
+                }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("End process tree"))
+                .svg(menu_icons::kProcessTree)
+                .on_click([pid]() {
+                    notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid));
+                }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Restart"))
+                .svg(menu_icons::kRestart)
+                .on_click([pid]() {
                     auto r = ktm::ProcessController::restart_process(pid);
                     notify_status(KTMT("Restart process"), r.status);
-                }},
-                {KTMT("Open file location"), menu_icons::kFolderOpen, [ppath]() {
-                    notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
-                }, ppath.empty()},
-                {KTMT("Properties"), menu_icons::kInfo, [ppath]() {
-                    notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
-                }, ppath.empty()}
-            }));
-            items.push_back(ktui::MenuFlyoutItem::separator());
+                }));
 
-            // 窗口控制（存在可见窗口时归并为一行紧凑图标操作）
             if (hwnd != 0) {
-                items.push_back(make_action_tile_bar({
-                    {KTMT("Switch to"), menu_icons::kWindowSwitch, [hwnd]() {
-                        notify_status(KTMT("Switch to window"), ktm::ProcessController::switch_to_window(hwnd));
-                    }},
-                    {KTMT("Bring to front"), menu_icons::kBringFront, [hwnd]() {
-                        notify_status(KTMT("Bring to front"), ktm::ProcessController::bring_to_front(hwnd));
-                    }},
-                    {KTMT("Minimize"), menu_icons::kMinimize, [hwnd]() {
-                        notify_status(KTMT("Minimize window"), ktm::ProcessController::minimize_window(hwnd));
-                    }},
-                    {KTMT("Maximize"), menu_icons::kMaximize, [hwnd]() {
-                        notify_status(KTMT("Maximize window"), ktm::ProcessController::maximize_window(hwnd));
-                    }},
-                    {KTMT("Close"), menu_icons::kClose, [hwnd]() {
-                        notify_status(KTMT("Close window"), ktm::ProcessController::close_window(hwnd));
-                    }, false, true}
-                }, 44.0f));
                 items.push_back(ktui::MenuFlyoutItem::separator());
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Switch to"))
+                    .svg(menu_icons::kWindowSwitch)
+                    .sub_items({
+                        ktui::MenuFlyoutItem(KTMT("Switch to"))
+                            .svg(menu_icons::kWindowSwitch)
+                            .on_click([hwnd]() {
+                                notify_status(KTMT("Switch to window"), ktm::ProcessController::switch_to_window(hwnd));
+                            }),
+                        ktui::MenuFlyoutItem(KTMT("Bring to front"))
+                            .svg(menu_icons::kBringFront)
+                            .on_click([hwnd]() {
+                                notify_status(KTMT("Bring to front"), ktm::ProcessController::bring_to_front(hwnd));
+                            }),
+                        ktui::MenuFlyoutItem::separator(),
+                        ktui::MenuFlyoutItem(KTMT("Minimize"))
+                            .svg(menu_icons::kMinimize)
+                            .on_click([hwnd]() {
+                                notify_status(KTMT("Minimize window"), ktm::ProcessController::minimize_window(hwnd));
+                            }),
+                        ktui::MenuFlyoutItem(KTMT("Maximize"))
+                            .svg(menu_icons::kMaximize)
+                            .on_click([hwnd]() {
+                                notify_status(KTMT("Maximize window"), ktm::ProcessController::maximize_window(hwnd));
+                            }),
+                        ktui::MenuFlyoutItem::separator(),
+                        ktui::MenuFlyoutItem(KTMT("Close"))
+                            .svg(menu_icons::kClose)
+                            .on_click([hwnd]() {
+                                notify_status(KTMT("Close window"), ktm::ProcessController::close_window(hwnd));
+                            })
+                    }));
             }
 
+            items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                 .svg(menu_icons::kInspector)
                 .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));
@@ -780,10 +795,23 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                 .on_click([pid, is_eff]() {
                     notify_status(KTMT("Efficiency mode"), ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
                 }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("End process tree"))
-                .svg(menu_icons::kProcessTree)
-                .on_click([pid]() {
-                    notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid));
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Open file location"))
+                .svg(menu_icons::kFolderOpen)
+                .disabled(ppath.empty())
+                .on_click([ppath]() {
+                    notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
+                }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Properties"))
+                .svg(menu_icons::kInfo)
+                .disabled(ppath.empty())
+                .on_click([ppath]() {
+                    notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
+                }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Search online"))
+                .svg(menu_icons::kSearch)
+                .on_click([pname]() {
+                    ktm::SystemController::search_online(pname);
                 }));
             items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(ktui::MenuFlyoutItem(KTMT("Create memory dump"))
@@ -792,11 +820,6 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem(KTMT("File lock inspector..."))
                 .svg(menu_icons::kLock)
                 .on_click([&state]() { show_file_lock_inspector_flow(state); }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Search online"))
-                .svg(menu_icons::kSearch)
-                .on_click([pname]() {
-                    ktm::SystemController::search_online(pname);
-                }));
             items.push_back(ktui::MenuFlyoutItem::separator());
             const int vm = state.proc_view_mode.get();
             items.push_back(ktui::MenuFlyoutItem(KTMT("View mode"))
