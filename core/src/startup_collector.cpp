@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <thread>
 #include <Windows.h>
 #include <ShlObj.h>
 #include <shobjidl.h>
@@ -1031,103 +1032,133 @@ void scan_boot_execute(std::vector<StartupAppInfo>& out) {
 
 void StartupCollector::collect(std::vector<StartupAppInfo>& out_items) {
     out_items.clear();
-    ScopedComInit com_guard;
 
-    // 1. Logon: Registry Run / RunOnce / Policies / Startup Folders
-    scan_run_key(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
-        StartupSource::RegistryCurrentUser,
-        "HKCU_RUN",
-        "HKCU\\...\\Run",
-        out_items);
+    std::vector<StartupAppInfo> items_logon;
+    std::vector<StartupAppInfo> items_packaged;
+    std::vector<StartupAppInfo> items_tasks;
+    std::vector<StartupAppInfo> items_services;
+    std::vector<StartupAppInfo> items_drivers;
 
-    scan_run_key(
-        HKEY_LOCAL_MACHINE,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
-        StartupSource::RegistryLocalMachine,
-        "HKLM_RUN",
-        "HKLM\\...\\Run",
-        out_items);
+    // Run independent heavy scans concurrently across threads.
+    // Each thread touching COM initializes its own MTA apartment via ScopedComInit.
+    std::thread t_tasks([&items_tasks]() {
+        ScopedComInit com_guard;
+        scan_scheduled_tasks(items_tasks);
+    });
+    std::thread t_services([&items_services]() {
+        scan_scm_entries(SERVICE_WIN32, false, items_services);
+    });
+    std::thread t_drivers([&items_drivers]() {
+        scan_scm_entries(SERVICE_DRIVER, true, items_drivers);
+    });
+    std::thread t_packaged([&items_packaged]() {
+        scan_packaged_startup_tasks(items_packaged);
+    });
 
-    scan_run_key(
-        HKEY_LOCAL_MACHINE,
-        L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run",
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32",
-        StartupSource::RegistryLocalMachineWow64,
-        "HKLM_RUN32",
-        "HKLM\\...\\WOW6432\\Run",
-        out_items);
+    {
+        ScopedComInit com_guard;
+        // 1. Logon: Registry Run / RunOnce / Policies / Startup Folders
+        scan_run_key(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+            StartupSource::RegistryCurrentUser,
+            "HKCU_RUN",
+            "HKCU\\...\\Run",
+            items_logon);
 
-    scan_run_key(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
-        nullptr,
-        StartupSource::RegistryCurrentUserRunOnce,
-        "HKCU_RUNONCE",
-        "HKCU\\...\\RunOnce",
-        out_items);
+        scan_run_key(
+            HKEY_LOCAL_MACHINE,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+            StartupSource::RegistryLocalMachine,
+            "HKLM_RUN",
+            "HKLM\\...\\Run",
+            items_logon);
 
-    scan_run_key(
-        HKEY_LOCAL_MACHINE,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
-        nullptr,
-        StartupSource::RegistryLocalMachineRunOnce,
-        "HKLM_RUNONCE",
-        "HKLM\\...\\RunOnce",
-        out_items);
+        scan_run_key(
+            HKEY_LOCAL_MACHINE,
+            L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run",
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32",
+            StartupSource::RegistryLocalMachineWow64,
+            "HKLM_RUN32",
+            "HKLM\\...\\WOW6432\\Run",
+            items_logon);
 
-    scan_run_key(
-        HKEY_LOCAL_MACHINE,
-        L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
-        nullptr,
-        StartupSource::RegistryLocalMachineWow64RunOnce,
-        "HKLM_RUNONCE32",
-        "HKLM\\...\\WOW6432\\RunOnce",
-        out_items);
+        scan_run_key(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+            nullptr,
+            StartupSource::RegistryCurrentUserRunOnce,
+            "HKCU_RUNONCE",
+            "HKCU\\...\\RunOnce",
+            items_logon);
 
-    scan_run_key(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run",
-        nullptr,
-        StartupSource::PolicyRunCurrentUser,
-        "HKCU_POL_RUN",
-        "HKCU\\...\\Policies\\Run",
-        out_items);
+        scan_run_key(
+            HKEY_LOCAL_MACHINE,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+            nullptr,
+            StartupSource::RegistryLocalMachineRunOnce,
+            "HKLM_RUNONCE",
+            "HKLM\\...\\RunOnce",
+            items_logon);
 
-    scan_run_key(
-        HKEY_LOCAL_MACHINE,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run",
-        nullptr,
-        StartupSource::PolicyRunLocalMachine,
-        "HKLM_POL_RUN",
-        "HKLM\\...\\Policies\\Run",
-        out_items);
+        scan_run_key(
+            HKEY_LOCAL_MACHINE,
+            L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+            nullptr,
+            StartupSource::RegistryLocalMachineWow64RunOnce,
+            "HKLM_RUNONCE32",
+            "HKLM\\...\\WOW6432\\RunOnce",
+            items_logon);
 
-    scan_startup_folder(FOLDERID_Startup, HKEY_CURRENT_USER, StartupSource::StartupFolderCurrentUser,
-                        "DIR_CU", KTMT("User Startup Folder"), out_items);
-    scan_startup_folder(FOLDERID_CommonStartup, HKEY_LOCAL_MACHINE, StartupSource::StartupFolderCommon,
-                        "DIR_LM", KTMT("Common Startup Folder"), out_items);
+        scan_run_key(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run",
+            nullptr,
+            StartupSource::PolicyRunCurrentUser,
+            "HKCU_POL_RUN",
+            "HKCU\\...\\Policies\\Run",
+            items_logon);
 
-    // 2. Microsoft Store / Packaged Apps
-    scan_packaged_startup_tasks(out_items);
+        scan_run_key(
+            HKEY_LOCAL_MACHINE,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run",
+            nullptr,
+            StartupSource::PolicyRunLocalMachine,
+            "HKLM_POL_RUN",
+            "HKLM\\...\\Policies\\Run",
+            items_logon);
 
-    // 3. Scheduled Tasks (Boot / Logon / Session)
-    scan_scheduled_tasks(out_items);
+        scan_startup_folder(FOLDERID_Startup, HKEY_CURRENT_USER, StartupSource::StartupFolderCurrentUser,
+                            "DIR_CU", KTMT("User Startup Folder"), items_logon);
+        scan_startup_folder(FOLDERID_CommonStartup, HKEY_LOCAL_MACHINE, StartupSource::StartupFolderCommon,
+                            "DIR_LM", KTMT("Common Startup Folder"), items_logon);
 
-    // 4. Auto-Start & Disabled Windows Services
-    scan_scm_entries(SERVICE_WIN32, false, out_items);
+        // 6. System Boot / Winlogon / IFEO / AppInit / BootExecute
+        scan_winlogon_entries(items_logon);
+        scan_ifeo_debuggers(items_logon);
+        scan_appinit_dlls(items_logon);
+        scan_boot_execute(items_logon);
+    }
 
-    // 5. Boot / System / Auto-Start Kernel & FS Drivers
-    scan_scm_entries(SERVICE_DRIVER, true, out_items);
+    if (t_tasks.joinable()) t_tasks.join();
+    if (t_services.joinable()) t_services.join();
+    if (t_drivers.joinable()) t_drivers.join();
+    if (t_packaged.joinable()) t_packaged.join();
 
-    // 6. System Boot / Winlogon / IFEO / AppInit / BootExecute
-    scan_winlogon_entries(out_items);
-    scan_ifeo_debuggers(out_items);
-    scan_appinit_dlls(out_items);
-    scan_boot_execute(out_items);
+    out_items.reserve(items_logon.size() + items_packaged.size() +
+                      items_tasks.size() + items_services.size() + items_drivers.size());
+    auto append = [&](std::vector<StartupAppInfo>& src) {
+        out_items.insert(out_items.end(),
+                         std::make_move_iterator(src.begin()),
+                         std::make_move_iterator(src.end()));
+    };
+    append(items_logon);
+    append(items_packaged);
+    append(items_tasks);
+    append(items_services);
+    append(items_drivers);
 
     std::sort(out_items.begin(), out_items.end(),
               [](const StartupAppInfo& a, const StartupAppInfo& b) {

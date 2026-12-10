@@ -1,6 +1,7 @@
 #include "ui_state.hpp"
 #include "win32_tray.hpp"
 
+#include "ktm/config.hpp"
 #include "ktm/elevated_privilege_launcher.hpp"
 #include "ktm/updater.hpp"
 
@@ -141,6 +142,27 @@ int main(int argc, char** argv) {
     // ICMLuaUtil based launcher so low-privilege sessions can elevate silently.
     ktm::ElevatedPrivilegeLauncher::install();
 
+    // 在初始化任何 UI 框架 / Engine / 字体枚举之前，先轻量读取配置完成自动提权与单实例判断，
+    // 避免非管理员进程白白跑完一整套初始化后立刻退出。
+    const bool is_admin = ktm::SystemController::is_elevated();
+    if (!smoke_pages) {
+        if (!is_admin) {
+            const ktm::AppConfig boot_cfg = ktm::AppConfig::load();
+            if (boot_cfg.auto_elevate_on_startup) {
+                if (ktm::SystemController::try_launch_via_scheduled_task() ||
+                    ktm::SystemController::relaunch_as_admin().ok()) {
+                    if (SUCCEEDED(com_hr)) ::CoUninitialize();
+                    return 0;
+                }
+            }
+        }
+        if (!ktm::win32_tray::acquire_single_instance_mutex()) {
+            ktm::win32_tray::notify_existing_instance();
+            if (SUCCEEDED(com_hr)) ::CoUninitialize();
+            return 0;
+        }
+    }
+
     ktui::Application app;
     // Step up global font, icon & control scale uniformly by one step (+12%).
     ktui::Window::set_global_ui_scale(1.12f);
@@ -149,19 +171,58 @@ int main(int argc, char** argv) {
     state->app = &app;
     ktm::ui::load_ui_config(*state);
 
-    const bool is_admin = ktm::SystemController::is_elevated();
-    if (!is_admin && !smoke_pages && state->auto_elevate_on_startup.get()) {
-        if (ktm::SystemController::relaunch_as_admin().ok()) {
-            if (SUCCEEDED(com_hr)) ::CoUninitialize();
-            return 0;
-        }
-    }
+    // Start background data collection IMMEDIATELY after config load (before window/D3D11/UI tree
+    // creation) so Tick 1 (~9ms) and parallel hardware discovery overlap with UI boot and the first
+    // painted frame already has live data!
+    auto tray = std::make_shared<ktm::win32_tray::SystemTrayIcon>();
+    auto on_perf_page = std::make_shared<std::atomic<bool>>(false);
+    uint64_t sub_token = state->engine.subscribe([state, &app, tray](const ktm::SnapshotPtr& snap) {
+        app.dispatcher().post_task([state, snap, tray]() {
+            state->snapshot = snap;
+            state->last_sample_time = std::chrono::steady_clock::now();
+            state->chart_scroll_phase.set(0.0f);
+            state->rev.set(state->rev.get() + 1);
+            if (snap) {
+                ktm::win32_tray::TrayMetricsSnapshot tm{};
+                tm.cpu_percent = snap->performance.cpu.total_utilization;
+                tm.mem_percent = snap->performance.memory.utilization_percent;
+                for (const auto& d : snap->performance.disks) {
+                    if (d.active_time_percent > tm.disk_percent) {
+                        tm.disk_percent = d.active_time_percent;
+                    }
+                }
+                double total_net_bps = 0.0;
+                uint64_t total_link_bps = 0;
+                for (const auto& n : snap->performance.networks) {
+                    if (n.connected) {
+                        total_net_bps += (n.send_bps + n.recv_bps);
+                        total_link_bps += n.link_speed_bps;
+                    }
+                }
+                tm.net_bytes_per_sec = total_net_bps / 8.0;
+                const double ref_bps = (total_link_bps > 0) ? static_cast<double>(total_link_bps) : 100'000'000.0;
+                tm.net_percent = std::clamp((total_net_bps / ref_bps) * 100.0, 0.0, 100.0);
+                for (const auto& g : snap->performance.gpus) {
+                    if (g.overall_utilization > tm.gpu_percent) {
+                        tm.gpu_percent = g.overall_utilization;
+                    }
+                }
+                tray->update_metrics(tm);
+            }
+        });
+    });
 
-    if (!smoke_pages && !ktm::win32_tray::acquire_single_instance_mutex()) {
-        ktm::win32_tray::notify_existing_instance();
-        if (SUCCEEDED(com_hr)) ::CoUninitialize();
-        return 0;
-    }
+    const std::string start_page = state->nav_selected.get();
+    on_perf_page->store(start_page == "performance", std::memory_order_relaxed);
+    state->engine.set_active_mask(mask_for_page(start_page));
+    static constexpr ktm::UpdateSpeed kStartSpeeds[] = {
+        ktm::UpdateSpeed::High,
+        ktm::UpdateSpeed::Normal,
+        ktm::UpdateSpeed::Low,
+        ktm::UpdateSpeed::Paused
+    };
+    const int sp_idx = std::clamp(state->update_speed_idx.get(), 0, 3);
+    state->engine.start(kStartSpeeds[sp_idx]);
 
     state->replace_system_taskmgr.set(ktm::SystemController::is_replacing_system_task_manager());
 
@@ -227,47 +288,6 @@ int main(int argc, char** argv) {
             state->nav_selected.set("file_lock");
         }
         ktm::ui::run_file_lock_check(*state, files.front());
-    });
-
-    auto tray = std::make_shared<ktm::win32_tray::SystemTrayIcon>();
-
-    // Subscribe to background engine ticks and marshal safely onto KTUI UI thread
-    // Do NOT block window creation with synchronous SampleMask::All — show window instantly!
-    auto on_perf_page = std::make_shared<std::atomic<bool>>(false);
-    uint64_t sub_token = state->engine.subscribe([state, &app, tray](const ktm::SnapshotPtr& snap) {
-        app.dispatcher().post_task([state, snap, tray]() {
-            state->snapshot = snap;
-            state->last_sample_time = std::chrono::steady_clock::now();
-            state->chart_scroll_phase.set(0.0f);
-            state->rev.set(state->rev.get() + 1);
-            if (snap) {
-                ktm::win32_tray::TrayMetricsSnapshot tm{};
-                tm.cpu_percent = snap->performance.cpu.total_utilization;
-                tm.mem_percent = snap->performance.memory.utilization_percent;
-                for (const auto& d : snap->performance.disks) {
-                    if (d.active_time_percent > tm.disk_percent) {
-                        tm.disk_percent = d.active_time_percent;
-                    }
-                }
-                double total_net_bps = 0.0;
-                uint64_t total_link_bps = 0;
-                for (const auto& n : snap->performance.networks) {
-                    if (n.connected) {
-                        total_net_bps += (n.send_bps + n.recv_bps);
-                        total_link_bps += n.link_speed_bps;
-                    }
-                }
-                tm.net_bytes_per_sec = total_net_bps / 8.0;
-                const double ref_bps = (total_link_bps > 0) ? static_cast<double>(total_link_bps) : 100'000'000.0;
-                tm.net_percent = std::clamp((total_net_bps / ref_bps) * 100.0, 0.0, 100.0);
-                for (const auto& g : snap->performance.gpus) {
-                    if (g.overall_utilization > tm.gpu_percent) {
-                        tm.gpu_percent = g.overall_utilization;
-                    }
-                }
-                tray->update_metrics(tm);
-            }
-        });
     });
 
     // Handle tab switches cleanly (action items use NavigationViewItem::selects_on_invoked(false) + on_click)
@@ -397,6 +417,10 @@ int main(int argc, char** argv) {
     };
 
     st->low_priv_infobar_open.set(!is_admin);
+    if (auto early_snap = state->engine.latest_snapshot()) {
+        state->snapshot = early_snap;
+        state->last_sample_time = std::chrono::steady_clock::now();
+    }
     win->set_content(build_root_content());
 
     // 语言切换后重建整个界面（导航、标题栏搜索框、窗口标题、当前页面）
@@ -451,20 +475,22 @@ int main(int argc, char** argv) {
             return true;
         });
 
-    // Start background worker BEFORE win->show() so the 15ms fast_initial Tick 1
-    // overlaps with window/swapchain creation and the process list is populated on frame 1!
-    const std::string start_page = state->nav_selected.get();
-    on_perf_page->store(start_page == "performance", std::memory_order_relaxed);
-    state->engine.set_active_mask(mask_for_page(start_page));
-    static constexpr ktm::UpdateSpeed kStartSpeeds[] = {
-        ktm::UpdateSpeed::High,
-        ktm::UpdateSpeed::Normal,
-        ktm::UpdateSpeed::Low,
-        ktm::UpdateSpeed::Paused
-    };
-    const int sp_idx = std::clamp(state->update_speed_idx.get(), 0, 3);
-    state->engine.start(kStartSpeeds[sp_idx]);
+    if (!state->snapshot) {
+        if (auto early_snap = state->engine.latest_snapshot()) {
+            state->snapshot = early_snap;
+            state->last_sample_time = std::chrono::steady_clock::now();
+            state->rev.set(state->rev.get() + 1);
+        }
+    }
     win->show();
+    if (is_admin && !smoke_pages) {
+        const bool want_auto_elevate = state->auto_elevate_on_startup.get();
+        std::thread([want_auto_elevate]() {
+            const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            (void)ktm::SystemController::sync_auto_elevate_scheduled_task(want_auto_elevate);
+            if (SUCCEEDED(hr)) ::CoUninitialize();
+        }).detach();
+    }
     if (!smoke_pages) {
         ktm::win32_tray::activate_window_foreground(main_hwnd);
 

@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
+#include <mutex>
+#include <shared_mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace ktm::win {
@@ -152,14 +156,45 @@ FileVersionStrings query_file_version_strings(const std::wstring& path) {
     if (path.empty()) {
         return result;
     }
+
+    // Thread-safe process-wide cache keyed by lowercase path: eliminates repeated
+    // disk PE version-resource reads across ProcessCollector, StartupCollector, etc.
+    struct VersionCache {
+        std::shared_mutex mu;
+        std::unordered_map<std::wstring, FileVersionStrings> map;
+    };
+    static VersionCache cache;
+
+    std::wstring key = path;
+    for (wchar_t& ch : key) {
+        if (ch >= L'A' && ch <= L'Z') {
+            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+    }
+    {
+        std::shared_lock<std::shared_mutex> rlock(cache.mu);
+        auto it = cache.map.find(key);
+        if (it != cache.map.end()) {
+            return it->second;
+        }
+    }
+
+    auto store_and_return = [&](FileVersionStrings&& val) -> FileVersionStrings {
+        std::unique_lock<std::shared_mutex> wlock(cache.mu);
+        if (cache.map.size() < 4096) {
+            cache.map.emplace(std::move(key), val);
+        }
+        return std::move(val);
+    };
+
     DWORD dummy = 0;
     DWORD size = ::GetFileVersionInfoSizeW(path.c_str(), &dummy);
     if (size == 0) {
-        return result;
+        return store_and_return(std::move(result));
     }
     std::vector<uint8_t> buffer(size);
     if (!::GetFileVersionInfoW(path.c_str(), 0, size, buffer.data())) {
-        return result;
+        return store_and_return(std::move(result));
     }
 
     struct LangCodePage {
@@ -213,7 +248,7 @@ FileVersionStrings query_file_version_strings(const std::wstring& path) {
     result.file_description = query_str(L"FileDescription");
     result.company_name = query_str(L"CompanyName");
     result.product_name = query_str(L"ProductName");
-    return result;
+    return store_and_return(std::move(result));
 }
 
 std::string extract_filename(const std::string& path) {

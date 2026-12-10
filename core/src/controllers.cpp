@@ -1412,6 +1412,256 @@ Status SystemController::relaunch_as_admin() {
 
 namespace {
 
+constexpr const wchar_t* kAutoElevateTaskName = L"KTaskManager_AutoElevate";
+// 授权 Administrators/SYSTEM 完全控制，并允许已登录用户读取路径与按需触发运行
+constexpr const wchar_t* kAutoElevateTaskSddl = L"D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;AU)";
+
+struct ScopedBstr {
+    BSTR ptr = nullptr;
+    explicit ScopedBstr(const wchar_t* s) noexcept : ptr(s ? ::SysAllocString(s) : nullptr) {}
+    ~ScopedBstr() noexcept {
+        if (ptr) ::SysFreeString(ptr);
+    }
+    ScopedBstr(const ScopedBstr&) = delete;
+    ScopedBstr& operator=(const ScopedBstr&) = delete;
+};
+
+struct ScopedVariant {
+    VARIANT v{};
+    ScopedVariant() noexcept { ::VariantInit(&v); }
+    explicit ScopedVariant(const wchar_t* s) noexcept {
+        ::VariantInit(&v);
+        if (s) {
+            v.vt = VT_BSTR;
+            v.bstrVal = ::SysAllocString(s);
+        }
+    }
+    ~ScopedVariant() noexcept { ::VariantClear(&v); }
+    ScopedVariant(const ScopedVariant&) = delete;
+    ScopedVariant& operator=(const ScopedVariant&) = delete;
+};
+
+bool task_matches_current_exe(IRegisteredTask* task, const std::wstring& cur_exe, bool check_highest) noexcept {
+    if (!task || cur_exe.empty()) return false;
+    ITaskDefinition* def = nullptr;
+    if (FAILED(task->get_Definition(&def)) || !def) return false;
+
+    bool ok = false;
+    bool level_ok = !check_highest;
+    if (check_highest) {
+        IPrincipal* principal = nullptr;
+        if (SUCCEEDED(def->get_Principal(&principal)) && principal) {
+            TASK_RUNLEVEL_TYPE rl = TASK_RUNLEVEL_LUA;
+            if (SUCCEEDED(principal->get_RunLevel(&rl)) && rl == TASK_RUNLEVEL_HIGHEST) {
+                level_ok = true;
+            }
+            principal->Release();
+        }
+    }
+
+    if (level_ok) {
+        IActionCollection* actions = nullptr;
+        if (SUCCEEDED(def->get_Actions(&actions)) && actions) {
+            IAction* action = nullptr;
+            if (SUCCEEDED(actions->get_Item(1, &action)) && action) {
+                IExecAction* exec = nullptr;
+                if (SUCCEEDED(action->QueryInterface(IID_IExecAction, reinterpret_cast<void**>(&exec))) && exec) {
+                    BSTR raw_path = nullptr;
+                    if (SUCCEEDED(exec->get_Path(&raw_path)) && raw_path) {
+                        std::wstring p(raw_path);
+                        ::SysFreeString(raw_path);
+                        if (p.size() >= 2 && p.front() == L'"' && p.back() == L'"') {
+                            p = p.substr(1, p.size() - 2);
+                        }
+                        ok = (::_wcsicmp(p.c_str(), cur_exe.c_str()) == 0);
+                    }
+                    exec->Release();
+                }
+                action->Release();
+            }
+            actions->Release();
+        }
+    }
+
+    def->Release();
+    return ok;
+}
+
+} // namespace
+
+bool SystemController::try_launch_via_scheduled_task() {
+    wchar_t exe_buf[1024]{};
+    const DWORD exe_len = ::GetModuleFileNameW(nullptr, exe_buf, static_cast<DWORD>(_countof(exe_buf)));
+    if (exe_len == 0 || exe_len >= _countof(exe_buf)) return false;
+    const std::wstring cur_exe(exe_buf, exe_len);
+
+    ITaskService* service = nullptr;
+    HRESULT hr = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_ITaskService, reinterpret_cast<void**>(&service));
+    if (FAILED(hr) || !service) return false;
+
+    bool launched = false;
+    ScopedVariant empty;
+    if (SUCCEEDED(service->Connect(empty.v, empty.v, empty.v, empty.v))) {
+        ITaskFolder* root = nullptr;
+        ScopedBstr root_path(L"\\");
+        if (root_path.ptr && SUCCEEDED(service->GetFolder(root_path.ptr, &root)) && root) {
+            IRegisteredTask* task = nullptr;
+            ScopedBstr task_name(kAutoElevateTaskName);
+            if (task_name.ptr && SUCCEEDED(root->GetTask(task_name.ptr, &task)) && task) {
+                if (task_matches_current_exe(task, cur_exe, false)) {
+                    IRunningTask* running = nullptr;
+                    if (SUCCEEDED(task->Run(empty.v, &running))) {
+                        launched = true;
+                        if (running) running->Release();
+                    }
+                }
+                task->Release();
+            }
+            root->Release();
+        }
+    }
+    service->Release();
+    return launched;
+}
+
+Status SystemController::sync_auto_elevate_scheduled_task(bool enable) {
+    if (!is_elevated()) {
+        return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
+                             "Administrator privileges required to manage scheduled task");
+    }
+
+    ITaskService* service = nullptr;
+    HRESULT hr = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_ITaskService, reinterpret_cast<void**>(&service));
+    if (FAILED(hr) || !service) {
+        return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(hr), "CoCreateInstance(TaskScheduler) failed");
+    }
+
+    ScopedVariant empty;
+    hr = service->Connect(empty.v, empty.v, empty.v, empty.v);
+    if (FAILED(hr)) {
+        service->Release();
+        return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(hr), "ITaskService::Connect failed");
+    }
+
+    ITaskFolder* root = nullptr;
+    ScopedBstr root_path(L"\\");
+    hr = root_path.ptr ? service->GetFolder(root_path.ptr, &root) : E_OUTOFMEMORY;
+    if (FAILED(hr) || !root) {
+        service->Release();
+        return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(hr), "ITaskService::GetFolder failed");
+    }
+
+    ScopedBstr task_name(kAutoElevateTaskName);
+    if (!enable) {
+        hr = task_name.ptr ? root->DeleteTask(task_name.ptr, 0) : E_OUTOFMEMORY;
+        root->Release();
+        service->Release();
+        if (SUCCEEDED(hr) || HRESULT_CODE(hr) == ERROR_FILE_NOT_FOUND || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)) {
+            return Status::success();
+        }
+        return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(hr), "DeleteTask failed");
+    }
+
+    wchar_t exe_buf[1024]{};
+    const DWORD exe_len = ::GetModuleFileNameW(nullptr, exe_buf, static_cast<DWORD>(_countof(exe_buf)));
+    if (exe_len == 0 || exe_len >= _countof(exe_buf)) {
+        root->Release();
+        service->Release();
+        return status_from_last_error("GetModuleFileNameW");
+    }
+    const std::wstring cur_exe(exe_buf, exe_len);
+    std::wstring cur_dir;
+    const size_t slash = cur_exe.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) {
+        cur_dir = cur_exe.substr(0, slash);
+    }
+
+    // 若计划任务已存在且路径与最高权限一致，则无需重复写入
+    {
+        IRegisteredTask* existing = nullptr;
+        if (task_name.ptr && SUCCEEDED(root->GetTask(task_name.ptr, &existing)) && existing) {
+            const bool up_to_date = task_matches_current_exe(existing, cur_exe, true);
+            existing->Release();
+            if (up_to_date) {
+                root->Release();
+                service->Release();
+                return Status::success();
+            }
+        }
+    }
+
+    ITaskDefinition* def = nullptr;
+    hr = service->NewTask(0, &def);
+    if (FAILED(hr) || !def) {
+        root->Release();
+        service->Release();
+        return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(hr), "ITaskService::NewTask failed");
+    }
+
+    IPrincipal* principal = nullptr;
+    if (SUCCEEDED(def->get_Principal(&principal)) && principal) {
+        principal->put_LogonType(TASK_LOGON_INTERACTIVE_TOKEN);
+        principal->put_RunLevel(TASK_RUNLEVEL_HIGHEST);
+        principal->Release();
+    }
+
+    ITaskSettings* settings = nullptr;
+    if (SUCCEEDED(def->get_Settings(&settings)) && settings) {
+        settings->put_AllowDemandStart(VARIANT_TRUE);
+        settings->put_DisallowStartIfOnBatteries(VARIANT_FALSE);
+        settings->put_StopIfGoingOnBatteries(VARIANT_FALSE);
+        settings->put_StartWhenAvailable(VARIANT_FALSE);
+        settings->put_MultipleInstances(TASK_INSTANCES_PARALLEL);
+        ScopedBstr no_limit(L"PT0S");
+        if (no_limit.ptr) {
+            settings->put_ExecutionTimeLimit(no_limit.ptr);
+        }
+        settings->Release();
+    }
+
+    IActionCollection* actions = nullptr;
+    if (SUCCEEDED(def->get_Actions(&actions)) && actions) {
+        IAction* action = nullptr;
+        if (SUCCEEDED(actions->Create(TASK_ACTION_EXEC, &action)) && action) {
+            IExecAction* exec = nullptr;
+            if (SUCCEEDED(action->QueryInterface(IID_IExecAction, reinterpret_cast<void**>(&exec))) && exec) {
+                ScopedBstr exe_bstr(cur_exe.c_str());
+                if (exe_bstr.ptr) exec->put_Path(exe_bstr.ptr);
+                if (!cur_dir.empty()) {
+                    ScopedBstr dir_bstr(cur_dir.c_str());
+                    if (dir_bstr.ptr) exec->put_WorkingDirectory(dir_bstr.ptr);
+                }
+                exec->Release();
+            }
+            action->Release();
+        }
+        actions->Release();
+    }
+
+    IRegisteredTask* registered = nullptr;
+    ScopedVariant sddl_var(kAutoElevateTaskSddl);
+    hr = root->RegisterTaskDefinition(
+        task_name.ptr, def, TASK_CREATE_OR_UPDATE,
+        empty.v, empty.v, TASK_LOGON_INTERACTIVE_TOKEN, sddl_var.v, &registered);
+    if (FAILED(hr)) {
+        hr = root->RegisterTaskDefinition(
+            task_name.ptr, def, TASK_CREATE_OR_UPDATE,
+            empty.v, empty.v, TASK_LOGON_INTERACTIVE_TOKEN, empty.v, &registered);
+    }
+    if (registered) registered->Release();
+    def->Release();
+    root->Release();
+    service->Release();
+
+    return SUCCEEDED(hr)
+        ? Status::success()
+        : Status::error(ErrorCode::SystemError, static_cast<uint32_t>(hr), "RegisterTaskDefinition failed");
+}
+
+namespace {
+
 constexpr wchar_t kTaskMgrIfeoKey[] =
     L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe";
 

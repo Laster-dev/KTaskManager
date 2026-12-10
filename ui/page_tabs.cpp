@@ -2,8 +2,10 @@
 #include "context_menu_kit.hpp"
 
 #include <Windows.h>
+#include <objbase.h>
 #include <algorithm>
 #include <cstdio>
+#include <thread>
 #include <unordered_map>
 
 namespace ktm::ui {
@@ -1501,8 +1503,15 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 .child(
                     ktui::ToggleSwitch()
                         .checked(state.auto_elevate_on_startup.get())
-                        .on_change([&state](bool) {
+                        .on_change([&state](bool checked) {
                             save_ui_config(state);
+                            if (ktm::SystemController::is_elevated()) {
+                                std::thread([checked]() {
+                                    const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                                    (void)ktm::SystemController::sync_auto_elevate_scheduled_task(checked);
+                                    if (SUCCEEDED(hr)) ::CoUninitialize();
+                                }).detach();
+                            }
                         })
                         .bind_two_way(state.auto_elevate_on_startup)
                 )

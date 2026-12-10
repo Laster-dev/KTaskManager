@@ -214,9 +214,22 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
     )
     if (MSVC)
         target_compile_options(KTaskManager PRIVATE /bigobj)
+        target_link_libraries(KTaskManager PRIVATE delayimp)
         target_link_options(KTaskManager PRIVATE
             "/SUBSYSTEM:WINDOWS"
             "/ENTRY:mainCRTStartup"
+            "/DELAYLOAD:dbghelp.dll"
+            "/DELAYLOAD:setupapi.dll"
+            "/DELAYLOAD:wlanapi.dll"
+            "/DELAYLOAD:winhttp.dll"
+            "/DELAYLOAD:wtsapi32.dll"
+            "/DELAYLOAD:powrprof.dll"
+            "/DELAYLOAD:iphlpapi.dll"
+            "/DELAYLOAD:ws2_32.dll"
+            "/DELAYLOAD:version.dll"
+            "/DELAYLOAD:dwmapi.dll"
+            "/DELAYLOAD:bcrypt.dll"
+            "/DELAYLOAD:shlwapi.dll"
             $<$<CONFIG:Release>:/NODEFAULTLIB:libucrt.lib>
             $<$<CONFIG:Release>:ucrt.lib>
         )

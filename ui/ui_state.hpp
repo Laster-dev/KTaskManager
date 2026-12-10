@@ -100,6 +100,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::function<void()> rebuild_ui;     // 语言切换后重建整个界面（由 main 注入）
     ktui::State<int> default_page_idx{0};
     ktui::State<int> font_family_idx{0};   // 0=系统默认, >0=system_fonts 索引+1
+    std::string active_font_family;        // 延迟枚举系统字体前保存当前生效字体族
     ktui::State<double> font_size{13.0};
     ktui::State<int> font_weight_idx{1};
     std::vector<std::string> system_fonts;

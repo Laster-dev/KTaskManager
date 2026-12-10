@@ -1007,6 +1007,7 @@ void ensure_system_fonts(UiAppState& state) {
     if (state.system_fonts_loaded) return;
     state.system_fonts = enumerate_system_font_families();
     state.system_fonts_loaded = true;
+    state.font_family_idx.set(font_family_index_for(state, state.active_font_family));
 }
 
 int font_family_index_for(UiAppState& state, const std::string& family) {
@@ -1034,7 +1035,8 @@ std::string font_family_for_index(const UiAppState& state, int idx) {
 void apply_font_family(UiAppState& state, int idx) {
     const int max_idx = static_cast<int>(state.system_fonts.size());
     idx = std::clamp(idx, 0, max_idx);
-    kernetile::text::set_default_font_family(font_family_for_index(state, idx));
+    state.active_font_family = font_family_for_index(state, idx);
+    kernetile::text::set_default_font_family(state.active_font_family);
     if (state.window) {
         // 字体度量发生变化，需整棵树重新排版（仅标根节点会因约束未变而跳过脏子树）
         mark_subtree_needs_layout(state.window->root_render_box());
@@ -1100,10 +1102,10 @@ void load_ui_config(UiAppState& state) {
     state.pointer_reveal_enabled.set(cfg.pointer_reveal_enabled);
     apply_motion_settings(state.animation_mode.get(), state.pointer_reveal_enabled.get());
 
-    ensure_system_fonts(state);
-    const int font_family_idx = font_family_index_for(state, cfg.font_family);
-    state.font_family_idx.set(font_family_idx);
-    apply_font_family(state, font_family_idx);
+    // 启动阶段直接应用已保存字体族，延迟到首次打开「设置」页时再枚举全系统字体列表
+    state.active_font_family = cfg.font_family;
+    state.font_family_idx.set(0);
+    kernetile::text::set_default_font_family(state.active_font_family);
     state.font_size.set(static_cast<double>(std::clamp(cfg.font_size, kMinFontSize, kMaxFontSize)));
     apply_font_size(state, state.font_size.get());
     state.font_weight_idx.set(std::clamp(cfg.font_weight_idx, 0, kFontWeightOptionCount - 1));
@@ -1175,9 +1177,13 @@ void save_ui_config(UiAppState& state) {
     cfg.update_proxy_url = state.update_proxy_url.get();
     cfg.skipped_update_version = state.skipped_update_version;
 
-    const int font_family_idx =
-        std::clamp(state.font_family_idx.get(), 0, static_cast<int>(state.system_fonts.size()));
-    cfg.font_family = font_family_for_index(state, font_family_idx);
+    if (state.system_fonts_loaded) {
+        const int font_family_idx =
+            std::clamp(state.font_family_idx.get(), 0, static_cast<int>(state.system_fonts.size()));
+        cfg.font_family = font_family_for_index(state, font_family_idx);
+    } else {
+        cfg.font_family = state.active_font_family;
+    }
     cfg.font_size = static_cast<float>(
         std::clamp(state.font_size.get(), static_cast<double>(kMinFontSize), static_cast<double>(kMaxFontSize)));
     cfg.font_weight_idx = std::clamp(state.font_weight_idx.get(), 0, kFontWeightOptionCount - 1);

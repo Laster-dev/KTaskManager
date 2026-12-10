@@ -95,6 +95,8 @@ public:
     static Status open_services_mmc();
     static Status search_online(const std::string& query);
     static Status relaunch_as_admin();
+    static bool try_launch_via_scheduled_task();
+    static Status sync_auto_elevate_scheduled_task(bool enable);
     static bool is_replacing_system_task_manager() noexcept;
     static Status set_replace_system_task_manager(bool enable);
     static Status open_native_task_manager();

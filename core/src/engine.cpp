@@ -183,18 +183,39 @@ struct TaskManagerEngine::Impl {
 
         if (!perf_collector) {
             perf_collector = std::make_unique<PerformanceCollector>();
+            perf_collector->start_hardware_init_async([this]() {
+                wake_now.store(true, std::memory_order_release);
+                wake_cv.notify_all();
+            });
         }
 
-        // Zero-PDH pure-kernel PerformanceCollector::collect() runs in < 3ms & < 1MB RAM:
-        // always run full collection on Tick 1 and every tick so Disks/GPUs/Networks/Battery
-        // are 100% present immediately with ZERO lazy-loading delay!
         std::unordered_map<uint32_t, ProcessGpuUsage> gpu_by_pid;
-        perf_collector->collect(
-            cached_perf,
-            static_cast<uint32_t>(cached_procs.size()),
-            total_threads,
-            total_handles,
-            gpu_by_pid);
+        if (fast_initial && !perf_collector->is_hardware_ready()) {
+            // Ultra-fast Tick 1 (< 2ms): publish processes + CPU + memory + network immediately
+            // while 3-way parallel hardware discovery (disks, GPUs, EMI, battery, WLAN) completes in background.
+            perf_collector->collect_fast_initial(
+                cached_perf,
+                static_cast<uint32_t>(cached_procs.size()),
+                total_threads,
+                total_handles);
+        } else {
+            std::vector<uint32_t> known_pids;
+            if (!cached_procs.empty()) {
+                known_pids.reserve(cached_procs.size());
+                for (const auto& p : cached_procs) {
+                    if (p.pid > 4) {
+                        known_pids.push_back(p.pid);
+                    }
+                }
+            }
+            perf_collector->collect(
+                cached_perf,
+                static_cast<uint32_t>(cached_procs.size()),
+                total_threads,
+                total_handles,
+                gpu_by_pid,
+                known_pids.empty() ? nullptr : &known_pids);
+        }
 
         if (want_procs && !gpu_by_pid.empty()) {
             for (auto& p : cached_procs) {
@@ -294,9 +315,10 @@ struct TaskManagerEngine::Impl {
                         net_monitor.start();
                     }
                     app_history_collector.prewarm_async();
-                    // Follow up quickly (150ms) so Tick 2 enriches display names & real CPU % deltas
+                    // Follow up quickly (120ms max, or immediately when async hardware init finishes)
+                    // so Tick 2 enriches display names, Disks/GPUs/Battery, & real CPU % deltas.
                     std::unique_lock<std::mutex> lk(wake_mutex);
-                    wake_cv.wait_for(lk, std::chrono::milliseconds(150), [this]() {
+                    wake_cv.wait_for(lk, std::chrono::milliseconds(120), [this]() {
                         return !running.load(std::memory_order_acquire) || wake_now.exchange(false, std::memory_order_acq_rel);
                     });
                     continue;

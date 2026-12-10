@@ -1408,34 +1408,26 @@ public:
 [[nodiscard]] std::unique_ptr<ITextEngine> create_text_engine();
 
 ITextEngine& shared_text_engine();
+void prewarm_text_engine_async();
 bool register_font_memory(std::string_view family_alias, std::span<const uint8_t> font_bytes);
+
+// 全局默认字体族：当文本未显式指定 font_family 时生效；传空字符串恢复系统默认字体。
+void set_default_font_family(std::string_view family);
+[[nodiscard]] std::string default_font_family();
+[[nodiscard]] std::string_view resolve_font_family(std::string_view family);
+
+// 全局字体缩放与常规字重覆盖（修改后自动失效文本排版缓存）。
+void set_global_font_scale(float scale);
+[[nodiscard]] float global_font_scale();
+void set_global_font_weight(uint16_t weight);
+[[nodiscard]] uint16_t global_font_weight();
+[[nodiscard]] float adjust_font_size(float size) noexcept;
+[[nodiscard]] uint16_t adjust_font_weight(uint16_t weight) noexcept;
+
 std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float size,
                                                     uint16_t font_weight = 400, bool italic = false,
                                                     std::string_view font_family = "",
                                                     bool tabular_nums = false);
-
-// 全局默认字体族：当文本未显式指定 font_family 时生效。
-// 传入空字符串可恢复系统默认字体 (Segoe UI)。修改后会自动失效文本排版缓存。
-void set_default_font_family(std::string_view family);
-[[nodiscard]] std::string default_font_family();
-
-// 将空字体族解析为当前全局默认字体族。返回的视图指向线程本地存储，
-// 在当前线程下一次解析前保持有效（显式传入的字体族会原样返回）。
-[[nodiscard]] std::string_view resolve_font_family(std::string_view family);
-
-// 全局字体缩放：所有通过 TextMeasure / 渲染器绘制的文字都会按此系数缩放，
-// 1.0 表示不缩放。修改后已有的文本排版缓存会失效。
-void set_global_font_scale(float scale);
-[[nodiscard]] float global_font_scale();
-
-// 全局常规字重覆盖：仅当文本使用 Regular(400) 时生效，显式设置的其他字重保持不变。
-void set_global_font_weight(uint16_t weight);
-[[nodiscard]] uint16_t global_font_weight();
-
-// 将逻辑字号 / 字重解析为实际用于排版与绘制的值。
-[[nodiscard]] float adjust_font_size(float size) noexcept;
-[[nodiscard]] uint16_t adjust_font_weight(uint16_t weight) noexcept;
-
 std::vector<size_t> grapheme_boundaries(std::string_view text);
 
 } // namespace kernetile::text

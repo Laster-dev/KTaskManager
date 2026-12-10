@@ -31,6 +31,9 @@
 #include <wlanapi.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <thread>
 
 namespace ktm {
@@ -206,7 +209,7 @@ std::wstring discover_battery_device_path() {
     return result;
 }
 
-void sample_battery_state(BatteryPerformance& bat, const std::wstring& cached_dev_path) {
+void sample_battery_state(BatteryPerformance& bat, const std::wstring& cached_dev_path, bool query_ec_details) {
     SYSTEM_POWER_STATUS sps{};
     if (!::GetSystemPowerStatus(&sps) || (sps.BatteryFlag & 128) != 0 || sps.BatteryLifePercent == 255) {
         bat.present = false;
@@ -219,7 +222,7 @@ void sample_battery_state(BatteryPerformance& bat, const std::wstring& cached_de
     bat.estimated_remaining_sec = (sps.BatteryLifeTime != 0xFFFFFFFFu) ? sps.BatteryLifeTime : 0;
     bat.charge_history.push(static_cast<float>(bat.charge_percent));
 
-    if (cached_dev_path.empty()) return;
+    if (!query_ec_details || cached_dev_path.empty()) return;
 
     HANDLE hb = ::CreateFileW(cached_dev_path.c_str(), GENERIC_READ | GENERIC_WRITE,
                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
@@ -1004,6 +1007,22 @@ struct PerformanceCollector::Impl {
     // WLAN handle for Wi-Fi SSID & signal
     HANDLE wlan_handle = nullptr;
 
+    // Cached slow-changing metadata to avoid expensive per-tick RPC / EC IOCTLs
+    uint64_t installed_phys_bytes = 0;
+    uint64_t last_net_meta_ms = 0;
+    std::unordered_map<uint64_t, std::pair<std::string, std::string>> cached_luid_ips;
+    std::unordered_map<std::string, WlanConnectionInfo> cached_wlan_map;
+    uint64_t last_battery_ec_ms = 0;
+    bool prev_bat_ac = false;
+    bool prev_bat_charging = false;
+
+    // Parallel background hardware discovery state (disks, GPUs, EMI, battery, WLAN)
+    std::atomic<bool> hw_ready{false};
+    std::mutex hw_mutex;
+    std::condition_variable hw_cv;
+    bool hw_started = false;
+    std::thread hw_init_thread;
+
     Impl() {
         cpu_state.name = query_cpu_brand_string();
         query_cpu_topology(cpu_state);
@@ -1014,20 +1033,59 @@ struct PerformanceCollector::Impl {
 
         query_smbios_memory_info(mem_state);
         pagefile_drives = query_pagefile_drives();
+        ULONGLONG installed_kb = 0;
+        if (::GetPhysicallyInstalledSystemMemory(&installed_kb)) {
+            installed_phys_bytes = installed_kb * 1024ULL;
+        }
 
         d3dkmt.init();
-        emi_power.init();
-        init_disks();
-        init_gpus();
-        battery_dev_path = discover_battery_device_path();
+    }
 
-        DWORD neg_ver = 0;
-        if (::WlanOpenHandle(2, nullptr, &neg_ver, &wlan_handle) != ERROR_SUCCESS) {
-            wlan_handle = nullptr;
+    void start_hardware_init_async(std::function<void()> on_ready) {
+        std::lock_guard<std::mutex> lk(hw_mutex);
+        if (hw_started) {
+            return;
         }
+        hw_started = true;
+        hw_init_thread = std::thread([this, cb = std::move(on_ready)]() {
+            // Run independent slow hardware probes concurrently (3-way parallel)
+            std::thread t_disks([this]() { init_disks(); });
+            std::thread t_gpus([this]() { init_gpus(); });
+
+            emi_power.init();
+            battery_dev_path = discover_battery_device_path();
+            DWORD neg_ver = 0;
+            if (::WlanOpenHandle(2, nullptr, &neg_ver, &wlan_handle) != ERROR_SUCCESS) {
+                wlan_handle = nullptr;
+            }
+
+            if (t_disks.joinable()) t_disks.join();
+            if (t_gpus.joinable()) t_gpus.join();
+
+            {
+                std::lock_guard<std::mutex> done_lk(hw_mutex);
+                hw_ready.store(true, std::memory_order_release);
+            }
+            hw_cv.notify_all();
+            if (cb) {
+                cb();
+            }
+        });
+    }
+
+    void ensure_hardware_ready() {
+        if (hw_ready.load(std::memory_order_acquire)) {
+            return;
+        }
+        start_hardware_init_async({});
+        std::unique_lock<std::mutex> lk(hw_mutex);
+        hw_cv.wait(lk, [this]() { return hw_ready.load(std::memory_order_acquire); });
     }
 
     ~Impl() {
+        if (hw_init_thread.joinable()) {
+            hw_init_thread.join();
+        }
         for (auto& g : gpu_adapters) {
             if (g.h_adapter != 0 && d3dkmt.close_adapter) {
                 D3DKMT_CLOSEADAPTER ca{g.h_adapter};
@@ -1077,9 +1135,6 @@ struct PerformanceCollector::Impl {
                 cd.has_prev = true;
             }
             ::CloseHandle(h);
-
-            double tc = query_disk_temperature_c(disk_idx);
-            if (tc >= 0.0) cd.state.temperature_c = tc;
 
             disk_states.emplace(disk_idx, std::move(cd));
         }
@@ -1261,9 +1316,11 @@ struct PerformanceCollector::Impl {
         cpu_state.thread_count = thread_count;
         cpu_state.handle_count = handle_count;
         cpu_state.uptime_seconds = ::GetTickCount64() / 1000ULL;
-        emi_power.sample();
-        if (emi_power.last_pkg_watts >= 0.0) {
-            cpu_state.power_watts = emi_power.last_pkg_watts;
+        if (hw_ready.load(std::memory_order_acquire)) {
+            emi_power.sample();
+            if (emi_power.last_pkg_watts >= 0.0) {
+                cpu_state.power_watts = emi_power.last_pkg_watts;
+            }
         }
 
         std::vector<KtmProcessorPowerInfo> pwr(cpu_state.logical_processors);
@@ -1353,20 +1410,18 @@ struct PerformanceCollector::Impl {
                                        : 0;
         }
 
-        ULONGLONG installed_kb = 0;
-        if (::GetPhysicallyInstalledSystemMemory(&installed_kb)) {
-            const uint64_t installed_bytes = installed_kb * 1024ULL;
-            if (installed_bytes > mem_state.total_physical_bytes) {
-                mem_state.hardware_reserved_bytes = installed_bytes - mem_state.total_physical_bytes;
-            }
+        if (installed_phys_bytes > mem_state.total_physical_bytes) {
+            mem_state.hardware_reserved_bytes = installed_phys_bytes - mem_state.total_physical_bytes;
         }
 
         mem_state.history.push(static_cast<float>(mem_state.utilization_percent));
     }
 
-    void sample_disks_and_gpus(std::unordered_map<uint32_t, ProcessGpuUsage>& out_gpu_by_pid) {
+    void sample_disks_and_gpus(
+        std::unordered_map<uint32_t, ProcessGpuUsage>& out_gpu_by_pid,
+        const std::vector<uint32_t>* known_pids = nullptr) {
         out_gpu_by_pid.clear();
-        const bool poll_slow = (slow_sensor_tick++ % 4 == 0);
+        const bool poll_slow = (++slow_sensor_tick % 4 == 0);
 
         // ---- Disks (Zero-PDH IOCTL_DISK_PERFORMANCE, < 0.3ms!) ----
         for (auto& [idx, cd] : disk_states) {
@@ -1418,23 +1473,34 @@ struct PerformanceCollector::Impl {
                                       : 0;
         last_gpu_sample_100ns = now_100ns;
 
-        // Open handles once for per-process D3DKMT GPU statistics
+        // Open handles once for per-process D3DKMT GPU statistics (reuse known_pids when supplied)
         std::vector<std::pair<uint32_t, HANDLE>> proc_handles;
         if (d3dkmt.ready() && !gpu_adapters.empty()) {
-            HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if (snap != INVALID_HANDLE_VALUE) {
-                PROCESSENTRY32W pe{};
-                pe.dwSize = sizeof(pe);
-                if (::Process32FirstW(snap, &pe)) {
-                    do {
-                        if (pe.th32ProcessID <= 4) continue;
-                        HANDLE hp = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pe.th32ProcessID);
-                        if (hp) {
-                            proc_handles.emplace_back(pe.th32ProcessID, hp);
-                        }
-                    } while (::Process32NextW(snap, &pe));
+            if (known_pids && !known_pids->empty()) {
+                proc_handles.reserve(known_pids->size());
+                for (uint32_t pid : *known_pids) {
+                    if (pid <= 4) continue;
+                    HANDLE hp = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+                    if (hp) {
+                        proc_handles.emplace_back(pid, hp);
+                    }
                 }
-                ::CloseHandle(snap);
+            } else {
+                HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (snap != INVALID_HANDLE_VALUE) {
+                    PROCESSENTRY32W pe{};
+                    pe.dwSize = sizeof(pe);
+                    if (::Process32FirstW(snap, &pe)) {
+                        do {
+                            if (pe.th32ProcessID <= 4) continue;
+                            HANDLE hp = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pe.th32ProcessID);
+                            if (hp) {
+                                proc_handles.emplace_back(pe.th32ProcessID, hp);
+                            }
+                        } while (::Process32NextW(snap, &pe));
+                    }
+                    ::CloseHandle(snap);
+                }
             }
         }
 
@@ -1701,34 +1767,42 @@ struct PerformanceCollector::Impl {
         return out;
     }
 
-    void sample_networks() {
-        std::unordered_map<uint64_t, std::pair<std::string, std::string>> luid_ips;
-        ULONG addr_buf_len = 64 * 1024;
-        std::vector<uint8_t> addr_buf(addr_buf_len);
-        if (::GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
-                                   nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(addr_buf.data()),
-                                   &addr_buf_len) == ERROR_SUCCESS) {
-            for (auto* aa = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(addr_buf.data()); aa; aa = aa->Next) {
-                uint64_t luid = aa->Luid.Value;
-                auto& ips = luid_ips[luid];
-                for (auto* ua = aa->FirstUnicastAddress; ua; ua = ua->Next) {
-                    if (ua->Address.lpSockaddr->sa_family == AF_INET && ips.first.empty()) {
-                        ips.first = format_adapter_ip(ua->Address);
-                    } else if (ua->Address.lpSockaddr->sa_family == AF_INET6 && ips.second.empty()) {
-                        ips.second = format_adapter_ip(ua->Address);
+    void sample_networks(bool fast_only = false) {
+        const uint64_t now_ms = win::now_monotonic_ms();
+        if (!fast_only && (last_net_meta_ms == 0 || (now_ms - last_net_meta_ms) >= 3000)) {
+            std::unordered_map<uint64_t, std::pair<std::string, std::string>> luid_ips;
+            ULONG addr_buf_len = 64 * 1024;
+            std::vector<uint8_t> addr_buf(addr_buf_len);
+            if (::GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                                       nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(addr_buf.data()),
+                                       &addr_buf_len) == ERROR_SUCCESS) {
+                for (auto* aa = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(addr_buf.data()); aa; aa = aa->Next) {
+                    uint64_t luid = aa->Luid.Value;
+                    auto& ips = luid_ips[luid];
+                    for (auto* ua = aa->FirstUnicastAddress; ua; ua = ua->Next) {
+                        if (ua->Address.lpSockaddr->sa_family == AF_INET && ips.first.empty()) {
+                            ips.first = format_adapter_ip(ua->Address);
+                        } else if (ua->Address.lpSockaddr->sa_family == AF_INET6 && ips.second.empty()) {
+                            ips.second = format_adapter_ip(ua->Address);
+                        }
                     }
                 }
             }
+            cached_luid_ips = std::move(luid_ips);
+            if (hw_ready.load(std::memory_order_acquire)) {
+                cached_wlan_map = query_wlan_info();
+            }
+            last_net_meta_ms = now_ms;
         }
 
-        const auto wlan_map = query_wlan_info();
+        const auto& luid_ips = cached_luid_ips;
+        const auto& wlan_map = cached_wlan_map;
 
         PMIB_IF_TABLE2 table = nullptr;
         if (::GetIfTable2(&table) != NO_ERROR || !table) {
             return;
         }
 
-        const uint64_t now_ms = win::now_monotonic_ms();
         for (ULONG i = 0; i < table->NumEntries; ++i) {
             const auto& row = table->Table[i];
             if (row.InterfaceAndOperStatusFlags.FilterInterface ||
@@ -1789,17 +1863,42 @@ struct PerformanceCollector::Impl {
 PerformanceCollector::PerformanceCollector() : impl_(std::make_unique<Impl>()) {}
 PerformanceCollector::~PerformanceCollector() = default;
 
+void PerformanceCollector::start_hardware_init_async(std::function<void()> on_ready) {
+    impl_->start_hardware_init_async(std::move(on_ready));
+}
+
+bool PerformanceCollector::is_hardware_ready() const noexcept {
+    return impl_->hw_ready.load(std::memory_order_acquire);
+}
+
 void PerformanceCollector::collect(
     PerformanceSnapshot& out_perf,
     uint32_t process_count,
     uint32_t thread_count,
     uint32_t handle_count,
-    std::unordered_map<uint32_t, ProcessGpuUsage>& out_gpu_by_pid) {
+    std::unordered_map<uint32_t, ProcessGpuUsage>& out_gpu_by_pid,
+    const std::vector<uint32_t>* known_pids) {
+    impl_->ensure_hardware_ready();
     impl_->sample_cpu(process_count, thread_count, handle_count);
-    impl_->sample_disks_and_gpus(out_gpu_by_pid);
+    impl_->sample_disks_and_gpus(out_gpu_by_pid, known_pids);
     impl_->sample_memory();
-    impl_->sample_networks();
-    sample_battery_state(impl_->battery_state, impl_->battery_dev_path);
+    impl_->sample_networks(false);
+
+    const uint64_t now_ms = win::now_monotonic_ms();
+    SYSTEM_POWER_STATUS sps{};
+    const bool has_sps = ::GetSystemPowerStatus(&sps) != FALSE;
+    const bool ac_now = has_sps && (sps.ACLineStatus == 1);
+    const bool chg_now = has_sps && ((sps.BatteryFlag & 8) != 0);
+    const bool need_ec = (impl_->last_battery_ec_ms == 0) ||
+                         (now_ms - impl_->last_battery_ec_ms >= 3000) ||
+                         (ac_now != impl_->prev_bat_ac) ||
+                         (chg_now != impl_->prev_bat_charging);
+    sample_battery_state(impl_->battery_state, impl_->battery_dev_path, need_ec);
+    if (need_ec) {
+        impl_->last_battery_ec_ms = now_ms;
+        impl_->prev_bat_ac = ac_now;
+        impl_->prev_bat_charging = chg_now;
+    }
 
     out_perf.cpu = impl_->cpu_state;
     out_perf.memory = impl_->mem_state;
@@ -1824,6 +1923,27 @@ void PerformanceCollector::collect(
     }
 }
 
+void PerformanceCollector::collect_fast_initial(
+    PerformanceSnapshot& out_perf,
+    uint32_t process_count,
+    uint32_t thread_count,
+    uint32_t handle_count) {
+    impl_->sample_cpu(process_count, thread_count, handle_count);
+    impl_->sample_memory();
+    impl_->sample_networks(true);
+    sample_battery_state(impl_->battery_state, {}, false);
+
+    out_perf.cpu = impl_->cpu_state;
+    out_perf.memory = impl_->mem_state;
+    out_perf.battery = impl_->battery_state;
+
+    out_perf.networks.clear();
+    out_perf.networks.reserve(impl_->net_states.size());
+    for (const auto& [luid, n] : impl_->net_states) {
+        out_perf.networks.push_back(n);
+    }
+}
+
 void PerformanceCollector::collect_light(
     PerformanceSnapshot& out_perf,
     uint32_t process_count,
@@ -1831,7 +1951,7 @@ void PerformanceCollector::collect_light(
     uint32_t handle_count) {
     impl_->sample_cpu(process_count, thread_count, handle_count);
     impl_->sample_memory();
-    impl_->sample_networks();
+    impl_->sample_networks(true);
 
     out_perf.cpu = impl_->cpu_state;
     out_perf.memory = impl_->mem_state;
