@@ -27,6 +27,7 @@
 #include <devguid.h>
 #include <batclass.h>
 #include <winioctl.h>
+#include <emi.h>
 #include <wlanapi.h>
 
 #include <atomic>
@@ -699,17 +700,159 @@ struct PerformanceCollector::Impl {
         uint64_t prev_running_100ns = 0;
         bool has_prev = false;
     };
+    // Zero-DLL Windows native Energy Meter Interface (Microsoft PPM RAPL) reader
+    // Exposes Intel iGPU (RAPL_Package0_PP1 / GT) power without extra DLLs or drivers.
+    struct EmiPowerReader {
+        HANDLE device = INVALID_HANDLE_VALUE;
+        uint32_t channel_count = 0;
+        int igpu_channel = -1;
+        uint64_t prev_energy_pwh = 0;
+        uint64_t prev_time_100ns = 0;
+        bool has_prev = false;
+        double last_igpu_watts = -1.0;
+
+        ~EmiPowerReader() { close(); }
+
+        void close() noexcept {
+            if (device != INVALID_HANDLE_VALUE) {
+                ::CloseHandle(device);
+                device = INVALID_HANDLE_VALUE;
+            }
+            channel_count = 0;
+            igpu_channel = -1;
+            has_prev = false;
+            last_igpu_watts = -1.0;
+        }
+
+        void init() {
+            close();
+            static constexpr GUID kEmiGuid = {
+                0x45bd8344, 0x7ed6, 0x49cf, {0xa4, 0x40, 0xc2, 0x76, 0xc9, 0x33, 0xb0, 0x53}
+            };
+            HDEVINFO hdev = ::SetupDiGetClassDevsW(&kEmiGuid, nullptr, nullptr,
+                                                   DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if (hdev == INVALID_HANDLE_VALUE) return;
+
+            SP_DEVICE_INTERFACE_DATA did{};
+            did.cbSize = sizeof(did);
+            for (DWORD i = 0;
+                 ::SetupDiEnumDeviceInterfaces(hdev, nullptr, &kEmiGuid, i, &did);
+                 ++i) {
+                DWORD req = 0;
+                ::SetupDiGetDeviceInterfaceDetailW(hdev, &did, nullptr, 0, &req, nullptr);
+                if (req == 0 || req > 4096) continue;
+                std::vector<BYTE> det_buf(req);
+                auto* det = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(det_buf.data());
+                det->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+                if (!::SetupDiGetDeviceInterfaceDetailW(hdev, &did, det, req, nullptr, nullptr)) continue;
+
+                HANDLE h = ::CreateFileW(det->DevicePath, GENERIC_READ,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                         nullptr, OPEN_EXISTING, 0, nullptr);
+                if (h == INVALID_HANDLE_VALUE) continue;
+
+                EMI_VERSION ver{};
+                DWORD br = 0;
+                if (!::DeviceIoControl(h, IOCTL_EMI_GET_VERSION, nullptr, 0,
+                                       &ver, sizeof(ver), &br, nullptr) ||
+                    ver.EmiVersion != EMI_VERSION_V2) {
+                    ::CloseHandle(h);
+                    continue;
+                }
+
+                EMI_METADATA_SIZE msz{};
+                if (!::DeviceIoControl(h, IOCTL_EMI_GET_METADATA_SIZE, nullptr, 0,
+                                       &msz, sizeof(msz), &br, nullptr) ||
+                    msz.MetadataSize < sizeof(EMI_METADATA_V2) || msz.MetadataSize > 65536) {
+                    ::CloseHandle(h);
+                    continue;
+                }
+
+                std::vector<BYTE> mbuf(msz.MetadataSize);
+                if (!::DeviceIoControl(h, IOCTL_EMI_GET_METADATA, nullptr, 0,
+                                       mbuf.data(), msz.MetadataSize, &br, nullptr)) {
+                    ::CloseHandle(h);
+                    continue;
+                }
+
+                auto* m2 = reinterpret_cast<EMI_METADATA_V2*>(mbuf.data());
+                const uint32_t ch_cnt = std::min<uint32_t>(static_cast<uint32_t>(m2->ChannelCount), 16u);
+                int found_igpu = -1;
+                EMI_CHANNEL_V2* ch = &m2->Channels[0];
+                const BYTE* end_ptr = mbuf.data() + mbuf.size();
+                for (uint32_t c = 0; c < ch_cnt; ++c) {
+                    if (reinterpret_cast<BYTE*>(ch) + sizeof(EMI_CHANNEL_V2) > end_ptr) break;
+                    if (ch->MeasurementUnit == EmiMeasurementUnitPicowattHours) {
+                        std::string cname = win::to_lower_ascii(win::wide_to_utf8(ch->ChannelName));
+                        if (cname.find("pp1") != std::string::npos ||
+                            cname.find("igpu") != std::string::npos ||
+                            cname.find("_gt") != std::string::npos) {
+                            found_igpu = static_cast<int>(c);
+                            break;
+                        }
+                    }
+                    ch = EMI_CHANNEL_V2_NEXT_CHANNEL(ch);
+                }
+
+                if (found_igpu >= 0) {
+                    device = h;
+                    channel_count = ch_cnt;
+                    igpu_channel = found_igpu;
+                    // Prime baseline energy counter
+                    (void)sample_igpu_watts();
+                    break;
+                }
+                ::CloseHandle(h);
+            }
+            ::SetupDiDestroyDeviceInfoList(hdev);
+        }
+
+        double sample_igpu_watts() noexcept {
+            if (device == INVALID_HANDLE_VALUE || igpu_channel < 0 ||
+                channel_count == 0 || channel_count > 16) {
+                return -1.0;
+            }
+            EMI_CHANNEL_MEASUREMENT_DATA data[16]{};
+            const DWORD out_bytes = static_cast<DWORD>(sizeof(EMI_CHANNEL_MEASUREMENT_DATA) * channel_count);
+            DWORD br = 0;
+            if (!::DeviceIoControl(device, IOCTL_EMI_GET_MEASUREMENT, nullptr, 0,
+                                   data, out_bytes, &br, nullptr)) {
+                return last_igpu_watts;
+            }
+            const auto& cur = data[igpu_channel];
+            if (has_prev && cur.AbsoluteTime > prev_time_100ns && cur.AbsoluteEnergy >= prev_energy_pwh) {
+                const double dt_s = static_cast<double>(cur.AbsoluteTime - prev_time_100ns) * 1e-7;
+                if (dt_s >= 0.05) {
+                    const double dpwh = static_cast<double>(cur.AbsoluteEnergy - prev_energy_pwh);
+                    const double w = (dpwh * 3.6e-9) / dt_s;
+                    if (w >= 0.0 && w < 500.0) {
+                        last_igpu_watts = w;
+                    }
+                    prev_energy_pwh = cur.AbsoluteEnergy;
+                    prev_time_100ns = cur.AbsoluteTime;
+                }
+            } else {
+                prev_energy_pwh = cur.AbsoluteEnergy;
+                prev_time_100ns = cur.AbsoluteTime;
+                has_prev = true;
+            }
+            return last_igpu_watts;
+        }
+    };
+
     struct CachedGpuAdapter {
         GpuPerformance state;
         LUID raw_luid{};
         D3DKMT_HANDLE h_adapter = 0;
         bool is_amd = false;
+        bool is_intel_igpu = false;
         uint32_t segment_count = 0;
         std::vector<uint8_t> segment_is_aperture; // 1 = shared system memory, 0 = dedicated VRAM
         std::vector<GpuNodeInfo> nodes;
         std::unordered_map<uint64_t, uint64_t> prev_proc_node_rt; // (pid << 16) | node_ordinal -> running_100ns
     };
     std::vector<CachedGpuAdapter> gpu_adapters;
+    EmiPowerReader emi_power;
     uint64_t last_gpu_sample_100ns = 0;
 
     // Cached Battery device path (zero per-tick SetupDi overhead!)
@@ -748,6 +891,7 @@ struct PerformanceCollector::Impl {
         pagefile_drives = query_pagefile_drives();
 
         d3dkmt.init();
+        emi_power.init();
         init_disks();
         init_gpus();
         battery_dev_path = discover_battery_device_path();
@@ -882,6 +1026,8 @@ struct PerformanceCollector::Impl {
             entry.is_amd = (name_low.find("amd") != std::string::npos ||
                             name_low.find("radeon") != std::string::npos ||
                             name_low.find("ati ") != std::string::npos);
+            entry.is_intel_igpu = (name_low.find("intel") != std::string::npos &&
+                                   name_low.find("arc") == std::string::npos);
             entry.state.index = static_cast<uint32_t>(gpu_adapters.size());
             entry.state.luid = luid;
             entry.state.name = std::move(adapter_name);
@@ -1183,6 +1329,7 @@ struct PerformanceCollector::Impl {
             g.state.shared_used_bytes = shd_used;
 
             // 2. Live temperature / power / memory clock via KMTQAITYPE_ADAPTERPERFDATA
+            bool has_wddm_power = false;
             if (g.h_adapter != 0) {
                 D3DKMT_ADAPTER_PERFDATA perf{};
                 perf.PhysicalAdapterIndex = 0;
@@ -1209,6 +1356,7 @@ struct PerformanceCollector::Impl {
                         } else {
                             g.state.power_watts = static_cast<double>(perf.Power) / 10.0;
                         }
+                        has_wddm_power = true;
                         if (g.state.power_source.empty()) {
                             g.state.power_source = KTMT("WDDM Kernel");
                         }
@@ -1216,6 +1364,14 @@ struct PerformanceCollector::Impl {
                     if (perf.MemoryFrequency > 0) {
                         g.state.mem_clock_mhz = static_cast<uint32_t>(perf.MemoryFrequency / 1000000ULL);
                     }
+                }
+            }
+            // Fallback for Intel integrated GPUs (WDDM does not expose iGPU power; read RAPL PP1 via Windows EMI)
+            if (g.is_intel_igpu && !has_wddm_power) {
+                const double emi_w = emi_power.sample_igpu_watts();
+                if (emi_w >= 0.0) {
+                    g.state.power_watts = emi_w;
+                    g.state.power_source = KTMT("Windows EMI (RAPL)");
                 }
             }
 

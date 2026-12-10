@@ -215,3 +215,4 @@
 {"Downloaded update file not found", {"未找到已下载的更新文件", "找不到已下載的更新檔案", "ダウンロードした更新ファイルが見つかりません", "다운로드한 업데이트 파일을 찾을 수 없습니다", "Fichier de mise à jour téléchargé introuvable", "Heruntergeladene Update-Datei nicht gefunden", "No se encontró el archivo de actualización descargado"}},
 {"Failed to launch updater process", {"启动更新进程失败", "啟動更新處理程序失敗", "アップデーター プロセスの起動に失敗しました", "업데이터 프로세스 실행 실패", "Échec du lancement du processus de mise à jour", "Update-Prozess konnte nicht gestartet werden", "Error al iniciar el proceso de actualización"}},
 {"GPU memory", {"GPU 内存", "GPU 記憶體", "GPU メモリ", "GPU 메모리", "Mémoire GPU", "GPU-Speicher", "Memoria de GPU"}},
+{"Windows EMI (RAPL)", {"Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)"}},
