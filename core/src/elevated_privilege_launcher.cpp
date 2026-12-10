@@ -2,6 +2,7 @@
 #include "ktm/win_utils.hpp"
 
 #include <Windows.h>
+#include <shellapi.h>
 #include <objbase.h>
 #include <strsafe.h>
 
@@ -133,19 +134,23 @@ Fn ntdll_export(const char* name) noexcept {
     return reinterpret_cast<Fn>(::GetProcAddress(ntdll, name));
 }
 
-SRWLOCK& peb_srwlock() noexcept {
-    static SRWLOCK lock = SRWLOCK_INIT;
-    return lock;
-}
+// ---------------------------------------------------------------------------
+// One-shot PEB masquerade.
+//
+// The reference CMSTPLUA exploit masquerades the process permanently and never
+// restores it, because the process exits immediately after the elevated launch.
+// We deliberately follow that behaviour: this code only ever runs inside the
+// short-lived --ktm-elevate-bootstrap helper spawned at startup. Restoring the
+// PEB on function exit would race with AppInfo's cross-process PEB read (which
+// is not guaranteed to finish before CoGetObject returns) and was the reason
+// the old in-UI-thread path intermittently fell back to a UAC prompt.
+// ---------------------------------------------------------------------------
 
 constexpr const wchar_t kExplorerPath[] = L"C:\\windows\\explorer.exe";
 constexpr const wchar_t kExplorerBase[] = L"explorer.exe";
 
 struct LdrContext {
     PVOID image_base = nullptr;
-    bool restore = false;
-    KtmUnicodeString saved_full{};
-    KtmUnicodeString saved_base{};
     bool found = false;
 };
 
@@ -155,112 +160,36 @@ void NTAPI ldr_callback(KtmLdrEntry* entry, PVOID context, BOOLEAN* stop) noexce
         *stop = FALSE;
         return;
     }
-    if (ctx->restore) {
-        entry->FullDllName = ctx->saved_full;
-        entry->BaseDllName = ctx->saved_base;
-    } else {
-        ctx->saved_full = entry->FullDllName;
-        ctx->saved_base = entry->BaseDllName;
-        init_unicode_string(entry->FullDllName, kExplorerPath);
-        init_unicode_string(entry->BaseDllName, kExplorerBase);
-    }
+    init_unicode_string(entry->FullDllName, kExplorerPath);
+    init_unicode_string(entry->BaseDllName, kExplorerBase);
     ctx->found = true;
     *stop = TRUE;
 }
 
-// ---------------------------------------------------------------------------
-// RAII guard: masquerade the PEB as explorer.exe on construction and always
-// restore the original bytes on destruction (including early-error paths).
-// ---------------------------------------------------------------------------
-
-class PebMasqueradeGuard {
-public:
-    PebMasqueradeGuard() noexcept {
-        ::AcquireSRWLockExclusive(&peb_srwlock());
-        srw_held_ = true;
-
-        peb_ = current_peb();
-        if (!peb_ || !peb_->ProcessParameters) {
-            return;
-        }
-
-        enter_ = ntdll_export<RtlCriticalSectionFn>("RtlEnterCriticalSection");
-        leave_ = ntdll_export<RtlCriticalSectionFn>("RtlLeaveCriticalSection");
-        enum_modules_ = ntdll_export<LdrEnumModulesFn>("LdrEnumerateLoadedModules");
-        if (!enter_ || !leave_) {
-            return; // Cannot protect ProcessParameters; leave PEB untouched.
-        }
-
-        original_image_ = peb_->ProcessParameters->ImagePathName;
-        original_command_ = peb_->ProcessParameters->CommandLine;
-
-        enter_(peb_->FastPebLock);
-        peb_locked_ = true;
-        init_unicode_string(peb_->ProcessParameters->ImagePathName, kExplorerPath);
-        init_unicode_string(peb_->ProcessParameters->CommandLine, kExplorerPath);
-        leave_(peb_->FastPebLock);
-        peb_locked_ = false;
-        params_changed_ = true;
-
-        if (enum_modules_) {
-            LdrContext ctx;
-            ctx.image_base = peb_->ImageBaseAddress;
-            enum_modules_(0, &ldr_callback, &ctx);
-            if (ctx.found) {
-                ldr_saved_full_ = ctx.saved_full;
-                ldr_saved_base_ = ctx.saved_base;
-                ldr_changed_ = true;
-            }
-        }
+void masquerade_peb_as_explorer() noexcept {
+    KtmPeb* peb = current_peb();
+    if (!peb || !peb->ProcessParameters) {
+        return;
     }
 
-    ~PebMasqueradeGuard() noexcept {
-        if (!peb_) {
-            if (srw_held_) ::ReleaseSRWLockExclusive(&peb_srwlock());
-            return;
-        }
-
-        if (ldr_changed_ && enum_modules_) {
-            LdrContext ctx;
-            ctx.image_base = peb_->ImageBaseAddress;
-            ctx.restore = true;
-            ctx.saved_full = ldr_saved_full_;
-            ctx.saved_base = ldr_saved_base_;
-            enum_modules_(0, &ldr_callback, &ctx);
-        }
-
-        if (params_changed_ && peb_->ProcessParameters && enter_ && leave_) {
-            enter_(peb_->FastPebLock);
-            peb_->ProcessParameters->ImagePathName = original_image_;
-            peb_->ProcessParameters->CommandLine = original_command_;
-            leave_(peb_->FastPebLock);
-        }
-
-        if (peb_locked_ && leave_ && peb_) {
-            leave_(peb_->FastPebLock);
-        }
-        if (srw_held_) {
-            ::ReleaseSRWLockExclusive(&peb_srwlock());
-        }
+    auto enter = ntdll_export<RtlCriticalSectionFn>("RtlEnterCriticalSection");
+    auto leave = ntdll_export<RtlCriticalSectionFn>("RtlLeaveCriticalSection");
+    auto enum_modules = ntdll_export<LdrEnumModulesFn>("LdrEnumerateLoadedModules");
+    if (!enter || !leave) {
+        return;
     }
 
-    PebMasqueradeGuard(const PebMasqueradeGuard&) = delete;
-    PebMasqueradeGuard& operator=(const PebMasqueradeGuard&) = delete;
+    enter(peb->FastPebLock);
+    init_unicode_string(peb->ProcessParameters->ImagePathName, kExplorerPath);
+    init_unicode_string(peb->ProcessParameters->CommandLine, kExplorerPath);
+    leave(peb->FastPebLock);
 
-private:
-    KtmPeb* peb_ = nullptr;
-    RtlCriticalSectionFn enter_ = nullptr;
-    RtlCriticalSectionFn leave_ = nullptr;
-    LdrEnumModulesFn enum_modules_ = nullptr;
-    KtmUnicodeString original_image_{};
-    KtmUnicodeString original_command_{};
-    KtmUnicodeString ldr_saved_full_{};
-    KtmUnicodeString ldr_saved_base_{};
-    bool params_changed_ = false;
-    bool ldr_changed_ = false;
-    bool peb_locked_ = false;
-    bool srw_held_ = false;
-};
+    if (enum_modules) {
+        LdrContext ctx;
+        ctx.image_base = peb->ImageBaseAddress;
+        enum_modules(0, &ldr_callback, &ctx);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // ICMLuaUtil (CMSTPLUA) COM interface, documented vtable layout.
@@ -330,35 +259,35 @@ HRESULT create_elevated_cmlua(ICMLuaUtil** out) noexcept {
 }
 
 // Runs a ShellExec through an auto-elevated ICMLuaUtil object. The PEB is
-// masqueraded only for the duration of the COM activation + call and restored
-// before this function returns.
+// masqueraded once and intentionally never restored: this function only runs in
+// the disposable bootstrap process, which exits right after the launch.
 Status invoke_elevated_shellexec(const std::wstring& file, const std::wstring& params) {
     if (file.empty()) {
         return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Command is empty");
     }
 
+    // Masquerade BEFORE any COM work, exactly like the reference main.cpp does
+    // (supMasqueradeProcess() precedes CoInitialize()).
+    masquerade_peb_as_explorer();
+
     const HRESULT co_hr = ::CoInitializeEx(
         nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     const bool should_uninit = (co_hr == S_OK);
 
+    ICMLuaUtil* util = nullptr;
+    const HRESULT hr = create_elevated_cmlua(&util);
     Status result;
-    {
-        PebMasqueradeGuard masquerade;
-
-        ICMLuaUtil* util = nullptr;
-        const HRESULT hr = create_elevated_cmlua(&util);
-        if (FAILED(hr) || !util) {
-            result = FAILED(hr) ? hresult_status("CoGetObject(ICMLuaUtil)", hr)
-                                : hresult_status("CoGetObject(ICMLuaUtil)", E_NOINTERFACE);
-        } else {
-            const HRESULT exec_hr = util->lpVtbl->ShellExec(
-                util, file.c_str(), params.empty() ? nullptr : params.c_str(),
-                nullptr, 0, SW_SHOWNORMAL);
-            util->lpVtbl->Release(util);
-            result = SUCCEEDED(exec_hr) ? Status::success()
-                                        : hresult_status("ICMLuaUtil::ShellExec", exec_hr);
-        }
-    } // PEB restored here, unconditionally.
+    if (FAILED(hr) || !util) {
+        result = FAILED(hr) ? hresult_status("CoGetObject(ICMLuaUtil)", hr)
+                            : hresult_status("CoGetObject(ICMLuaUtil)", E_NOINTERFACE);
+    } else {
+        const HRESULT exec_hr = util->lpVtbl->ShellExec(
+            util, file.c_str(), params.empty() ? nullptr : params.c_str(),
+            nullptr, 0, SW_SHOWNORMAL);
+        util->lpVtbl->Release(util);
+        result = SUCCEEDED(exec_hr) ? Status::success()
+                                    : hresult_status("ICMLuaUtil::ShellExec", exec_hr);
+    }
 
     if (should_uninit) {
         ::CoUninitialize();
@@ -449,6 +378,45 @@ std::wstring decode_wide_arg(const std::string& value) {
 }
 
 constexpr const char kHelperSwitch[] = "--ktm-elevated-helper";
+constexpr const char kBootstrapSwitch[] = "--ktm-elevate-bootstrap";
+
+// Spawn a clean, hidden copy of this executable carrying the elevation request.
+// The child performs the CMSTPLUA activation at startup, before any UI / D3D /
+// Shell COM initialisation, which is the only reliably silent context on
+// Windows 11 24H2+ / 26H2. This plain "open" launch never triggers UAC itself.
+Status spawn_bootstrap(const std::wstring& file, const std::wstring& args,
+                       RunPrivilegeLevel level) {
+    std::vector<wchar_t> exe(MAX_PATH * 4, L'\0');
+    const DWORD len = ::GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+    if (len == 0 || len >= exe.size()) {
+        return Status::error(ErrorCode::SystemError, ::GetLastError(),
+                             "GetModuleFileNameW failed");
+    }
+
+    std::wstring params;
+    params.reserve(128 + file.size() * 2 + args.size() * 2);
+    params += L"--ktm-elevate-bootstrap ";
+    params += std::to_wstring(static_cast<int>(level));
+    params += L" ";
+    params += encode_wide_arg(file);
+    if (!args.empty()) {
+        params += L" ";
+        params += encode_wide_arg(args);
+    }
+
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOASYNC;
+    sei.lpVerb = L"open";
+    sei.lpFile = exe.data();
+    sei.lpParameters = params.c_str();
+    sei.nShow = SW_HIDE;
+    if (!::ShellExecuteExW(&sei)) {
+        return Status::error(ErrorCode::SystemError, ::GetLastError(),
+                             "ShellExecuteExW(bootstrap)");
+    }
+    return Status::success();
+}
 
 Status launch_relayed(const std::wstring& file, const std::wstring& args,
                       RunPrivilegeLevel level) {
@@ -499,11 +467,49 @@ void split_shell_command(const std::wstring& raw, std::wstring& out_file,
 } // namespace
 
 void ElevatedPrivilegeLauncher::install() noexcept {
+    // In a normal (possibly long-lived UI) process, never touch CMSTPLUA
+    // directly. Hand the request to a clean bootstrap child instead.
+    SystemController::set_elevated_privilege_launcher(&spawn_bootstrap);
+}
+
+void ElevatedPrivilegeLauncher::install_bootstrap() noexcept {
+    // Only the fresh bootstrap child registers the real CMSTPLUA launcher.
     SystemController::set_elevated_privilege_launcher(&ElevatedPrivilegeLauncher::launch);
 }
 
 void ElevatedPrivilegeLauncher::uninstall() noexcept {
     SystemController::set_elevated_privilege_launcher(nullptr);
+}
+
+bool ElevatedPrivilegeLauncher::handle_bootstrap(int argc, char** argv) {
+    if (argc < 4 || argv == nullptr || std::strcmp(argv[1], kBootstrapSwitch) != 0) {
+        return false;
+    }
+
+    const int raw_level = std::atoi(argv[2]);
+    if (raw_level < static_cast<int>(RunPrivilegeLevel::Low) ||
+        raw_level > static_cast<int>(RunPrivilegeLevel::TrustedInstaller)) {
+        return false;
+    }
+
+    const std::wstring file = decode_wide_arg(argv[3]);
+    const std::wstring args = (argc >= 5) ? decode_wide_arg(argv[4]) : std::wstring();
+    if (file.empty()) {
+        return false;
+    }
+
+    // We are the clean child at process startup: register the real launcher so
+    // run_new_task routes to CMSTPLUA with the PEB already masqueraded. The
+    // disguise is permanent because this process exits as soon as we return.
+    install_bootstrap();
+    const Status st = SystemController::run_new_task(
+        win::wide_to_utf8(file), win::wide_to_utf8(args),
+        static_cast<RunPrivilegeLevel>(raw_level));
+    if (!st.ok()) {
+        const std::string msg = "KTaskManager bootstrap elevation: " + st.message + "\r\n";
+        ::OutputDebugStringA(msg.c_str());
+    }
+    return true;
 }
 
 Status ElevatedPrivilegeLauncher::launch(

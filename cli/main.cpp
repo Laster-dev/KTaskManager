@@ -169,6 +169,10 @@ void print_app_history(const SystemSnapshot& s, std::size_t limit) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // Clean bootstrap child: run the CMSTPLUA elevation before any other work.
+    if (ktm::ElevatedPrivilegeLauncher::handle_bootstrap(argc, argv)) {
+        return 0;
+    }
     // Elevated SYSTEM / TrustedInstaller relay entry point.
     if (ktm::ElevatedPrivilegeLauncher::handle_elevated_helper(argc, argv)) {
         return 0;
