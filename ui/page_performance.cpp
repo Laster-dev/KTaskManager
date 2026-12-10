@@ -555,6 +555,10 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
         draw_kpi(0.0f, 0.0f, KTMT("Utilization"), buf);
         std::snprintf(buf, sizeof(buf), "%.2f GHz", perf.cpu.current_speed_ghz);
         draw_kpi(76.0f, 0.0f, KTMT("Speed"), buf);
+        if (perf.cpu.power_watts >= 0.0) {
+            std::snprintf(buf, sizeof(buf), "%.1f W", perf.cpu.power_watts);
+            draw_kpi(184.0f, 0.0f, KTMT("Power"), buf);
+        }
 
         draw_kpi(0.0f, 52.0f, KTMT("Processes"), std::to_string(perf.cpu.process_count));
         draw_kpi(76.0f, 52.0f, KTMT("Threads"), std::to_string(perf.cpu.thread_count));
@@ -858,7 +862,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.cpu.total_history); },
             [](const ktm::PerformanceSnapshot& p) {
                 char b[64]{};
-                std::snprintf(b, sizeof(b), "%.0f%% %.2f GHz", p.cpu.total_utilization, p.cpu.current_speed_ghz);
+                if (p.cpu.power_watts >= 0.0) {
+                    std::snprintf(b, sizeof(b), "%.0f%% %.2f GHz %.1f W",
+                                  p.cpu.total_utilization, p.cpu.current_speed_ghz, p.cpu.power_watts);
+                } else {
+                    std::snprintf(b, sizeof(b), "%.0f%% %.2f GHz", p.cpu.total_utilization, p.cpu.current_speed_ghz);
+                }
                 return std::string(b);
             },
             nullptr));

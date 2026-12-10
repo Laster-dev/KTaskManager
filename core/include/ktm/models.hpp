@@ -120,6 +120,7 @@ struct CpuPerformance {
     uint64_t l3_cache_bytes = 0;
     double base_speed_ghz = 0.0;
     double current_speed_ghz = 0.0;
+    double power_watts = -1.0;        // < 0 if unavailable (Windows native EMI RAPL PKG)
 
     double total_utilization = 0.0;   // 0 - 100
     double kernel_utilization = 0.0;  // 0 - 100

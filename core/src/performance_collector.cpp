@@ -701,14 +701,19 @@ struct PerformanceCollector::Impl {
         bool has_prev = false;
     };
     // Zero-DLL Windows native Energy Meter Interface (Microsoft PPM RAPL) reader
-    // Exposes Intel iGPU (RAPL_Package0_PP1 / GT) power without extra DLLs or drivers.
+    // Exposes CPU package (RAPL_Package0_PKG) and Intel iGPU (RAPL_Package0_PP1 / GT) power
+    // without extra DLLs or kernel drivers.
     struct EmiPowerReader {
         HANDLE device = INVALID_HANDLE_VALUE;
         uint32_t channel_count = 0;
+        int pkg_channel = -1;
         int igpu_channel = -1;
-        uint64_t prev_energy_pwh = 0;
-        uint64_t prev_time_100ns = 0;
+        uint64_t prev_pkg_energy = 0;
+        uint64_t prev_pkg_time = 0;
+        uint64_t prev_igpu_energy = 0;
+        uint64_t prev_igpu_time = 0;
         bool has_prev = false;
+        double last_pkg_watts = -1.0;
         double last_igpu_watts = -1.0;
 
         ~EmiPowerReader() { close(); }
@@ -719,8 +724,10 @@ struct PerformanceCollector::Impl {
                 device = INVALID_HANDLE_VALUE;
             }
             channel_count = 0;
+            pkg_channel = -1;
             igpu_channel = -1;
             has_prev = false;
+            last_pkg_watts = -1.0;
             last_igpu_watts = -1.0;
         }
 
@@ -777,6 +784,7 @@ struct PerformanceCollector::Impl {
 
                 auto* m2 = reinterpret_cast<EMI_METADATA_V2*>(mbuf.data());
                 const uint32_t ch_cnt = std::min<uint32_t>(static_cast<uint32_t>(m2->ChannelCount), 16u);
+                int found_pkg = -1;
                 int found_igpu = -1;
                 EMI_CHANNEL_V2* ch = &m2->Channels[0];
                 const BYTE* end_ptr = mbuf.data() + mbuf.size();
@@ -784,22 +792,29 @@ struct PerformanceCollector::Impl {
                     if (reinterpret_cast<BYTE*>(ch) + sizeof(EMI_CHANNEL_V2) > end_ptr) break;
                     if (ch->MeasurementUnit == EmiMeasurementUnitPicowattHours) {
                         std::string cname = win::to_lower_ascii(win::wide_to_utf8(ch->ChannelName));
-                        if (cname.find("pp1") != std::string::npos ||
-                            cname.find("igpu") != std::string::npos ||
-                            cname.find("_gt") != std::string::npos) {
+                        if (found_pkg < 0 &&
+                            (cname.find("_pkg") != std::string::npos ||
+                             (cname.find("package") != std::string::npos &&
+                              cname.find("pp0") == std::string::npos &&
+                              cname.find("pp1") == std::string::npos &&
+                              cname.find("dram") == std::string::npos))) {
+                            found_pkg = static_cast<int>(c);
+                        } else if (found_igpu < 0 &&
+                                   (cname.find("pp1") != std::string::npos ||
+                                    cname.find("igpu") != std::string::npos ||
+                                    cname.find("_gt") != std::string::npos)) {
                             found_igpu = static_cast<int>(c);
-                            break;
                         }
                     }
                     ch = EMI_CHANNEL_V2_NEXT_CHANNEL(ch);
                 }
 
-                if (found_igpu >= 0) {
+                if (found_pkg >= 0 || found_igpu >= 0) {
                     device = h;
                     channel_count = ch_cnt;
+                    pkg_channel = found_pkg;
                     igpu_channel = found_igpu;
-                    // Prime baseline energy counter
-                    (void)sample_igpu_watts();
+                    sample();
                     break;
                 }
                 ::CloseHandle(h);
@@ -807,36 +822,43 @@ struct PerformanceCollector::Impl {
             ::SetupDiDestroyDeviceInfoList(hdev);
         }
 
-        double sample_igpu_watts() noexcept {
-            if (device == INVALID_HANDLE_VALUE || igpu_channel < 0 ||
-                channel_count == 0 || channel_count > 16) {
-                return -1.0;
+        void sample() noexcept {
+            if (device == INVALID_HANDLE_VALUE || channel_count == 0 || channel_count > 16) {
+                return;
             }
             EMI_CHANNEL_MEASUREMENT_DATA data[16]{};
             const DWORD out_bytes = static_cast<DWORD>(sizeof(EMI_CHANNEL_MEASUREMENT_DATA) * channel_count);
             DWORD br = 0;
             if (!::DeviceIoControl(device, IOCTL_EMI_GET_MEASUREMENT, nullptr, 0,
                                    data, out_bytes, &br, nullptr)) {
-                return last_igpu_watts;
+                return;
             }
-            const auto& cur = data[igpu_channel];
-            if (has_prev && cur.AbsoluteTime > prev_time_100ns && cur.AbsoluteEnergy >= prev_energy_pwh) {
-                const double dt_s = static_cast<double>(cur.AbsoluteTime - prev_time_100ns) * 1e-7;
-                if (dt_s >= 0.05) {
-                    const double dpwh = static_cast<double>(cur.AbsoluteEnergy - prev_energy_pwh);
-                    const double w = (dpwh * 3.6e-9) / dt_s;
-                    if (w >= 0.0 && w < 500.0) {
-                        last_igpu_watts = w;
+            auto update_ch = [](const EMI_CHANNEL_MEASUREMENT_DATA& cur,
+                                uint64_t& prev_e, uint64_t& prev_t,
+                                bool has_p, double& out_w) {
+                if (has_p && cur.AbsoluteTime > prev_t && cur.AbsoluteEnergy >= prev_e) {
+                    const double dt_s = static_cast<double>(cur.AbsoluteTime - prev_t) * 1e-7;
+                    if (dt_s >= 0.05) {
+                        const double dpwh = static_cast<double>(cur.AbsoluteEnergy - prev_e);
+                        const double w = (dpwh * 3.6e-9) / dt_s;
+                        if (w >= 0.0 && w < 600.0) {
+                            out_w = w;
+                        }
+                        prev_e = cur.AbsoluteEnergy;
+                        prev_t = cur.AbsoluteTime;
                     }
-                    prev_energy_pwh = cur.AbsoluteEnergy;
-                    prev_time_100ns = cur.AbsoluteTime;
+                } else {
+                    prev_e = cur.AbsoluteEnergy;
+                    prev_t = cur.AbsoluteTime;
                 }
-            } else {
-                prev_energy_pwh = cur.AbsoluteEnergy;
-                prev_time_100ns = cur.AbsoluteTime;
-                has_prev = true;
+            };
+            if (pkg_channel >= 0 && pkg_channel < static_cast<int>(channel_count)) {
+                update_ch(data[pkg_channel], prev_pkg_energy, prev_pkg_time, has_prev, last_pkg_watts);
             }
-            return last_igpu_watts;
+            if (igpu_channel >= 0 && igpu_channel < static_cast<int>(channel_count)) {
+                update_ch(data[igpu_channel], prev_igpu_energy, prev_igpu_time, has_prev, last_igpu_watts);
+            }
+            has_prev = true;
         }
     };
 
@@ -1131,6 +1153,10 @@ struct PerformanceCollector::Impl {
         cpu_state.thread_count = thread_count;
         cpu_state.handle_count = handle_count;
         cpu_state.uptime_seconds = ::GetTickCount64() / 1000ULL;
+        emi_power.sample();
+        if (emi_power.last_pkg_watts >= 0.0) {
+            cpu_state.power_watts = emi_power.last_pkg_watts;
+        }
 
         std::vector<KtmProcessorPowerInfo> pwr(cpu_state.logical_processors);
         if (::CallNtPowerInformation(ProcessorInformation, nullptr, 0, pwr.data(),
@@ -1368,9 +1394,8 @@ struct PerformanceCollector::Impl {
             }
             // Fallback for Intel integrated GPUs (WDDM does not expose iGPU power; read RAPL PP1 via Windows EMI)
             if (g.is_intel_igpu && !has_wddm_power) {
-                const double emi_w = emi_power.sample_igpu_watts();
-                if (emi_w >= 0.0) {
-                    g.state.power_watts = emi_w;
+                if (emi_power.last_igpu_watts >= 0.0) {
+                    g.state.power_watts = emi_power.last_igpu_watts;
                     g.state.power_source = KTMT("Windows EMI (RAPL)");
                 }
             }
