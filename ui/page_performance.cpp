@@ -146,6 +146,14 @@ const ktm::GpuPerformance* current_gpu(const UiAppState& state) {
     return (idx < gpus.size()) ? &gpus[idx] : nullptr;
 }
 
+std::string format_disk_title(const ktm::DiskPerformance& d) {
+    std::string s = std::string(KTMT("Disk")) + " " + std::to_string(d.index);
+    if (!d.drive_letters.empty()) {
+        s += " (" + d.drive_letters + ")";
+    }
+    return s;
+}
+
 std::string build_perf_header_title(const UiAppState& state) {
     if (!state.snapshot) return "CPU";
     const auto& perf = state.snapshot->performance;
@@ -155,7 +163,7 @@ std::string build_perf_header_title(const UiAppState& state) {
     if (sel == "battery") return KTMT("Battery");
     if (sel.rfind("disk:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
-        if (idx < perf.disks.size()) return perf.disks[idx].name;
+        if (idx < perf.disks.size()) return format_disk_title(perf.disks[idx]);
     }
     if (sel.rfind("net:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
@@ -889,7 +897,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             const auto& perf = state.snapshot->performance;
             for (size_t i = 0; i < perf.disks.size(); ++i) {
                 sidebar_items.push_back(make_device_card(
-                    "disk:" + std::to_string(i), perf.disks[i].name, kDiskColor,
+                    "disk:" + std::to_string(i), format_disk_title(perf.disks[i]), kDiskColor,
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.disks.size()) ? pad_history_60(p.disks[i].active_history) : std::vector<float>(60, 0.0f);
                     },

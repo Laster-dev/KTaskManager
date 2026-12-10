@@ -43,9 +43,14 @@ const char* service_state_str(ServiceState st) noexcept {
 
 const char* media_type_str(DiskMediaType t) noexcept {
     switch (t) {
-        case DiskMediaType::NVMe: return "NVMe SSD";
+        case DiskMediaType::NVMe: return "SSD (NVMe)";
         case DiskMediaType::SSD: return "SSD";
         case DiskMediaType::HDD: return "HDD";
+        case DiskMediaType::Removable: return "Removable";
+        case DiskMediaType::RemovableUSB: return "Removable (USB)";
+        case DiskMediaType::RemovableSD: return "Removable (SD)";
+        case DiskMediaType::RemovableMMC: return "Removable (MMC)";
+        case DiskMediaType::Virtual: return "Virtual";
         default: return "Unknown";
     }
 }

@@ -150,7 +150,12 @@ enum class DiskMediaType : uint8_t {
     Unknown = 0,
     HDD,
     SSD,
-    NVMe
+    NVMe,
+    Removable,
+    RemovableUSB,
+    RemovableSD,
+    RemovableMMC,
+    Virtual
 };
 
 enum class ServiceState : uint8_t {

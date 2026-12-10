@@ -312,14 +312,20 @@ std::string map_dxgk_engine_name(DXGK_ENGINE_TYPE type, const wchar_t* friendly_
     }
 }
 
-std::map<uint32_t, std::string> map_drive_letters_by_disk() {
-    std::map<uint32_t, std::string> out;
+struct DiskVolumeInfo {
+    std::string letters;
+    bool has_removable = false;
+};
+
+std::map<uint32_t, DiskVolumeInfo> map_drive_letters_by_disk() {
+    std::map<uint32_t, DiskVolumeInfo> out;
     wchar_t drives[512]{};
     DWORD len = ::GetLogicalDriveStringsW(511, drives);
     for (DWORD i = 0; i < len; ) {
         const wchar_t* drv = drives + i;
         std::size_t slen = ::wcslen(drv);
-        if (slen >= 2 && ::GetDriveTypeW(drv) == DRIVE_FIXED) {
+        const UINT dt = (slen >= 2) ? ::GetDriveTypeW(drv) : DRIVE_UNKNOWN;
+        if (dt == DRIVE_FIXED || dt == DRIVE_REMOVABLE) {
             wchar_t vol[16]{};
             std::swprintf(vol, 16, L"\\\\.\\%c:", drv[0]);
             HANDLE h = ::CreateFileW(vol, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -330,14 +336,65 @@ std::map<uint32_t, std::string> map_drive_letters_by_disk() {
                                       &vde, sizeof(vde), &br, nullptr) && vde.NumberOfDiskExtents > 0) {
                     uint32_t didx = vde.Extents[0].DiskNumber;
                     char letter_str[4] = {static_cast<char>(drv[0]), ':', '\0', '\0'};
-                    if (!out[didx].empty()) out[didx] += " ";
-                    out[didx] += letter_str;
+                    auto& entry = out[didx];
+                    if (!entry.letters.empty()) entry.letters += " ";
+                    entry.letters += letter_str;
+                    if (dt == DRIVE_REMOVABLE) entry.has_removable = true;
                 }
                 ::CloseHandle(h);
             }
         }
         i += static_cast<DWORD>(slen + 1);
     }
+    return out;
+}
+
+std::unordered_map<uint32_t, std::string> query_disk_friendly_names() {
+    std::unordered_map<uint32_t, std::string> out;
+    static constexpr GUID kDiskInterfaceGuid = {
+        0x53f56307, 0xb6bf, 0x11d0, {0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b}
+    };
+    HDEVINFO hdev = ::SetupDiGetClassDevsW(&kDiskInterfaceGuid, nullptr, nullptr,
+                                           DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (hdev == INVALID_HANDLE_VALUE) return out;
+
+    SP_DEVICE_INTERFACE_DATA if_data{};
+    if_data.cbSize = sizeof(if_data);
+    for (DWORD idx = 0; ::SetupDiEnumDeviceInterfaces(hdev, nullptr, &kDiskInterfaceGuid, idx, &if_data); ++idx) {
+        DWORD req_size = 0;
+        ::SetupDiGetDeviceInterfaceDetailW(hdev, &if_data, nullptr, 0, &req_size, nullptr);
+        if (req_size == 0) continue;
+        std::vector<uint8_t> detail_buf(req_size, 0);
+        auto* detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(detail_buf.data());
+        detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+        SP_DEVINFO_DATA dev_info{};
+        dev_info.cbSize = sizeof(dev_info);
+        if (!::SetupDiGetDeviceInterfaceDetailW(hdev, &if_data, detail, req_size, nullptr, &dev_info)) {
+            continue;
+        }
+        HANDLE h = ::CreateFileW(detail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        STORAGE_DEVICE_NUMBER sdn{};
+        DWORD br = 0;
+        const bool ok_num = ::DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, nullptr, 0,
+                                              &sdn, sizeof(sdn), &br, nullptr) != 0;
+        ::CloseHandle(h);
+        if (!ok_num || sdn.DeviceType != FILE_DEVICE_DISK) continue;
+
+        wchar_t fname[256]{};
+        if (::SetupDiGetDeviceRegistryPropertyW(hdev, &dev_info, SPDRP_FRIENDLYNAME, nullptr,
+                                                reinterpret_cast<PBYTE>(fname), sizeof(fname), nullptr) ||
+            ::SetupDiGetDeviceRegistryPropertyW(hdev, &dev_info, SPDRP_DEVICEDESC, nullptr,
+                                                reinterpret_cast<PBYTE>(fname), sizeof(fname), nullptr)) {
+            std::string s = win::wide_to_utf8(fname);
+            while (!s.empty() && s.back() == ' ') s.pop_back();
+            if (!s.empty()) {
+                out[sdn.DeviceNumber] = std::move(s);
+            }
+        }
+    }
+    ::SetupDiDestroyDeviceInfoList(hdev);
     return out;
 }
 
@@ -542,7 +599,13 @@ std::unordered_set<char> query_pagefile_drives() {
     return drives;
 }
 
-void query_physical_disk_hardware(uint32_t disk_index, DiskPerformance& disk, const std::unordered_set<char>& pf_drives) {
+void query_physical_disk_hardware(uint32_t disk_index, DiskPerformance& disk,
+                                  const std::unordered_set<char>& pf_drives,
+                                  bool has_removable_vol,
+                                  const std::string& friendly_name) {
+    if (!friendly_name.empty()) {
+        disk.model = friendly_name;
+    }
     for (std::size_t pos = 0; pos + 1 < disk.drive_letters.size(); ++pos) {
         if (disk.drive_letters[pos + 1] == ':') {
             char ch = disk.drive_letters[pos];
@@ -554,10 +617,21 @@ void query_physical_disk_hardware(uint32_t disk_index, DiskPerformance& disk, co
         }
     }
 
+    auto trim_ascii = [](std::string s) {
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+        std::size_t first = 0;
+        while (first < s.size() && (s[first] == ' ' || s[first] == '\t')) ++first;
+        if (first > 0) s.erase(0, first);
+        return s;
+    };
+
     wchar_t dev_path[64]{};
     ::swprintf_s(dev_path, L"\\\\.\\PhysicalDrive%u", disk_index);
     HANDLE raw_h = ::CreateFileW(dev_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (raw_h == INVALID_HANDLE_VALUE) {
+        if (has_removable_vol && disk.media_type == DiskMediaType::Unknown) {
+            disk.media_type = DiskMediaType::Removable;
+        }
         return;
     }
     win::UniqueHandle h(raw_h);
@@ -570,14 +644,39 @@ void query_physical_disk_hardware(uint32_t disk_index, DiskPerformance& disk, co
     if (::DeviceIoControl(h.get(), IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
                           buf.data(), static_cast<DWORD>(buf.size()), &bytes, nullptr)) {
         const auto* desc = reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buf.data());
-        if (desc->ProductIdOffset > 0 && desc->ProductIdOffset < bytes) {
-            std::string model(reinterpret_cast<const char*>(buf.data() + desc->ProductIdOffset));
-            while (!model.empty() && model.back() == ' ') model.pop_back();
-            disk.model = std::move(model);
+        if (disk.model.empty()) {
+            std::string vendor;
+            std::string product;
+            if (desc->VendorIdOffset > 0 && desc->VendorIdOffset < bytes) {
+                vendor = trim_ascii(std::string(reinterpret_cast<const char*>(buf.data() + desc->VendorIdOffset)));
+            }
+            if (desc->ProductIdOffset > 0 && desc->ProductIdOffset < bytes) {
+                product = trim_ascii(std::string(reinterpret_cast<const char*>(buf.data() + desc->ProductIdOffset)));
+            }
+            if (!vendor.empty() && !product.empty()) {
+                disk.model = vendor + " " + product;
+            } else if (!product.empty()) {
+                disk.model = std::move(product);
+            } else if (!vendor.empty()) {
+                disk.model = std::move(vendor);
+            }
         }
-        if (desc->BusType == BusTypeNvme) {
+        const bool is_removable = (desc->RemovableMedia != 0) || has_removable_vol;
+        if (desc->BusType == BusTypeSd) {
+            disk.media_type = DiskMediaType::RemovableSD;
+        } else if (desc->BusType == BusTypeMmc) {
+            disk.media_type = DiskMediaType::RemovableMMC;
+        } else if (desc->BusType == BusTypeUsb && is_removable) {
+            disk.media_type = DiskMediaType::RemovableUSB;
+        } else if (is_removable) {
+            disk.media_type = DiskMediaType::Removable;
+        } else if (desc->BusType == BusTypeNvme) {
             disk.media_type = DiskMediaType::NVMe;
+        } else if (desc->BusType == BusTypeVirtual || desc->BusType == BusTypeFileBackedVirtual) {
+            disk.media_type = DiskMediaType::Virtual;
         }
+    } else if (has_removable_vol) {
+        disk.media_type = DiskMediaType::Removable;
     }
 
     if (disk.media_type == DiskMediaType::Unknown) {
@@ -591,14 +690,9 @@ void query_physical_disk_hardware(uint32_t disk_index, DiskPerformance& disk, co
         }
     }
 
-    // Try admin-capable raw length first, fallback to formatted volume sum
-    GET_LENGTH_INFORMATION len_info{};
-    if (::DeviceIoControl(h.get(), IOCTL_DISK_GET_LENGTH_INFO, nullptr, 0,
-                          &len_info, sizeof(len_info), &bytes, nullptr)) {
-        disk.capacity_bytes = static_cast<uint64_t>(len_info.Length.QuadPart);
-        disk.formatted_bytes = disk.capacity_bytes;
-    } else if (!disk.drive_letters.empty()) {
-        uint64_t total_vol = 0;
+    // Compute formatted volume sum from mounted drive letters
+    uint64_t total_vol = 0;
+    if (!disk.drive_letters.empty()) {
         for (std::size_t pos = 0; pos + 1 < disk.drive_letters.size(); ++pos) {
             if (disk.drive_letters[pos + 1] == ':') {
                 wchar_t root[4] = {static_cast<wchar_t>(disk.drive_letters[pos]), L':', L'\\', L'\0'};
@@ -608,6 +702,15 @@ void query_physical_disk_hardware(uint32_t disk_index, DiskPerformance& disk, co
                 }
             }
         }
+    }
+
+    // Try admin-capable raw length first, fallback to formatted volume sum
+    GET_LENGTH_INFORMATION len_info{};
+    if (::DeviceIoControl(h.get(), IOCTL_DISK_GET_LENGTH_INFO, nullptr, 0,
+                          &len_info, sizeof(len_info), &bytes, nullptr)) {
+        disk.capacity_bytes = static_cast<uint64_t>(len_info.Length.QuadPart);
+        disk.formatted_bytes = (total_vol > 0) ? total_vol : disk.capacity_bytes;
+    } else if (total_vol > 0) {
         disk.formatted_bytes = total_vol;
         disk.capacity_bytes = total_vol;
     }
@@ -940,6 +1043,7 @@ struct PerformanceCollector::Impl {
 
     void init_disks() {
         auto letters_map = map_drive_letters_by_disk();
+        auto friendly_names = query_disk_friendly_names();
         int consecutive_misses = 0;
         for (uint32_t disk_idx = 0; disk_idx < 16 && consecutive_misses < 4; ++disk_idx) {
             wchar_t path[64]{};
@@ -953,14 +1057,18 @@ struct PerformanceCollector::Impl {
 
             CachedDisk cd;
             cd.state.index = disk_idx;
+            bool has_removable_vol = false;
             auto lit = letters_map.find(disk_idx);
             if (lit != letters_map.end()) {
-                cd.state.drive_letters = lit->second;
+                cd.state.drive_letters = lit->second.letters;
+                has_removable_vol = lit->second.has_removable;
             }
             cd.state.name = "Disk " + std::to_string(disk_idx) +
                             (cd.state.drive_letters.empty() ? "" : " (" + cd.state.drive_letters + ")");
             cd.state.is_system_disk = (cd.state.drive_letters.find("C:") != std::string::npos);
-            query_physical_disk_hardware(disk_idx, cd.state, pagefile_drives);
+            auto fn_it = friendly_names.find(disk_idx);
+            query_physical_disk_hardware(disk_idx, cd.state, pagefile_drives, has_removable_vol,
+                                         (fn_it != friendly_names.end()) ? fn_it->second : std::string{});
 
             DISK_PERFORMANCE dp{};
             DWORD br = 0;

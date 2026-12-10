@@ -216,3 +216,8 @@
 {"Failed to launch updater process", {"启动更新进程失败", "啟動更新處理程序失敗", "アップデーター プロセスの起動に失敗しました", "업데이터 프로세스 실행 실패", "Échec du lancement du processus de mise à jour", "Update-Prozess konnte nicht gestartet werden", "Error al iniciar el proceso de actualización"}},
 {"GPU memory", {"GPU 内存", "GPU 記憶體", "GPU メモリ", "GPU 메모리", "Mémoire GPU", "GPU-Speicher", "Memoria de GPU"}},
 {"Windows EMI (RAPL)", {"Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)", "Windows EMI (RAPL)"}},
+{"Removable", {"可移动", "可移除", "リムーバブル", "이동식", "Amovible", "Wechseldatenträger", "Extraíble"}},
+{"Removable (USB)", {"可移动 (USB)", "可移除 (USB)", "リムーバブル (USB)", "이동식 (USB)", "Amovible (USB)", "Wechseldatenträger (USB)", "Extraíble (USB)"}},
+{"Removable (SD)", {"可移动 (SD)", "可移除 (SD)", "リムーバブル (SD)", "이동식 (SD)", "Amovible (SD)", "Wechseldatenträger (SD)", "Extraíble (SD)"}},
+{"Removable (MMC)", {"可移动 (MMC)", "可移除 (MMC)", "リムーバブル (MMC)", "이동식 (MMC)", "Amovible (MMC)", "Wechseldatenträger (MMC)", "Extraíble (MMC)"}},
+{"Virtual", {"虚拟", "虛擬", "仮想", "가상", "Virtuel", "Virtuell", "Virtual"}},

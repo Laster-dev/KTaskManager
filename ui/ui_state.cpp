@@ -220,6 +220,11 @@ const char* media_type_label(ktm::DiskMediaType t) noexcept {
         case ktm::DiskMediaType::NVMe: return "SSD (NVMe)";
         case ktm::DiskMediaType::SSD: return "SSD";
         case ktm::DiskMediaType::HDD: return "HDD";
+        case ktm::DiskMediaType::Removable: return KTMT("Removable");
+        case ktm::DiskMediaType::RemovableUSB: return KTMT("Removable (USB)");
+        case ktm::DiskMediaType::RemovableSD: return KTMT("Removable (SD)");
+        case ktm::DiskMediaType::RemovableMMC: return KTMT("Removable (MMC)");
+        case ktm::DiskMediaType::Virtual: return KTMT("Virtual");
         default: return KTMT("Unknown");
     }
 }
