@@ -108,6 +108,13 @@ set_source_files_properties(
     ${KTM_CORE_SOURCES}
     PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS}"
 )
+file(GLOB KTM_I18N_TABLES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/core/src/i18n/*.inc"
+)
+set_source_files_properties(
+    core/src/i18n.cpp
+    PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS};${KTM_I18N_TABLES}"
+)
 
 target_include_directories(ktm_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core/include

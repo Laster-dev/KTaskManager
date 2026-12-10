@@ -670,7 +670,11 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
         }
 
         if (g->power_watts >= 0.0) {
-            std::snprintf(buf, sizeof(buf), "%.1f W", g->power_watts);
+            if (g->power_watts > 0.0 && g->power_watts < 1.0) {
+                std::snprintf(buf, sizeof(buf), "%.2f W", g->power_watts);
+            } else {
+                std::snprintf(buf, sizeof(buf), "%.1f W", g->power_watts);
+            }
             draw_kpi(168.0f, 0.0f, KTMT("Power"), buf);
         }
 
@@ -940,7 +944,11 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         } else if (g.temperature_c >= 0.0) {
                             std::snprintf(b, sizeof(b), "%.0f%% %.0f °C", g.overall_utilization, g.temperature_c);
                         } else if (g.power_watts >= 0.0) {
-                            std::snprintf(b, sizeof(b), "%.0f%% %.1f W", g.overall_utilization, g.power_watts);
+                            if (g.power_watts > 0.0 && g.power_watts < 1.0) {
+                                std::snprintf(b, sizeof(b), "%.0f%% %.2f W", g.overall_utilization, g.power_watts);
+                            } else {
+                                std::snprintf(b, sizeof(b), "%.0f%% %.1f W", g.overall_utilization, g.power_watts);
+                            }
                         } else {
                             std::snprintf(b, sizeof(b), "%.0f%%", g.overall_utilization);
                         }
