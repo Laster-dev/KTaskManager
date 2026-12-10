@@ -2,6 +2,7 @@
 #include "win32_tray.hpp"
 
 #include "ktm/elevated_privilege_launcher.hpp"
+#include "ktm/updater.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -110,6 +111,11 @@ auto make_svg_icon_painter(const char* svg_xml) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // Handle self-update helper (`--apply-update`) or post-update cleanup (`--cleanup-update`).
+    if (ktm::Updater::handle_update_cli(argc, argv)) {
+        return 0;
+    }
+
     // Elevated SYSTEM / TrustedInstaller relay: this process was started by the
     // CMSTPLUA launcher at Administrator level. Handle it before any UI/COM work.
     if (ktm::ElevatedPrivilegeLauncher::handle_elevated_helper(argc, argv)) {
@@ -332,9 +338,9 @@ int main(int argc, char** argv) {
             })
             .bind_two_way(st->nav_selected);
 
-        ktui::WidgetPtr content = std::move(nav);
+        std::vector<ktui::WidgetPtr> root_children;
         if (!is_admin) {
-            content = ktui::VStack {
+            root_children.push_back(
                 ktui::Visibility {
                     ktui::InfoBar(KTMT("Running in low-privilege mode; some protected processes, service controls, and system information may be incomplete."))
                         .title(KTMT("Permission notice"))
@@ -349,13 +355,45 @@ int main(int argc, char** argv) {
                 .visible(true)
                 .bind(st->perf_summary_mode, [](ktui::RenderVisibility& v, int mode) {
                     v.set_visible(mode == 0);
-                }),
-                ktui::Expanded { std::move(content) }
+                })
+            );
+        }
+        root_children.push_back(
+            ktui::Visibility {
+                ktui::InfoBar(st->update_banner_message.get())
+                    .title(st->update_banner_title.get().empty() ? KTMT("Update available") : st->update_banner_title.get())
+                    .severity(ktui::InfoBarSeverity::Informational)
+                    .action_text(KTMT("Update now"))
+                    .is_closable(true)
+                    .is_open(st->update_banner_open.get())
+                    .on_action([st]() {
+                        if (st->update_stage.get() == 5 && !st->downloaded_update_path.empty()) {
+                            ktm::ui::apply_downloaded_update(*st);
+                        } else if (!st->latest_release.download_url.empty()) {
+                            ktm::ui::start_download_update(st->shared_from_this(), false);
+                        } else {
+                            st->settings_pivot_idx.set(3);
+                            st->nav_selected.set("__settings__");
+                        }
+                    })
+                    .bind(st->update_banner_title, [](ktui::RenderInfoBar& ib, const std::string& t) {
+                        ib.set_title(t);
+                    })
+                    .bind(st->update_banner_message, [](ktui::RenderInfoBar& ib, const std::string& m) {
+                        ib.set_message(m);
+                    })
+                    .bind_two_way(st->update_banner_open)
             }
+            .visible(true)
+            .bind(st->perf_summary_mode, [](ktui::RenderVisibility& v, int mode) {
+                v.set_visible(mode == 0);
+            })
+        );
+        root_children.push_back(ktui::Expanded { std::move(nav) });
+
+        return ktui::VStack(std::move(root_children))
             .spacing(0.0f)
             .align_items(ktui::AlignItems::Stretch);
-        }
-        return content;
     };
 
     st->low_priv_infobar_open.set(!is_admin);
@@ -483,6 +521,22 @@ int main(int argc, char** argv) {
                 });
             }
         };
+        tray_cbs.on_balloon_click = [](void* ud) {
+            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
+            if (st && st->app) {
+                st->app->dispatcher().post_task([st]() {
+                    if (st->window) {
+                        st->window->show();
+                        if (auto* pw = st->window->platform_window()) {
+                            ktm::win32_tray::activate_window_foreground(static_cast<HWND>(pw->get_native_handle()));
+                        }
+                        st->window->activate();
+                    }
+                    st->settings_pivot_idx.set(3);
+                    st->nav_selected.set("__settings__");
+                });
+            }
+        };
         tray_cbs.on_exit = [](void* ud) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (st && st->app) {
@@ -494,6 +548,9 @@ int main(int argc, char** argv) {
         tray->set_metric_mode(static_cast<ktm::win32_tray::TrayMetricMode>(std::clamp(state->tray_metric_mode.get(), 0, 5)));
         state->on_tray_metric_mode_changed = [tray](int mode_idx) {
             tray->set_metric_mode(static_cast<ktm::win32_tray::TrayMetricMode>(std::clamp(mode_idx, 0, 5)));
+        };
+        state->on_tray_notify = [tray](const std::string& title, const std::string& body) {
+            tray->show_balloon_notification(title.c_str(), body.c_str());
         };
         tray->init(main_hwnd, ::GetModuleHandleW(nullptr),
                    ktm::win32_tray::kAppIconResourceId, tray_cbs);
@@ -563,8 +620,38 @@ int main(int argc, char** argv) {
         }
     });
 
+    // Background periodic auto-update checker (initial check 4s after launch, then every 6 hours)
+    auto update_timer_running = std::make_shared<std::atomic<bool>>(true);
+    std::thread update_timer_thread;
+    if (!smoke_pages) {
+        update_timer_thread = std::thread([state, &app, update_timer_running]() {
+            auto sleep_interruptible = [&](int total_ms) -> bool {
+                for (int elapsed = 0; elapsed < total_ms; elapsed += 200) {
+                    if (!update_timer_running->load(std::memory_order_relaxed)) return false;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+                return update_timer_running->load(std::memory_order_relaxed);
+            };
+            if (!sleep_interruptible(4000)) return;
+            for (;;) {
+                app.dispatcher().post_task([state]() {
+                    if (state->auto_check_updates.get() && !state->update_busy->load(std::memory_order_relaxed)) {
+                        ktm::ui::start_check_for_updates(state, false);
+                    }
+                });
+                // Check again every 6 hours
+                if (!sleep_interruptible(6 * 60 * 60 * 1000)) return;
+            }
+        });
+    }
+
     int rc = app.run();
 
+    update_timer_running->store(false, std::memory_order_relaxed);
+    ktm::ui::cancel_update_operation(*state);
+    if (update_timer_thread.joinable()) {
+        update_timer_thread.join();
+    }
     tray->shutdown();
     scroll_running->store(false, std::memory_order_relaxed);
     if (scroll_thread.joinable()) {

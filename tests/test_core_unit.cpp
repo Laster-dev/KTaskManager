@@ -7,6 +7,7 @@
 #include "ktm/process_collector.hpp"
 #include "ktm/query.hpp"
 #include "ktm/types.hpp"
+#include "ktm/updater.hpp"
 
 #include <Windows.h>
 
@@ -245,6 +246,12 @@ static void test_app_config_roundtrip() {
     in.always_on_top = true;
     in.minimize_to_tray = true;
     in.auto_elevate_on_startup = true;
+    in.auto_check_updates = false;
+    in.update_behavior = 2;
+    in.update_mirror_mode = 3;
+    in.update_mirror_custom_url = "https://my-mirror.example.com/";
+    in.update_proxy_url = "http://127.0.0.1:7890";
+    in.skipped_update_version = "v0.9.0";
     in.proc_view_mode = 1;
     in.cpu_show_logical_cores = true;
     in.cpu_show_kernel_times = false;
@@ -274,6 +281,12 @@ static void test_app_config_roundtrip() {
     KTM_EXPECT_EQ(out.always_on_top, in.always_on_top);
     KTM_EXPECT_EQ(out.minimize_to_tray, in.minimize_to_tray);
     KTM_EXPECT_EQ(out.auto_elevate_on_startup, in.auto_elevate_on_startup);
+    KTM_EXPECT_EQ(out.auto_check_updates, in.auto_check_updates);
+    KTM_EXPECT_EQ(out.update_behavior, in.update_behavior);
+    KTM_EXPECT_EQ(out.update_mirror_mode, in.update_mirror_mode);
+    KTM_EXPECT_EQ(out.update_mirror_custom_url, in.update_mirror_custom_url);
+    KTM_EXPECT_EQ(out.update_proxy_url, in.update_proxy_url);
+    KTM_EXPECT_EQ(out.skipped_update_version, in.skipped_update_version);
     KTM_EXPECT_EQ(out.proc_view_mode, in.proc_view_mode);
     KTM_EXPECT_EQ(out.cpu_show_logical_cores, in.cpu_show_logical_cores);
     KTM_EXPECT_EQ(out.cpu_show_kernel_times, in.cpu_show_kernel_times);
@@ -341,6 +354,44 @@ static void test_app_history_and_uac_api() {
     KTM_EXPECT_TRUE(!uac_st.ok());
 }
 
+static void test_updater_semver_proxy_and_sha256() {
+    // SemVer parsing and comparison
+    KTM_EXPECT_TRUE(Updater::is_newer_version("v0.2.0", "0.1.0"));
+    KTM_EXPECT_TRUE(Updater::is_newer_version("v1.0.0", "v0.9.9"));
+    KTM_EXPECT_TRUE(Updater::is_newer_version("0.2.0", "0.2.0-beta.1"));
+    KTM_EXPECT_TRUE(!Updater::is_newer_version("0.1.0", "v0.1.0"));
+    KTM_EXPECT_TRUE(!Updater::is_newer_version("0.0.9", "0.1.0"));
+    KTM_EXPECT_TRUE(!Updater::is_newer_version("latest", "0.1.0"));
+
+    // Mirror URL normalization & idempotence
+    const std::string raw_url = "https://github.com/Laster-dev/KTaskManager/releases/download/v0.2.0/KTaskManager-windows-x64.exe";
+    UpdateProxyConfig direct_cfg{};
+    direct_cfg.mirror_mode = UpdateMirrorMode::Direct;
+    KTM_EXPECT_EQ(Updater::apply_mirror_url(raw_url, direct_cfg), raw_url);
+
+    UpdateProxyConfig ghproxy_cfg{};
+    ghproxy_cfg.mirror_mode = UpdateMirrorMode::GhProxy;
+    const std::string mirrored = Updater::apply_mirror_url(raw_url, ghproxy_cfg);
+    KTM_EXPECT_EQ(mirrored, "https://gh-proxy.org/" + raw_url);
+    KTM_EXPECT_EQ(Updater::apply_mirror_url(mirrored, ghproxy_cfg), mirrored);
+
+    UpdateProxyConfig custom_cfg{};
+    custom_cfg.mirror_mode = UpdateMirrorMode::Custom;
+    custom_cfg.custom_mirror_url = "mirror.example.org/gh";
+    KTM_EXPECT_EQ(Updater::apply_mirror_url(raw_url, custom_cfg),
+                  "https://mirror.example.org/gh/" + raw_url);
+
+    // SHA256SUMS.txt parsing
+    const std::string sums =
+        "6b7a32d251f5f898508bdc8a93e70bf578d15891f329478144e50a5d1bd71450  KTaskManager-windows-x64.exe\r\n"
+        "5ea1cf58e7c1dfe4231e1bab4ab871b557b5400c4276f3b29bfb4b55e12ce1bb *SHA256SUMS.txt\n";
+    KTM_EXPECT_EQ(Updater::parse_sha256_from_sums(sums, "KTaskManager-windows-x64.exe"),
+                  std::string("6b7a32d251f5f898508bdc8a93e70bf578d15891f329478144e50a5d1bd71450"));
+    KTM_EXPECT_EQ(Updater::parse_sha256_from_sums(sums, "sha256sums.txt"),
+                  std::string("5ea1cf58e7c1dfe4231e1bab4ab871b557b5400c4276f3b29bfb4b55e12ce1bb"));
+    KTM_EXPECT_EQ(Updater::parse_sha256_from_sums(sums, "other.exe"), std::string(""));
+}
+
 int main() {
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);
@@ -348,5 +399,6 @@ int main() {
     ktm::test::run_test("SnapshotQuerySortAndSearch", test_snapshot_query_sort_and_search);
     ktm::test::run_test("AppConfigRoundTrip", test_app_config_roundtrip);
     ktm::test::run_test("AppHistoryAndUacApi", test_app_history_and_uac_api);
+    ktm::test::run_test("UpdaterSemVerProxyAndSha256", test_updater_semver_proxy_and_sha256);
     return ktm::test::summarize_tests();
 }

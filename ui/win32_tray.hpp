@@ -52,6 +52,7 @@ struct TrayCallbacks {
     void (*on_set_update_speed)(void* user_data, int speed_idx) = nullptr;
     int (*get_tray_metric_mode)(void* user_data) = nullptr;
     void (*on_set_tray_metric_mode)(void* user_data, int mode_idx) = nullptr;
+    void (*on_balloon_click)(void* user_data) = nullptr;
     void (*on_exit)(void* user_data) = nullptr;
 };
 
@@ -68,6 +69,7 @@ public:
     bool init(HWND target_hwnd, HINSTANCE hinst, UINT icon_res_id, TrayCallbacks callbacks);
     void set_metric_mode(TrayMetricMode mode);
     void update_metrics(const TrayMetricsSnapshot& metrics);
+    void show_balloon_notification(const char* title_utf8, const char* body_utf8);
     void shutdown();
 
 private:

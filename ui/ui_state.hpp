@@ -2,7 +2,9 @@
 
 #include "ktm/engine.hpp"
 #include "ktm/i18n.hpp"
+#include "ktm/updater.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -43,7 +45,7 @@ inline constexpr FontWeightOption kFontWeightOptions[] = {
 inline constexpr int kFontWeightOptionCount =
     static_cast<int>(sizeof(kFontWeightOptions) / sizeof(kFontWeightOptions[0]));
 
-struct UiAppState {
+struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktm::TaskManagerEngine engine;
     ktui::Application* app = nullptr;
     ktui::Window* window = nullptr;
@@ -63,6 +65,29 @@ struct UiAppState {
     std::function<void(int)> on_tray_metric_mode_changed;
     ktui::State<bool> auto_elevate_on_startup{false};
     ktui::State<bool> replace_system_taskmgr{false};
+
+    // Auto-update & acceleration proxy settings
+    ktui::State<bool> auto_check_updates{true};
+    ktui::State<int> update_behavior{0};      // 0=NotifyOnly, 1=AutoDownload, 2=AutoUpdate
+    ktui::State<int> update_mirror_mode{0};   // 0=Direct, 1=gh-proxy.org, 2=ghfast.top, 3=Custom
+    ktui::State<std::string> update_mirror_custom_url{""};
+    ktui::State<std::string> update_proxy_url{""};
+    std::string skipped_update_version;
+
+    // Runtime updater state
+    // 0=Idle, 1=Checking, 2=UpToDate, 3=Available, 4=Downloading, 5=ReadyToInstall, 6=Error
+    ktui::State<int> update_stage{0};
+    ktui::State<std::string> update_status_text{""};
+    ktui::State<float> update_progress{0.0f};
+    ktui::State<bool> update_banner_open{false};
+    ktui::State<std::string> update_banner_title{""};
+    ktui::State<std::string> update_banner_message{""};
+    ktui::State<std::string> update_banner_action_text{""};
+    ktm::UpdateReleaseInfo latest_release;
+    std::string downloaded_update_path;
+    std::shared_ptr<std::atomic<bool>> update_busy = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> update_cancel = std::make_shared<std::atomic<bool>>(false);
+    std::function<void(const std::string&, const std::string&)> on_tray_notify;
     ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=None
     ktui::State<bool> hardware_acceleration{false}; // 默认关闭硬件加速，开启后使用 DirectX 12
     ktui::State<int> animation_mode{0};    // 0=跟随系统, 1=开启, 2=关闭
@@ -214,6 +239,11 @@ void apply_update_speed(UiAppState& state, int speed_idx);
 void toggle_pause_update_speed(UiAppState& state);
 void load_ui_config(UiAppState& state);
 void save_ui_config(UiAppState& state);
+ktm::UpdateProxyConfig current_update_proxy_config(const UiAppState& state);
+void start_check_for_updates(const std::shared_ptr<UiAppState>& state, bool manual);
+void start_download_update(const std::shared_ptr<UiAppState>& state, bool auto_install_when_ready);
+void apply_downloaded_update(UiAppState& state);
+void cancel_update_operation(UiAppState& state);
 void ensure_system_fonts(UiAppState& state);
 int font_family_index_for(UiAppState& state, const std::string& family);
 std::string font_family_for_index(const UiAppState& state, int idx);

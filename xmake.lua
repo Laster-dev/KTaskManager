@@ -94,11 +94,12 @@ target("ktm_core")
     set_kind("static")
     add_files("core/src/*.cpp")
     add_includedirs("core/include", {public = true})
+    add_defines('KTM_APP_VERSION="0.1.0"', {public = true})
     add_syslinks(
         "ntdll", "iphlpapi", "wtsapi32", "advapi32", "psapi", "dbghelp",
         "shell32", "version", "ole32", "oleaut32", "powrprof", "setupapi",
         "user32", "gdi32", "dwmapi", "wlanapi", "ws2_32", "uuid", "shlwapi",
-        "windowscodecs"
+        "windowscodecs", "taskschd", "winhttp", "bcrypt"
     )
 target_end()
 

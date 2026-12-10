@@ -1533,6 +1533,183 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         return wrap_tab(std::move(cards));
     };
 
+    auto build_updates_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
+        static constexpr float kControlWidth = 260.0f;
+        const std::string cur_ver = std::string("v") + ktm::Updater::current_version();
+        const std::string card_header = std::string(KTMT("Software updates")) + " (" + cur_ver + ")";
+        const std::string default_desc = KTMT("Click \"Check for updates\" to check the latest GitHub release");
+
+        auto make_full_width_textbox = [&state](ktui::State<std::string>& bound_state,
+                                                const char* placeholder) -> ktui::WidgetPtr {
+            return ktui::Box {
+                ktui::HStack {
+                    ktui::Expanded {
+                        ktui::TextBox(bound_state.get())
+                            .placeholder(placeholder)
+                            .on_change([&state](const std::string&) {
+                                save_ui_config(state);
+                            })
+                            .bind_two_way(bound_state)
+                    }
+                }
+                .align_items(ktui::AlignItems::Center)
+            }
+            .width(kControlWidth);
+        };
+
+        std::vector<ktui::WidgetPtr> cards;
+
+        // 1. Version & Update Status Card (buttons aligned to kControlWidth, description updates live)
+        cards.push_back(
+            ktui::SettingsCard(card_header)
+                .description(state.update_status_text.get().empty()
+                                 ? default_desc
+                                 : state.update_status_text.get())
+                .bind(state.update_status_text, [card_header, default_desc](ktui::RenderSettingsCard& c, const std::string& s) {
+                    c.set_properties(card_header,
+                                     s.empty() ? default_desc : s,
+                                     "", "", false, false, false, nullptr);
+                })
+                .child(
+                    ktui::Box {
+                        ktui::HStack {
+                            ktui::Expanded {
+                                ktui::Button(KTMT("Check for updates"))
+                                    .variant(ktui::ButtonVariant::Standard)
+                                    .on_click([&state]() {
+                                        start_check_for_updates(state.shared_from_this(), true);
+                                    })
+                                    .bind(state.update_stage, [](ktui::RenderButton& b, int stage) {
+                                        b.set_disabled(stage == 1 || stage == 4);
+                                    })
+                            },
+                            ktui::Expanded {
+                                ktui::Button(KTMT("Update now"))
+                                    .variant(ktui::ButtonVariant::Accent)
+                                    .on_click([&state]() {
+                                        const int stg = state.update_stage.get();
+                                        if (stg == 5 && !state.downloaded_update_path.empty()) {
+                                            apply_downloaded_update(state);
+                                        } else if (stg == 4) {
+                                            cancel_update_operation(state);
+                                        } else if (!state.latest_release.download_url.empty()) {
+                                            start_download_update(state.shared_from_this(), false);
+                                        }
+                                    })
+                                    .bind(state.update_stage, [](ktui::RenderButton& b, int stage) {
+                                        if (stage == 5) {
+                                            b.set_text(KTMT("Restart to update"));
+                                            b.set_disabled(false);
+                                        } else if (stage == 4) {
+                                            b.set_text(KTMT("Cancel"));
+                                            b.set_disabled(false);
+                                        } else if (stage == 3) {
+                                            b.set_text(KTMT("Download & update"));
+                                            b.set_disabled(false);
+                                        } else {
+                                            b.set_text(KTMT("Update now"));
+                                            b.set_disabled(true);
+                                        }
+                                    })
+                            }
+                        }
+                        .align_items(ktui::AlignItems::Center)
+                        .spacing(8.0f)
+                    }
+                    .width(kControlWidth)
+                )
+        );
+
+        // Progress bar shown ONLY while checking or downloading (no duplicate status text)
+        cards.push_back(
+            ktui::Visibility {
+                ktui::Box {
+                    ktui::ProgressBar(state.update_progress.get())
+                        .bind(state.update_progress, [](ktui::RenderProgressBar& pb, float v) {
+                            pb.set_value(v);
+                        })
+                        .bind(state.update_stage, [](ktui::RenderProgressBar& pb, int stage) {
+                            pb.set_indeterminate(stage == 1);
+                        })
+                }
+                .padding(0.0f, 4.0f)
+            }
+            .visible(state.update_stage.get() == 1 || state.update_stage.get() == 4)
+            .bind(state.update_stage, [](ktui::RenderVisibility& v, int stage) {
+                v.set_visible(stage == 1 || stage == 4);
+            })
+        );
+
+        // 2. Auto check for updates
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Automatically check for updates"))
+                .description(KTMT("Check for new GitHub releases automatically on startup and periodically in the background"))
+                .child(
+                    ktui::ToggleSwitch()
+                        .checked(state.auto_check_updates.get())
+                        .on_change([&state](bool) {
+                            save_ui_config(state);
+                        })
+                        .bind_two_way(state.auto_check_updates)
+                )
+        );
+
+        // 3. Update behavior (Auto update | Update notification)
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Update behavior"))
+                .description(KTMT("Choose whether to notify only, auto-download and prompt, or automatically restart to install updates"))
+                .child(
+                    ktui::ComboBox {
+                        ktui::ComboBoxItem(KTMT("Notify only (show banner & tray alert)")),
+                        ktui::ComboBoxItem(KTMT("Auto-download (prompt to restart)")),
+                        ktui::ComboBoxItem(KTMT("Auto-update (download & restart)"))
+                    }
+                    .selected_index(state.update_behavior.get())
+                    .width(kControlWidth)
+                    .on_change([&state](int, const std::string&) {
+                        save_ui_config(state);
+                    })
+                    .bind_two_way(state.update_behavior)
+                )
+        );
+
+        // 4. GitHub acceleration mirror preset
+        cards.push_back(
+            ktui::SettingsCard(KTMT("GitHub acceleration mirror"))
+                .description(KTMT("Speed up release checks and downloads in restricted network regions (automatically falls back to direct connection on failure; SHA-256 verified)"))
+                .child(
+                    ktui::ComboBox {
+                        ktui::ComboBoxItem(KTMT("Direct (GitHub official)")),
+                        ktui::ComboBoxItem("gh-proxy.org"),
+                        ktui::ComboBoxItem("ghfast.top"),
+                        ktui::ComboBoxItem(KTMT("Custom mirror URL"))
+                    }
+                    .selected_index(state.update_mirror_mode.get())
+                    .width(kControlWidth)
+                    .on_change([&state](int, const std::string&) {
+                        save_ui_config(state);
+                    })
+                    .bind_two_way(state.update_mirror_mode)
+                )
+        );
+
+        // 5. Custom mirror prefix URL
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Custom mirror URL prefix"))
+                .description(KTMT("Used when \"Custom mirror URL\" is selected, e.g. https://gh-proxy.org/"))
+                .child(make_full_width_textbox(state.update_mirror_custom_url, "https://gh-proxy.org/"))
+        );
+
+        // 6. Custom HTTP proxy server
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Custom HTTP proxy"))
+                .description(KTMT("Optional proxy server for update requests (e.g. http://127.0.0.1:7890); leave empty to follow Windows system proxy"))
+                .child(make_full_width_textbox(state.update_proxy_url, "http://127.0.0.1:7890"))
+        );
+
+        return wrap_tab(std::move(cards));
+    };
+
     auto build_about_tab = [&state, elevated]() -> ktui::WidgetPtr {
         const bool hw_active = state.window && state.window->is_hardware_accelerated();
         const std::string render_mode_text = hw_active ? KTMT("DirectX 12 hardware acceleration") : KTMT("CPU software rendering (dirty-tile rasterization)");
@@ -1566,7 +1743,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                             ktui::Text("KTaskManager")
                                 .font_size(26.0f)
                                 .font_weight(ktui::FontWeight::SemiBold),
-                            ktui::Text("v0.1.0")
+                            ktui::Text(std::string("v") + ktm::Updater::current_version())
                                 .font_size(14.0f)
                                 .role(ktui::TextRole::Secondary)
                         }
@@ -1655,6 +1832,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 ktui::PivotItem(KTMT("Appearance & Performance")),
                 ktui::PivotItem(KTMT("General & Display")),
                 ktui::PivotItem(KTMT("System & Privileges")),
+                ktui::PivotItem(KTMT("Updates & Proxy")),
                 ktui::PivotItem(KTMT("About"))
             }
             .selected_index(state.settings_pivot_idx.get())
@@ -1662,12 +1840,13 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
             .item_spacing(6.0f)
             .show_divider(true)
             .bind_two_way(state.settings_pivot_idx)
-            .content_builder([build_appearance_tab, build_general_tab, build_system_tab, build_about_tab](int idx) -> ktui::WidgetPtr {
+            .content_builder([build_appearance_tab, build_general_tab, build_system_tab, build_updates_tab, build_about_tab](int idx) -> ktui::WidgetPtr {
                 switch (idx) {
                     case 0: return build_appearance_tab();
                     case 1: return build_general_tab();
                     case 2: return build_system_tab();
-                    case 3: return build_about_tab();
+                    case 3: return build_updates_tab();
+                    case 4: return build_about_tab();
                     default: return build_appearance_tab();
                 }
             }),

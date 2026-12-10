@@ -22,6 +22,14 @@ struct AppConfig {
     int tray_metric_mode = 0;     // 0=CPU, 1=Memory, 2=Disk, 3=Network, 4=GPU, 5=StaticIcon
     bool auto_elevate_on_startup = false;
 
+    // Auto-update & acceleration proxy
+    bool auto_check_updates = true;
+    int update_behavior = 0;      // 0=NotifyOnly, 1=AutoDownload, 2=AutoUpdate
+    int update_mirror_mode = 0;   // 0=Direct, 1=gh-proxy.org, 2=ghfast.top, 3=Custom
+    std::string update_mirror_custom_url;
+    std::string update_proxy_url;
+    std::string skipped_update_version;
+
     std::string font_family;      // 空字符串表示系统默认字体 (Segoe UI)
     float font_size = 13.0f;      // 基础正文字号（逻辑像素）
     int font_weight_idx = 1;      // 0=Light, 1=Regular, 2=Medium, 3=SemiBold, 4=Bold

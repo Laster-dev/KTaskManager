@@ -196,6 +196,13 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.tray_metric_mode = std::clamp(get_int("tray_metric_mode", cfg.tray_metric_mode), 0, 5);
     cfg.auto_elevate_on_startup = get_bool("auto_elevate_on_startup", cfg.auto_elevate_on_startup);
 
+    cfg.auto_check_updates = get_bool("auto_check_updates", cfg.auto_check_updates);
+    cfg.update_behavior = std::clamp(get_int("update_behavior", cfg.update_behavior), 0, 2);
+    cfg.update_mirror_mode = std::clamp(get_int("update_mirror_mode", cfg.update_mirror_mode), 0, 3);
+    cfg.update_mirror_custom_url = get_str("update_mirror_custom_url", cfg.update_mirror_custom_url);
+    cfg.update_proxy_url = get_str("update_proxy_url", cfg.update_proxy_url);
+    cfg.skipped_update_version = get_str("skipped_update_version", cfg.skipped_update_version);
+
     cfg.font_family = get_str("font_family", cfg.font_family);
     cfg.font_size = std::clamp(get_float("font_size", cfg.font_size), 9.0f, 28.0f);
     if (kv.find("font_size") == kv.end()) {
@@ -260,6 +267,13 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("minimize_to_tray", cfg.minimize_to_tray ? "1" : "0");
     put("tray_metric_mode", std::to_string(cfg.tray_metric_mode));
     put("auto_elevate_on_startup", cfg.auto_elevate_on_startup ? "1" : "0");
+
+    put("auto_check_updates", cfg.auto_check_updates ? "1" : "0");
+    put("update_behavior", std::to_string(cfg.update_behavior));
+    put("update_mirror_mode", std::to_string(cfg.update_mirror_mode));
+    put("update_mirror_custom_url", cfg.update_mirror_custom_url);
+    put("update_proxy_url", cfg.update_proxy_url);
+    put("skipped_update_version", cfg.skipped_update_version);
 
     put("font_family", cfg.font_family);
     char fbuf[32]{};

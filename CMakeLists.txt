@@ -99,6 +99,7 @@ set(KTM_CORE_SOURCES
     core/src/engine.cpp
     core/src/config.cpp
     core/src/i18n.cpp
+    core/src/updater.cpp
 )
 
 add_library(ktm_core STATIC ${KTM_CORE_SOURCES})
@@ -110,6 +111,10 @@ set_source_files_properties(
 
 target_include_directories(ktm_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core/include
+)
+
+target_compile_definitions(ktm_core PUBLIC
+    KTM_APP_VERSION="${PROJECT_VERSION}"
 )
 
 target_link_libraries(ktm_core PUBLIC
@@ -134,6 +139,8 @@ target_link_libraries(ktm_core PUBLIC
     shlwapi
     windowscodecs
     taskschd
+    winhttp
+    bcrypt
 )
 
 # ==================== ktm_cli (Diagnostic CLI Tool) ====================

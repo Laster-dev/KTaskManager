@@ -480,6 +480,14 @@ LRESULT SystemTrayIcon::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
         } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
             show_context_menu();
+        } else if (ev == NIN_BALLOONUSERCLICK) {
+            if (callbacks_.on_balloon_click) {
+                callbacks_.on_balloon_click(callbacks_.user_data);
+            } else if (callbacks_.on_show_activate) {
+                callbacks_.on_show_activate(callbacks_.user_data);
+            } else {
+                activate_window_foreground(target_hwnd_);
+            }
         }
         return 0;
     }
@@ -554,6 +562,21 @@ LRESULT SystemTrayIcon::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     }
 
     return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void SystemTrayIcon::show_balloon_notification(const char* title_utf8, const char* body_utf8) {
+    if (!added_ || !tray_hwnd_ || !title_utf8 || !body_utf8) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = tray_hwnd_;
+    nid.uID = kTrayUid;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    const std::wstring wtitle = ktm::win::utf8_to_wide(title_utf8);
+    const std::wstring wbody = ktm::win::utf8_to_wide(body_utf8);
+    wcsncpy_s(nid.szInfoTitle, wtitle.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, wbody.c_str(), _TRUNCATE);
+    ::Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
 void SystemTrayIcon::shutdown() {
