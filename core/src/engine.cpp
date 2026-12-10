@@ -230,6 +230,7 @@ struct TaskManagerEngine::Impl {
                 }
             }
             cached_groups = ProcessCollector::build_process_groups(cached_procs);
+            ProcessCollector::append_system_pseudo_groups(cached_groups);
         }
 
         if (has_flag(mask, SampleMask::AppHistory)) {
@@ -248,7 +249,11 @@ struct TaskManagerEngine::Impl {
             user_collector.collect(cached_procs, cached_users);
         }
 
-        if (has_flag(mask, SampleMask::Services) && (cached_services.empty() || (now_ms - last_services_refresh_ms) >= 2000)) {
+        const bool need_services =
+            has_flag(mask, SampleMask::Services) ||
+            (has_flag(mask, SampleMask::Processes) && !fast_initial);
+        const uint64_t svc_interval_ms = has_flag(mask, SampleMask::Services) ? 2000 : 3000;
+        if (need_services && (cached_services.empty() || (now_ms - last_services_refresh_ms) >= svc_interval_ms)) {
             service_collector.collect(cached_services);
             last_services_refresh_ms = now_ms;
         }

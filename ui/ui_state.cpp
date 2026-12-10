@@ -1189,7 +1189,7 @@ void load_ui_config(UiAppState& state) {
     ktm::i18n::set_language(static_cast<ktm::i18n::Language>(state.language_idx.get()));
 
     int def_idx = 0;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
         if (cfg.default_page == kDefaultPageIds[i]) {
             def_idx = i;
             break;
@@ -1198,6 +1198,7 @@ void load_ui_config(UiAppState& state) {
     state.default_page_idx.set(def_idx);
     state.nav_selected.set(kDefaultPageIds[def_idx]);
     state.last_real_nav_id = kDefaultPageIds[def_idx];
+    state.nav_pane_open = cfg.nav_pane_open;
 
     state.always_on_top.set(cfg.always_on_top);
     state.minimize_to_tray.set(cfg.minimize_to_tray);
@@ -1231,14 +1232,23 @@ void load_ui_config(UiAppState& state) {
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
     state.cpu_show_kernel_times.set(cfg.cpu_show_kernel_times);
     state.gpu_view_mode.set(cfg.gpu_view_mode);
+    if (!cfg.gpu_focus_engine.empty()) {
+        state.gpu_focus_engine.set(cfg.gpu_focus_engine);
+    }
     if (!cfg.perf_selected.empty()) {
         state.perf_selected.set(cfg.perf_selected);
     }
+    state.startup_pivot_idx.set(std::clamp(cfg.startup_pivot_idx, 0, 6));
+    state.settings_pivot_idx.set(std::clamp(cfg.settings_pivot_idx, 0, 4));
     state.app_history_reset_time_ft = cfg.app_history_reset_time_ft;
     state.engine.set_app_history_reset_time_ft(cfg.app_history_reset_time_ft);
 
     state.saved_normal_width = std::clamp(cfg.window_width, 920.0f, 3840.0f);
     state.saved_normal_height = std::clamp(cfg.window_height, 600.0f, 2160.0f);
+    state.saved_window_x = cfg.window_x;
+    state.saved_window_y = cfg.window_y;
+    state.has_saved_window_pos = cfg.has_window_pos;
+    state.saved_window_maximized = cfg.window_maximized;
 
     if (!cfg.proc_visible_cols.empty()) {
         state.proc_visible_cols.clear();
@@ -1279,8 +1289,9 @@ void save_ui_config(UiAppState& state) {
     cfg.byte_unit_idx = state.byte_unit_idx.get();
     cfg.language_idx = std::clamp(state.language_idx.get(), 0, 8);
 
-    const int def_idx = std::clamp(state.default_page_idx.get(), 0, 7);
+    const int def_idx = std::clamp(state.default_page_idx.get(), 0, 8);
     cfg.default_page = kDefaultPageIds[def_idx];
+    cfg.nav_pane_open = state.nav_pane_open;
 
     cfg.always_on_top = state.always_on_top.get();
     cfg.minimize_to_tray = state.minimize_to_tray.get();
@@ -1309,19 +1320,49 @@ void save_ui_config(UiAppState& state) {
     cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();
     cfg.cpu_show_kernel_times = state.cpu_show_kernel_times.get();
     cfg.gpu_view_mode = state.gpu_view_mode.get();
+    cfg.gpu_focus_engine = state.gpu_focus_engine.get();
     cfg.perf_summary_view = false;
     cfg.perf_selected = state.perf_selected.get();
+    cfg.startup_pivot_idx = std::clamp(state.startup_pivot_idx.get(), 0, 6);
+    cfg.settings_pivot_idx = std::clamp(state.settings_pivot_idx.get(), 0, 4);
     cfg.app_history_reset_time_ft = state.app_history_reset_time_ft;
 
     if (state.window && state.perf_summary_mode.get() == 0) {
-        const auto sz = state.window->size();
-        if (sz.x >= 500.0f && sz.y >= 400.0f) {
-            state.saved_normal_width = sz.x;
-            state.saved_normal_height = sz.y;
+        HWND hwnd = state.window->platform_window()
+            ? static_cast<HWND>(state.window->platform_window()->get_native_handle())
+            : nullptr;
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        if (hwnd && ::GetWindowPlacement(hwnd, &wp)) {
+            state.saved_window_maximized = (wp.showCmd == SW_SHOWMAXIMIZED);
+            const RECT& rc = wp.rcNormalPosition;
+            const int phys_w = rc.right - rc.left;
+            const int phys_h = rc.bottom - rc.top;
+            const UINT dpi = ::GetDpiForWindow(hwnd);
+            const float dpi_s = (dpi >= 96u) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
+            const float log_w = static_cast<float>(phys_w) / dpi_s;
+            const float log_h = static_cast<float>(phys_h) / dpi_s;
+            if (log_w >= 500.0f && log_h >= 400.0f) {
+                state.saved_normal_width = std::clamp(log_w, 920.0f, 3840.0f);
+                state.saved_normal_height = std::clamp(log_h, 600.0f, 2160.0f);
+                state.saved_window_x = rc.left;
+                state.saved_window_y = rc.top;
+                state.has_saved_window_pos = true;
+            }
+        } else {
+            const auto sz = state.window->size();
+            if (sz.x >= 500.0f && sz.y >= 400.0f) {
+                state.saved_normal_width = sz.x;
+                state.saved_normal_height = sz.y;
+            }
         }
     }
     cfg.window_width = state.saved_normal_width;
     cfg.window_height = state.saved_normal_height;
+    cfg.window_x = state.saved_window_x;
+    cfg.window_y = state.saved_window_y;
+    cfg.has_window_pos = state.has_saved_window_pos;
+    cfg.window_maximized = state.saved_window_maximized;
 
     cfg.proc_visible_cols.reserve(state.proc_visible_cols.size());
     for (bool b : state.proc_visible_cols) {

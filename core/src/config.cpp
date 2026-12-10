@@ -188,9 +188,10 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.animation_mode = std::clamp(get_int("animation_mode", cfg.animation_mode), 0, 2);
     cfg.pointer_reveal_enabled = get_bool("pointer_reveal_enabled", cfg.pointer_reveal_enabled);
     cfg.update_speed_idx = std::clamp(get_int("update_speed_idx", cfg.update_speed_idx), 0, 3);
-    cfg.byte_unit_idx = std::clamp(get_int("byte_unit_idx", cfg.byte_unit_idx), 0, 1);
+    cfg.byte_unit_idx = std::clamp(get_int("byte_unit_idx", cfg.byte_unit_idx), 0, 2);
     cfg.language_idx = std::clamp(get_int("language_idx", cfg.language_idx), 0, 8);
     cfg.default_page = get_str("default_page", cfg.default_page);
+    cfg.nav_pane_open = get_bool("nav_pane_open", cfg.nav_pane_open);
 
     cfg.always_on_top = get_bool("always_on_top", cfg.always_on_top);
     cfg.minimize_to_tray = get_bool("minimize_to_tray", cfg.minimize_to_tray);
@@ -218,12 +219,21 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
     cfg.cpu_show_kernel_times = get_bool("cpu_show_kernel_times", cfg.cpu_show_kernel_times);
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
+    cfg.gpu_focus_engine = get_str("gpu_focus_engine", cfg.gpu_focus_engine);
     cfg.perf_summary_view = get_bool("perf_summary_view", cfg.perf_summary_view);
     cfg.perf_selected = get_str("perf_selected", cfg.perf_selected);
+    cfg.startup_pivot_idx = std::clamp(get_int("startup_pivot_idx", cfg.startup_pivot_idx), 0, 6);
+    cfg.settings_pivot_idx = std::clamp(get_int("settings_pivot_idx", cfg.settings_pivot_idx), 0, 4);
     cfg.app_history_reset_time_ft = get_u64("app_history_reset_time_ft", cfg.app_history_reset_time_ft);
 
     cfg.window_width = std::clamp(get_float("window_width", cfg.window_width), 480.0f, 3840.0f);
     cfg.window_height = std::clamp(get_float("window_height", cfg.window_height), 360.0f, 2160.0f);
+    if (kv.find("window_x") != kv.end() && kv.find("window_y") != kv.end()) {
+        cfg.window_x = get_int("window_x", 0);
+        cfg.window_y = get_int("window_y", 0);
+        cfg.has_window_pos = true;
+    }
+    cfg.window_maximized = get_bool("window_maximized", cfg.window_maximized);
 
     if (auto it = kv.find("proc_visible_cols"); it != kv.end()) cfg.proc_visible_cols = parse_ints(it->second);
     if (auto it = kv.find("proc_col_widths"); it != kv.end()) cfg.proc_col_widths = parse_floats(it->second);
@@ -264,6 +274,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("byte_unit_idx", std::to_string(cfg.byte_unit_idx));
     put("language_idx", std::to_string(cfg.language_idx));
     put("default_page", cfg.default_page);
+    put("nav_pane_open", cfg.nav_pane_open ? "1" : "0");
 
     put("always_on_top", cfg.always_on_top ? "1" : "0");
     put("minimize_to_tray", cfg.minimize_to_tray ? "1" : "0");
@@ -287,8 +298,11 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("cpu_show_logical_cores", cfg.cpu_show_logical_cores ? "1" : "0");
     put("cpu_show_kernel_times", cfg.cpu_show_kernel_times ? "1" : "0");
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
+    put("gpu_focus_engine", cfg.gpu_focus_engine);
     put("perf_summary_view", cfg.perf_summary_view ? "1" : "0");
     put("perf_selected", cfg.perf_selected);
+    put("startup_pivot_idx", std::to_string(cfg.startup_pivot_idx));
+    put("settings_pivot_idx", std::to_string(cfg.settings_pivot_idx));
     put("app_history_reset_time_ft", std::to_string(cfg.app_history_reset_time_ft));
 
     char wbuf[32]{};
@@ -296,6 +310,11 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("window_width", wbuf);
     std::snprintf(wbuf, sizeof(wbuf), "%.1f", cfg.window_height);
     put("window_height", wbuf);
+    if (cfg.has_window_pos) {
+        put("window_x", std::to_string(cfg.window_x));
+        put("window_y", std::to_string(cfg.window_y));
+    }
+    put("window_maximized", cfg.window_maximized ? "1" : "0");
 
     if (!cfg.proc_visible_cols.empty()) put("proc_visible_cols", serialize_ints(cfg.proc_visible_cols));
     if (!cfg.proc_col_widths.empty()) put("proc_col_widths", serialize_floats(cfg.proc_col_widths));

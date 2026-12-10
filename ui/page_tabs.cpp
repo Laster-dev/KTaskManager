@@ -1,5 +1,6 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <Windows.h>
 #include <objbase.h>
@@ -50,9 +51,7 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
             int ord = 0;
             switch (col) {
                 case 0: {
-                    auto la = lower_copy(a->app_name);
-                    auto lb = lower_copy(b->app_name);
-                    ord = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                    ord = ktm::win::compare_strings_native(a->app_name, b->app_name);
                     break;
                 }
                 case 1:
@@ -74,7 +73,7 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                 default:
                     break;
             }
-            if (ord == 0) return lower_copy(a->app_name) < lower_copy(b->app_name);
+            if (ord == 0) return ktm::win::compare_strings_native(a->app_name, b->app_name) < 0;
             return desc ? (ord > 0) : (ord < 0);
         });
 
@@ -306,24 +305,17 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
             std::stable_sort(list.begin(), list.end(), [&](const ktm::StartupAppInfo* a, const ktm::StartupAppInfo* b) {
                 int ord = 0;
                 if (col == 0) {
-                    auto la = lower_copy(a->name), lb = lower_copy(b->name);
-                    ord = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                    ord = ktm::win::compare_strings_native(a->name, b->name);
                 } else if (col == 1) {
-                    auto la = lower_copy(a->publisher), lb = lower_copy(b->publisher);
-                    ord = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                    ord = ktm::win::compare_strings_native(a->publisher, b->publisher);
                 } else if (col == 2) {
-                    auto la = std::string(startup_source_label(a->source));
-                    auto lb = std::string(startup_source_label(b->source));
-                    ord = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                    ord = ktm::win::compare_strings_native(startup_source_label(a->source), startup_source_label(b->source));
                 } else if (col == 3) {
-                    auto la = startup_status_text(*a), lb = startup_status_text(*b);
-                    ord = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                    ord = ktm::win::compare_strings_native(startup_status_text(*a), startup_status_text(*b));
                 } else if (col == 4) {
-                    auto la = lower_copy(startup_location_text(*a));
-                    auto lb = lower_copy(startup_location_text(*b));
-                    ord = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                    ord = ktm::win::compare_strings_native(startup_location_text(*a), startup_location_text(*b));
                 }
-                if (ord == 0) return lower_copy(a->name) < lower_copy(b->name);
+                if (ord == 0) return ktm::win::compare_strings_native(a->name, b->name) < 0;
                 return desc ? (ord > 0) : (ord < 0);
             });
 
@@ -592,8 +584,7 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
             std::stable_sort(u_procs.begin(), u_procs.end(), [&](const ktm::ProcessInfo* a, const ktm::ProcessInfo* b) {
                 int ord = 0;
                 if (col == 0) {
-                    auto la = lower_copy(a->display_name), lb = lower_copy(b->display_name);
-                    ord = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                    ord = ktm::win::compare_strings_native(a->display_name, b->display_name);
                 } else if (col == 2) {
                     ord = (a->cpu_percent < b->cpu_percent) ? -1 : ((a->cpu_percent > b->cpu_percent) ? 1 : 0);
                 } else if (col == 3) {
@@ -1172,6 +1163,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         }.reserve_scrollbar_space(true);
     };
 
+    static constexpr float kSettingsControlWidth = 240.0f;
     auto build_appearance_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
         const bool hw_active = state.window && state.window->is_hardware_accelerated();
         const std::string hw_desc = hw_active
@@ -1204,7 +1196,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 .child(
                     ktui::ComboBox(std::move(language_items))
                         .selected_index(state.language_idx.get())
-                        .width(200.0f)
+                        .width(kSettingsControlWidth)
                         .on_change([&state](int idx, const std::string&) {
                             const int clamped = std::clamp(idx, 0, ktm::i18n::kLanguageCount - 1);
                             state.language_idx.set(clamped);
@@ -1226,7 +1218,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
             ktui::SettingsCard(KTMT("App theme"))
                 .description(KTMT("Switch between light and dark Fluent 2 themes"))
                 .child(
-                    ktui::ToggleSwitch(KTMT("Dark mode"))
+                    ktui::ToggleSwitch()
                         .checked(state.is_dark.get())
                         .on_change([&state](bool dark) {
                             if (state.app) {
@@ -1247,7 +1239,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         ktui::ComboBoxItem(KTMT("Comfortable"))
                     }
                     .selected_index(state.ui_density.get())
-                    .width(165.0f)
+                    .width(kSettingsControlWidth)
                     .on_change([&state](int idx, const std::string&) {
                         const int clamped = std::clamp(idx, 0, 2);
                         state.ui_density.set(clamped);
@@ -1270,7 +1262,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 .child(
                     ktui::ComboBox(std::move(font_family_items))
                         .selected_index(state.font_family_idx.get())
-                        .width(260.0f)
+                        .width(kSettingsControlWidth)
                         .on_change([&state](int idx, const std::string&) {
                             const int clamped = std::clamp(idx, 0, static_cast<int>(state.system_fonts.size()));
                             state.font_family_idx.set(clamped);
@@ -1288,7 +1280,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .maximum(static_cast<double>(kMaxFontSize))
                         .small_change(1.0)
                         .precision(0)
-                        .width(165.0f)
+                        .width(kSettingsControlWidth)
                         .on_change([&state](double value) {
                             const double clamped = std::clamp(value, static_cast<double>(kMinFontSize), static_cast<double>(kMaxFontSize));
                             state.font_size.set(clamped);
@@ -1303,7 +1295,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 .child(
                     ktui::ComboBox(std::move(font_weight_items))
                         .selected_index(state.font_weight_idx.get())
-                        .width(200.0f)
+                        .width(kSettingsControlWidth)
                         .on_change([&state](int idx, const std::string&) {
                             const int clamped = std::clamp(idx, 0, kFontWeightOptionCount - 1);
                             state.font_weight_idx.set(clamped);
@@ -1322,7 +1314,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         ktui::ComboBoxItem(KTMT("Solid color"))
                     }
                     .selected_index(state.backdrop_idx.get())
-                    .width(165.0f)
+                    .width(kSettingsControlWidth)
                     .on_change([&state](int idx, const std::string&) {
                         static constexpr ktui::WindowBackdrop kMap[] = {
                             ktui::WindowBackdrop::Mica,
@@ -1371,7 +1363,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         ktui::ComboBoxItem(KTMT("Off"))
                     }
                     .selected_index(state.animation_mode.get())
-                    .width(165.0f)
+                    .width(kSettingsControlWidth)
                     .on_change([&state](int idx, const std::string&) {
                         apply_motion_settings(idx, state.pointer_reveal_enabled.get());
                         if (!ktui::MotionSettings::animations_enabled() &&
@@ -1427,7 +1419,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         ktui::ComboBoxItem(KTMT("File lock inspector"))
                     }
                     .selected_index(state.default_page_idx.get())
-                    .width(165.0f)
+                    .width(kSettingsControlWidth)
                     .on_change([&state](int, const std::string&) {
                         save_ui_config(state);
                     })
@@ -1445,7 +1437,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         ktui::ComboBoxItem(KTMT("Paused"))
                     }
                     .selected_index(state.update_speed_idx.get())
-                    .width(165.0f)
+                    .width(kSettingsControlWidth)
                     .on_change([&state](int idx, const std::string&) {
                         apply_update_speed(state, idx);
                         save_ui_config(state);
@@ -1463,7 +1455,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         ktui::ComboBoxItem(KTMT("Decimal SI (kB / MB / GB)"))
                     }
                     .selected_index(state.byte_unit_idx.get())
-                    .width(210.0f)
+                    .width(kSettingsControlWidth)
                     .on_change([&state](int idx, const std::string&) {
                         set_byte_unit_mode(idx);
                         state.rev.set(state.rev.get() + 1);
@@ -1513,7 +1505,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         ktui::ComboBoxItem(KTMT("Static app icon"))
                     }
                     .selected_index(state.tray_metric_mode.get())
-                    .width(165.0f)
+                    .width(kSettingsControlWidth)
                     .on_change([&state](int idx, const std::string&) {
                         if (state.on_tray_metric_mode_changed) {
                             state.on_tray_metric_mode_changed(idx);
@@ -1533,13 +1525,21 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 .description(elevated ? KTMT("Running as administrator (ETW process network monitoring and SeDebugPrivilege enabled)")
                                       : KTMT("Running as a standard user; elevating unlocks full process command lines, service control, and ETW network monitoring"))
                 .child(
-                    ktui::Button(elevated ? KTMT("Elevated (Admin)") : KTMT("Restart as administrator"))
-                        .variant(elevated ? ktui::ButtonVariant::Subtle : ktui::ButtonVariant::Accent)
-                        .disabled(elevated)
-                        .on_click([&state]() {
-                            save_ui_config(state);
-                            relaunch_self_as_admin(state);
-                        })
+                    ktui::Box {
+                        ktui::HStack {
+                            ktui::Expanded {
+                                ktui::Button(elevated ? KTMT("Elevated (Admin)") : KTMT("Restart as administrator"))
+                                    .variant(elevated ? ktui::ButtonVariant::Subtle : ktui::ButtonVariant::Accent)
+                                    .disabled(elevated)
+                                    .on_click([&state]() {
+                                        save_ui_config(state);
+                                        relaunch_self_as_admin(state);
+                                    })
+                            }
+                        }
+                        .align_items(ktui::AlignItems::Center)
+                    }
+                    .width(kSettingsControlWidth)
                 )
         );
         cards.push_back(
@@ -1588,7 +1588,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     };
 
     auto build_updates_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
-        static constexpr float kControlWidth = 260.0f;
+        static constexpr float kControlWidth = kSettingsControlWidth;
         const std::string cur_ver = std::string("v") + ktm::Updater::current_version();
         const std::string card_header = std::string(KTMT("Software updates")) + " (" + cur_ver + ")";
         const std::string default_desc = KTMT("Click \"Check for updates\" to check the latest GitHub release");
@@ -1776,7 +1776,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .font_size(13.0f)
                         .role(ktui::TextRole::Secondary)
                 }
-                .width(108.0f),
+                .width(120.0f),
                 ktui::Expanded {
                     ktui::TextBlock(value)
                         .font_size(13.0f)

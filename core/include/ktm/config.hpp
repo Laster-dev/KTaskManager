@@ -14,9 +14,10 @@ struct AppConfig {
     int animation_mode = 0;       // 0=Follow System, 1=Enabled, 2=Disabled
     bool pointer_reveal_enabled = true;
     int update_speed_idx = 1;     // 0=High(0.5s), 1=Normal(1s), 2=Low(2s), 3=Paused
-    int byte_unit_idx = 0;        // 0=Auto, 1=MB
+    int byte_unit_idx = 0;        // 0=Traditional, 1=Binary IEC, 2=Decimal SI
     int language_idx = 0;         // 0=跟随系统, 1=English, 2=简体中文, 3=繁體中文, 4=日本語, 5=한국어, 6=Français, 7=Deutsch, 8=Español
     std::string default_page = "processes";
+    bool nav_pane_open = false;   // 侧边栏默认闭合
 
     bool always_on_top = false;
     bool minimize_to_tray = false;
@@ -39,12 +40,19 @@ struct AppConfig {
     bool cpu_show_logical_cores = false;
     bool cpu_show_kernel_times = false;
     int gpu_view_mode = 0;
+    std::string gpu_focus_engine = "3D";
     bool perf_summary_view = false;
     std::string perf_selected = "cpu";
+    int startup_pivot_idx = 0;
+    int settings_pivot_idx = 0;
     uint64_t app_history_reset_time_ft = 0;
 
     float window_width = 1180.0f;
     float window_height = 760.0f;
+    int window_x = 0;
+    int window_y = 0;
+    bool has_window_pos = false;
+    bool window_maximized = false;
 
     std::vector<int> proc_visible_cols;
     std::vector<float> proc_col_widths;

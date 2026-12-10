@@ -1,4 +1,5 @@
 #include "ktm/query.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -68,9 +69,7 @@ std::vector<const ProcessInfo*> SnapshotQuery::query_processes(
         int order = 0;
         switch (sort_by) {
             case ProcessSortColumn::Name: {
-                auto la = to_lower_copy(a->name);
-                auto lb = to_lower_copy(b->name);
-                order = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                order = win::compare_strings_native(a->name, b->name);
                 break;
             }
             case ProcessSortColumn::Pid:
@@ -82,9 +81,7 @@ std::vector<const ProcessInfo*> SnapshotQuery::query_processes(
                             : ((static_cast<int>(a->status) > static_cast<int>(b->status)) ? 1 : 0);
                 break;
             case ProcessSortColumn::UserName: {
-                auto la = to_lower_copy(a->user_name);
-                auto lb = to_lower_copy(b->user_name);
-                order = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                order = win::compare_strings_native(a->user_name, b->user_name);
                 break;
             }
             case ProcessSortColumn::Cpu:
@@ -173,6 +170,26 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
         }
     }
 
+    auto group_display_count = [&](const ProcessGroup* g) -> size_t {
+        if (g->child_pids.size() > 1) {
+            return g->child_pids.size();
+        }
+        if (g->category == ProcessCategory::App && g->primary_pid != 0) {
+            if (!pid_map.empty()) {
+                if (auto it = pid_map.find(g->primary_pid); it != pid_map.end() && it->second->windows.size() > 1) {
+                    return it->second->windows.size();
+                }
+            } else {
+                for (const auto& p : snapshot.processes) {
+                    if (p.pid == g->primary_pid) {
+                        return (p.windows.size() > 1) ? p.windows.size() : 1;
+                    }
+                }
+            }
+        }
+        return 1;
+    };
+
     auto cmp = [&](const ProcessGroup* a, const ProcessGroup* b) -> bool {
         if (group_by_category && a->category != b->category) {
             return static_cast<uint8_t>(a->category) < static_cast<uint8_t>(b->category);
@@ -180,9 +197,12 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
         int order = 0;
         switch (sort_by) {
             case ProcessSortColumn::Name: {
-                auto la = to_lower_copy(a->name);
-                auto lb = to_lower_copy(b->name);
-                order = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                order = win::compare_strings_native(a->name, b->name);
+                if (order == 0) {
+                    const size_t ca = group_display_count(a);
+                    const size_t cb = group_display_count(b);
+                    order = (ca < cb) ? -1 : ((ca > cb) ? 1 : 0);
+                }
                 break;
             }
             case ProcessSortColumn::Cpu:
@@ -205,9 +225,12 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
                 order = (a->gpu_percent < b->gpu_percent) ? -1 : ((a->gpu_percent > b->gpu_percent) ? 1 : 0);
                 break;
             default: {
-                auto la = to_lower_copy(a->name);
-                auto lb = to_lower_copy(b->name);
-                order = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                order = win::compare_strings_native(a->name, b->name);
+                if (order == 0) {
+                    const size_t ca = group_display_count(a);
+                    const size_t cb = group_display_count(b);
+                    order = (ca < cb) ? -1 : ((ca > cb) ? 1 : 0);
+                }
                 break;
             }
         }
@@ -243,18 +266,14 @@ std::vector<const ServiceInfo*> SnapshotQuery::query_services(
         int order = 0;
         switch (sort_by) {
             case ServiceSortColumn::Name: {
-                auto la = to_lower_copy(a->name);
-                auto lb = to_lower_copy(b->name);
-                order = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                order = win::compare_strings_native(a->name, b->name);
                 break;
             }
             case ServiceSortColumn::Pid:
                 order = (a->pid < b->pid) ? -1 : ((a->pid > b->pid) ? 1 : 0);
                 break;
             case ServiceSortColumn::Description: {
-                auto la = to_lower_copy(a->description);
-                auto lb = to_lower_copy(b->description);
-                order = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                order = win::compare_strings_native(a->description, b->description);
                 break;
             }
             case ServiceSortColumn::Status:
@@ -263,14 +282,12 @@ std::vector<const ServiceInfo*> SnapshotQuery::query_services(
                             : ((static_cast<int>(a->state) > static_cast<int>(b->state)) ? 1 : 0);
                 break;
             case ServiceSortColumn::Group: {
-                auto la = to_lower_copy(a->group);
-                auto lb = to_lower_copy(b->group);
-                order = (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+                order = win::compare_strings_native(a->group, b->group);
                 break;
             }
         }
         if (order == 0) {
-            return a->name < b->name;
+            return win::compare_strings_native(a->name, b->name) < 0;
         }
         return options.descending ? (order > 0) : (order < 0);
     };

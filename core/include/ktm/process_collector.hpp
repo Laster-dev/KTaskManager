@@ -36,6 +36,7 @@ public:
 
     // Pure logic helpers (directly unit-testable)
     static std::vector<ProcessGroup> build_process_groups(const std::vector<ProcessInfo>& processes);
+    static void append_system_pseudo_groups(std::vector<ProcessGroup>& groups);
 
     static double compute_cpu_percent(
         uint64_t delta_proc_100ns,
@@ -71,11 +72,14 @@ private:
         std::string command_line;
         std::string user_name;
         std::string package_full_name;
+        std::string aumid;
         ProcessArchitecture arch = ProcessArchitecture::Unknown;
         IntegrityLevel integrity = IntegrityLevel::Unknown;
         bool is_elevated = false;
         bool is_uac_virtualized = false;
         bool is_immersive = false;
+        bool is_critical_system = false;
+        bool is_windows_os_binary = false;
         bool dep_enabled = false;
     };
 
@@ -88,6 +92,7 @@ private:
     struct CachedVersionInfo {
         std::string display_name;
         std::string publisher;
+        bool is_windows_os_binary = false;
     };
 
     uint32_t logical_processors_ = 1;

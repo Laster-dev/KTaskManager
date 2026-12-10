@@ -34,8 +34,17 @@ public:
     // Extracts an icon directly from a top-level HWND (WM_GETICON / GCLP_HICONSM), falling back to path.
     RgbaImagePtr get_icon_for_window(uint64_t hwnd_value, const std::string& fallback_path = {});
 
-    // Returns the cached generic Windows application icon.
+    // Extracts and caches the UWP/MSIX package logo (AppxManifest Square44x44Logo / Logo), falling back to path.
+    RgbaImagePtr get_icon_for_package(const std::string& package_full_name, const std::string& fallback_path = {});
+
+    // Returns the cached generic Windows application icon (Windows 11 imageres.dll #15).
     RgbaImagePtr default_app_icon(bool large_icon = false);
+
+    // Returns the cached Windows Service Host icon (imageres.dll #68).
+    RgbaImagePtr service_host_icon(bool large_icon = false);
+
+    // Returns the cached Windows Service dual-gear icon (filemgmt.dll #236).
+    RgbaImagePtr service_icon(bool large_icon = false);
 
     void clear();
     [[nodiscard]] std::size_t cached_count() const;

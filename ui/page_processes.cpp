@@ -1,5 +1,6 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <Windows.h>
 
@@ -137,8 +138,7 @@ bool needs_custom_group_sort(ProcColId cid) noexcept {
 
 int cmp_proc_info_extra(const ktm::ProcessInfo* a, const ktm::ProcessInfo* b, ProcColId cid) {
     auto cmp_str = [](const std::string& x, const std::string& y) {
-        auto lx = lower_copy(x), ly = lower_copy(y);
-        return (lx < ly) ? -1 : ((lx > ly) ? 1 : 0);
+        return ktm::win::compare_strings_native(x, y);
     };
     switch (cid) {
         case ProcColId::Type:
@@ -152,16 +152,242 @@ int cmp_proc_info_extra(const ktm::ProcessInfo* a, const ktm::ProcessInfo* b, Pr
     }
 }
 
+std::string extract_cmdline_flag(const std::string& cmdline, const char* flag_prefix) {
+    const std::string low = lower_copy(cmdline);
+    const std::string needle = lower_copy(flag_prefix);
+    const size_t pos = low.find(needle);
+    if (pos == std::string::npos) return {};
+    size_t start = pos + needle.size();
+    if (start >= cmdline.size()) return {};
+    if (cmdline[start] == '"') {
+        ++start;
+        size_t end = cmdline.find('"', start);
+        return (end == std::string::npos) ? cmdline.substr(start) : cmdline.substr(start, end - start);
+    }
+    size_t end = start;
+    while (end < cmdline.size() && cmdline[end] != ' ' && cmdline[end] != '\t' && cmdline[end] != '"') {
+        ++end;
+    }
+    return cmdline.substr(start, end - start);
+}
+
+std::string prettify_mojom_service(const std::string& raw_sub) {
+    if (raw_sub.empty()) return {};
+    const size_t dot = raw_sub.rfind('.');
+    const std::string tail = (dot != std::string::npos) ? raw_sub.substr(dot + 1) : raw_sub;
+    if (tail.empty()) return {};
+    std::string out;
+    out.reserve(tail.size() + 6);
+    for (size_t i = 0; i < tail.size(); ++i) {
+        const char ch = tail[i];
+        if (ch == '_') {
+            out.push_back(' ');
+            continue;
+        }
+        if (i > 0 && ch >= 'A' && ch <= 'Z' && tail[i - 1] >= 'a' && tail[i - 1] <= 'z') {
+            out.push_back(' ');
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
+std::string format_child_process_name(
+    const ktm::ProcessInfo* cp,
+    const ktm::ProcessGroup* g,
+    bool& out_use_host_icon) {
+    out_use_host_icon = false;
+    if (!cp) return {};
+    const std::string low_exe = lower_copy(cp->name);
+    if (low_exe == "msedgewebview2.exe") {
+        const std::string ptype = lower_copy(extract_cmdline_flag(cp->command_line, "--type="));
+        if (ptype == "crashpad-handler") {
+            out_use_host_icon = false; // Crashpad keeps Edge/WebView2 icon just like Win11 TaskMgr
+            return "Crashpad";
+        }
+        out_use_host_icon = true;
+        if (ptype == "gpu-process") {
+            return KTMT("WebView2 GPU Process");
+        }
+        if (ptype == "renderer") {
+            const std::string host = (g && !g->name.empty()) ? g->name : "WebView2";
+            return "WebView2: " + host;
+        }
+        if (ptype == "utility") {
+            const std::string sub = extract_cmdline_flag(cp->command_line, "--utility-sub-type=");
+            const std::string pretty = prettify_mojom_service(sub);
+            if (!pretty.empty()) {
+                return std::string(KTMT("WebView2 Utility")) + ": " + pretty;
+            }
+            return KTMT("WebView2 Utility");
+        }
+        if (ptype == "ppapi" || ptype == "plugin") {
+            return KTMT("WebView2 Plugin");
+        }
+        return KTMT("WebView2 Manager");
+    }
+    if (low_exe == "crashpad_handler.exe" || low_exe == "chrome_crashpad_handler.exe") {
+        return "Crashpad";
+    }
+    if (!cp->display_name.empty()) {
+        return cp->display_name;
+    }
+    return cp->name;
+}
+
+int child_sort_rank(const ktm::ProcessInfo* cp) noexcept {
+    if (!cp) return 99;
+    const std::string low_exe = lower_copy(cp->name);
+    if (low_exe == "msedgewebview2.exe") {
+        const std::string ptype = lower_copy(extract_cmdline_flag(cp->command_line, "--type="));
+        if (ptype == "renderer") return 1;
+        if (ptype == "utility") return 2;
+        if (ptype.empty()) return 3;
+        if (ptype == "gpu-process") return 4;
+        if (ptype == "crashpad-handler") return 5;
+        return 6;
+    }
+    if (low_exe == "crashpad_handler.exe" || low_exe == "chrome_crashpad_handler.exe") return 5;
+    return 7;
+}
+
+bool has_svchost_s_flag(const std::string& low_cmd) noexcept {
+    size_t pos = 0;
+    while ((pos = low_cmd.find("-s", pos)) != std::string::npos) {
+        const bool left_ok = (pos == 0 || low_cmd[pos - 1] == ' ' || low_cmd[pos - 1] == '\t');
+        const size_t after = pos + 2;
+        const bool right_ok = (after >= low_cmd.size() || low_cmd[after] == ' ' || low_cmd[after] == '\t');
+        if (left_ok && right_ok) {
+            return true;
+        }
+        pos = after;
+    }
+    return false;
+}
+
+std::string lookup_svchost_friendly_group_name(const std::string& low_grp, bool zh) {
+    // Exact 33-entry s_TmFriendlyServiceGroupNames table from Windows 11 Taskmgr.exe (10.0.26100).
+    // Each entry corresponds to a MUI string that already includes the "Service Host: " / "服务主机: " prefix.
+    struct Entry {
+        const char* key;
+        const char* zh_label;
+        const char* en_label;
+    };
+    static constexpr Entry kTable[] = {
+        {"apphost", "IIS 应用程序主机帮助程序服务", "IIS Application Host Helper Service"},
+        {"axinstsvgroup", "ActiveX 安装程序", "ActiveX Installer"},
+        {"bthsvcs", "蓝牙支持", "Bluetooth Support"},
+        {"dcomlaunch", "DCOM 服务器进程启动器", "DCOM Server Process Launcher"},
+        {"defragsvc", "磁盘碎片整理程序", "Disk Defragmenter"},
+        {"gpsvcgroup", "组策略", "Group Policy"},
+        {"iissvcs", "Internet 信息服务", "Internet Information Services"},
+        {"imgsvc", "Windows 图像采集(WIA)", "Windows Image Acquisition (WIA)"},
+        {"localservice", "本地服务", "Local Service"},
+        {"localserviceandnoimpersonation", "本地服务(无模拟)", "Local Service (No Impersonation)"},
+        {"localservicenetworkrestricted", "本地服务(网络受限)", "Local Service (Network Restricted)"},
+        {"localservicenonetwork", "本地服务(无网络)", "Local Service (No Network)"},
+        {"localservicepeernet", "本地服务(对等网络)", "Local Service (Peer Networking)"},
+        {"localsystemnetworkrestricted", "本地系统(网络受限)", "Local System (Network Restricted)"},
+        {"netsvcs", "本地系统", "Local System"},
+        {"networkservice", "网络服务", "Network Service"},
+        {"networkserviceandnoimpersonation", "网络服务(无模拟)", "Network Service (No Impersonation)"},
+        {"networkservicenetworkrestricted", "网络服务(网络受限)", "Network Service (Network Restricted)"},
+        {"peerdist", "BranchCache", "BranchCache"},
+        {"print", "打印机服务", "Print Spooler"},
+        {"regsvc", "远程注册表", "Remote Registry"},
+        {"rpcss", "远程过程调用", "Remote Procedure Call"},
+        {"sdrsvc", "Windows 备份", "Windows Backup"},
+        {"secsvcs", "Windows Defender", "Windows Defender"},
+        {"swprv", "Microsoft 软件卷影副本提供程序", "Microsoft Software Shadow Copy Provider"},
+        {"wbiosvcgroup", "Windows 生物识别", "Windows Biometric"},
+        {"wcssvc", "Windows 颜色系统", "Windows Color System"},
+        {"wersvcgroup", "Windows 错误报告", "Windows Error Reporting"},
+        {"icservice", "虚拟机检测信号", "Hyper-V Heartbeat Service"},
+        {"srmsvcs", "文件服务器资源管理器", "File Server Resource Manager"},
+        {"unistacksvcgroup", "Unistack 服务组", "Unistack Service Group"},
+        {"utcsvc", "UtcSvc", "UtcSvc"},
+        {"wsappx", "Windows App 管理", "Windows App Management"},
+    };
+    for (const auto& e : kTable) {
+        if (low_grp == e.key) {
+            return zh ? e.zh_label : e.en_label;
+        }
+    }
+    return {};
+}
+
+std::string format_svchost_group_title(
+    const ktm::ProcessInfo* primary,
+    const std::vector<const ktm::ServiceInfo*>& svcs) {
+    if (!primary || svcs.empty()) return {};
+    const std::string prefix = std::string(KTMT("Service Host")) + ": ";
+    const std::string low_cmd = lower_copy(primary->command_line);
+
+    // Path B (UpdateServiceDescription): svchost launched with "-s <ServiceName>"
+    // uses the standalone "Service Host: " prefix + Service DisplayName.
+    if (has_svchost_s_flag(low_cmd)) {
+        const auto* s = svcs.front();
+        std::string title = prefix + (!s->display_name.empty() ? s->display_name : s->name);
+        if (svcs.size() > 1) {
+            title += " (" + std::to_string(svcs.size()) + ")";
+        }
+        return title;
+    }
+
+    // Path A (AssignServiceHostFriendlyName): extract "-k <GroupName>" and look up
+    // in the exact 33-entry s_TmFriendlyServiceGroupNames table.
+    std::string grp;
+    const size_t kpos = low_cmd.find(" -k ");
+    if (kpos != std::string::npos) {
+        size_t start = kpos + 4;
+        while (start < primary->command_line.size() && primary->command_line[start] == ' ') ++start;
+        size_t end = start;
+        while (end < primary->command_line.size() && primary->command_line[end] != ' ' &&
+               primary->command_line[end] != '\t' && primary->command_line[end] != '"') {
+            ++end;
+        }
+        grp = primary->command_line.substr(start, end - start);
+    }
+
+    const auto cur_lang = ktm::i18n::language();
+    const bool zh = (cur_lang == ktm::i18n::Language::ChineseSimplified ||
+                     cur_lang == ktm::i18n::Language::ChineseTraditional);
+    std::string title;
+    if (!grp.empty()) {
+        const std::string friendly = lookup_svchost_friendly_group_name(lower_copy(grp), zh);
+        if (!friendly.empty()) {
+            // Table hit: MUI string already includes "Service Host: " / "服务主机: ".
+            title = prefix + friendly;
+        } else {
+            // Table miss (e.g., LocalServiceHttp, LocalServiceNoNetworkFirewall):
+            // Native Taskmgr displays the raw group name WITHOUT "Service Host: " prefix.
+            title = grp;
+        }
+    } else {
+        // Fallback when command line is unavailable (e.g., non-elevated):
+        const auto* s = svcs.front();
+        title = prefix + (!s->display_name.empty() ? s->display_name : s->name);
+    }
+
+    if (svcs.size() > 1) {
+        title += " (" + std::to_string(svcs.size()) + ")";
+    }
+    return title;
+}
+
 void build_group_cells(
     const ktm::ProcessGroup* g,
     const ktm::ProcessInfo* primary,
+    const std::string& title_override,
     const ktm::SystemSnapshot& snap,
     const std::vector<size_t>& active_cols,
     std::vector<std::string>& out_cells,
     std::vector<ktui::DataGridCellMeta>& out_meta) {
-    std::string title = g->name;
+    std::string title = !title_override.empty() ? title_override : g->name;
     if (g->child_pids.size() > 1) {
         title += " (" + std::to_string(g->child_pids.size()) + ")";
+    } else if (g->category == ktm::ProcessCategory::App && primary && primary->windows.size() > 1) {
+        title += " (" + std::to_string(primary->windows.size()) + ")";
     }
     std::string status_str;
     if (g->any_not_responding) status_str = KTMT("Not responding");
@@ -181,10 +407,12 @@ void build_group_cells(
                 out_cells.push_back(title);
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
-            case ProcColId::Pid:
-                out_cells.push_back(g->primary_pid > 0 ? std::to_string(g->primary_pid) : "");
+            case ProcColId::Pid: {
+                const bool is_fake_pid = (g->primary_pid <= 1 || g->primary_pid == 0xFFFFFFFEu);
+                out_cells.push_back(is_fake_pid ? "" : std::to_string(g->primary_pid));
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
+            }
             case ProcColId::Type:
                 out_cells.push_back(category_label(g->category));
                 out_meta.push_back(ktui::DataGridCellMeta{});
@@ -324,6 +552,13 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         pid_map.emplace(p.pid, &p);
     }
 
+    std::unordered_map<uint32_t, std::vector<const ktm::ServiceInfo*>> services_by_pid;
+    for (const auto& svc : snap.services) {
+        if (svc.pid > 4 && svc.state == ktm::ServiceState::Running) {
+            services_by_pid[svc.pid].push_back(&svc);
+        }
+    }
+
     const bool has_sort = (sort_col >= 0 && static_cast<size_t>(sort_col) < active_cols.size() &&
                            sort_dir != ktui::DataGridSortDirection::None);
     const ProcColId sort_id = has_sort ? kProcCols[active_cols[static_cast<size_t>(sort_col)]].id : ProcColId::Name;
@@ -347,7 +582,7 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                     ord = cmp_proc_info_extra(ia->second, ib->second, sort_id);
                 }
             }
-            if (ord == 0) return lower_copy(a->name) < lower_copy(b->name);
+            if (ord == 0) return ktm::win::compare_strings_native(a->name, b->name) < 0;
             return descending ? (ord > 0) : (ord < 0);
         });
     }
@@ -359,20 +594,74 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         else win_procs.push_back(g);
     }
 
+    // Compute final display title for Windows processes (including "Service Host: <name>")
+    // and re-sort win_procs when sorting by Name so "服务主机: ..." entries sort alphabetically like Win11 TaskMgr!
+    std::unordered_map<const ktm::ProcessGroup*, std::string> win_title_overrides;
+    win_title_overrides.reserve(win_procs.size());
+    for (const auto* g : win_procs) {
+        auto pit = pid_map.find(g->primary_pid);
+        const ktm::ProcessInfo* primary = (pit != pid_map.end()) ? pit->second : nullptr;
+        if (!primary) continue;
+        auto sit = services_by_pid.find(primary->pid);
+        if (sit == services_by_pid.end() || sit->second.empty()) continue;
+        if (lower_copy(primary->name) == "svchost.exe") {
+            win_title_overrides.emplace(g, format_svchost_group_title(primary, sit->second));
+        } else if (g->child_pids.size() == 1 && sit->second.size() > 1) {
+            win_title_overrides.emplace(g, g->name + " (" + std::to_string(sit->second.size()) + ")");
+        }
+    }
+    if (!has_sort || sort_id == ProcColId::Name) {
+        auto win_sort_title = [&](const ktm::ProcessGroup* g) -> const std::string& {
+            auto it = win_title_overrides.find(g);
+            return (it != win_title_overrides.end()) ? it->second : g->name;
+        };
+        std::stable_sort(win_procs.begin(), win_procs.end(), [&](const ktm::ProcessGroup* a, const ktm::ProcessGroup* b) {
+            const int ord = ktm::win::compare_strings_native(win_sort_title(a), win_sort_title(b));
+            if (ord == 0) return a->primary_pid < b->primary_pid;
+            return descending ? (ord > 0) : (ord < 0);
+        });
+    }
+
     auto make_group_row = [&](const ktm::ProcessGroup* g, bool parent_expanded) -> ktui::DataGridRow {
         const ktm::ProcessInfo* primary = nullptr;
         if (auto pit = pid_map.find(g->primary_pid); pit != pid_map.end()) {
             primary = pit->second;
         }
+        std::string title_override;
+        if (auto tit = win_title_overrides.find(g); tit != win_title_overrides.end()) {
+            title_override = tit->second;
+        }
         std::vector<std::string> cells;
         std::vector<ktui::DataGridCellMeta> metas;
-        build_group_cells(g, primary, snap, active_cols, cells, metas);
+        build_group_cells(g, primary, title_override, snap, active_cols, cells, metas);
 
         ktui::DataGridRow row(std::move(cells));
         std::string grp_id = "grp:" + g->group_key;
         row.id(grp_id);
         row.icon_svg("M0 0");
-        (*state.proc_row_icons)[grp_id] = resolve_row_icon(state.engine.icon_cache(), g->primary_image_path);
+        const bool use_win_icon = (primary && primary->has_visible_window &&
+                                   primary->is_windows_os_binary &&
+                                   primary->windows.size() == 1 &&
+                                   !primary->windows.front().title.empty() &&
+                                   primary->windows.front().title.find(" - ") == std::string::npos);
+        if (use_win_icon) {
+            CachedRowIcon wico;
+            wico.cache_key = 0x9000000000000000ULL ^ primary->windows.front().hwnd;
+            wico.image = state.engine.icon_cache().get_icon_for_window(primary->windows.front().hwnd, g->primary_image_path);
+            (*state.proc_row_icons)[grp_id] = std::move(wico);
+        } else if (primary && !primary->package_full_name.empty()) {
+            CachedRowIcon pico;
+            pico.cache_key = 0xA000000000000000ULL ^ std::hash<std::string>{}(primary->package_full_name);
+            pico.image = state.engine.icon_cache().get_icon_for_package(primary->package_full_name, g->primary_image_path);
+            (*state.proc_row_icons)[grp_id] = std::move(pico);
+        } else if (primary && lower_copy(primary->name) == "svchost.exe") {
+            CachedRowIcon shico;
+            shico.cache_key = 0xB000000000000001ULL;
+            shico.image = state.engine.icon_cache().service_host_icon(false);
+            (*state.proc_row_icons)[grp_id] = std::move(shico);
+        } else {
+            (*state.proc_row_icons)[grp_id] = resolve_row_icon(state.engine.icon_cache(), g->primary_image_path);
+        }
         row.cell_meta(std::move(metas));
 
         if (parent_expanded) {
@@ -382,13 +671,22 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         if (g->child_pids.size() > 1) {
             const bool is_exp = state.expanded_groups.count(g->group_key) > 0;
             row.is_expanded(is_exp);
-            std::vector<ktui::DataGridRow> children;
-            children.reserve(g->child_pids.size());
+            std::vector<const ktm::ProcessInfo*> child_procs;
+            child_procs.reserve(g->child_pids.size());
             for (uint32_t cpid : g->child_pids) {
                 auto it = pid_map.find(cpid);
-                if (it == pid_map.end()) continue;
-                const auto* cp = it->second;
-                std::string cname = cp->display_name + " [" + std::to_string(cp->pid) + "]";
+                if (it != pid_map.end()) child_procs.push_back(it->second);
+            }
+            // Order WebView2 children cleanly like Win11 TaskMgr (WebView2 renderer -> utility -> manager -> GPU -> Crashpad -> host)
+            std::stable_sort(child_procs.begin(), child_procs.end(), [](const ktm::ProcessInfo* a, const ktm::ProcessInfo* b) {
+                return child_sort_rank(a) < child_sort_rank(b);
+            });
+
+            std::vector<ktui::DataGridRow> children;
+            children.reserve(child_procs.size());
+            for (const auto* cp : child_procs) {
+                bool use_host_icon = false;
+                std::string cname = format_child_process_name(cp, g, use_host_icon);
                 std::vector<std::string> ccells;
                 std::vector<ktui::DataGridCellMeta> cmetas;
                 build_process_cells(cp, cname, snap, active_cols, false, ccells, cmetas);
@@ -397,14 +695,135 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                 std::string cid = "pid:" + std::to_string(cp->pid);
                 crow.id(cid);
                 crow.icon_svg("M0 0");
-                (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), cp->image_path);
+                const std::string& icon_path = (use_host_icon && !g->primary_image_path.empty())
+                                                     ? g->primary_image_path
+                                                     : cp->image_path;
+                (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), icon_path);
                 crow.cell_meta(std::move(cmetas));
                 children.push_back(std::move(crow));
                 if (parent_expanded && is_exp) {
                     state.proc_row_pids.push_back(cp->pid);
                 }
             }
+            for (const auto* cp : child_procs) {
+                auto sit = services_by_pid.find(cp->pid);
+                if (sit != services_by_pid.end()) {
+                    for (const auto* svc : sit->second) {
+                        std::vector<std::string> scells(active_cols.size(), "");
+                        std::vector<ktui::DataGridCellMeta> smetas(active_cols.size());
+                        for (size_t ci = 0; ci < active_cols.size(); ++ci) {
+                            if (kProcCols[active_cols[ci]].id == ProcColId::Name) {
+                                scells[ci] = !svc->display_name.empty() ? svc->display_name : svc->name;
+                            }
+                        }
+                        ktui::DataGridRow srow(std::move(scells));
+                        std::string sid = "svc:" + std::to_string(cp->pid) + ":" + svc->name;
+                        srow.id(sid);
+                        srow.icon_svg("M0 0");
+                        CachedRowIcon sico;
+                        sico.cache_key = 0xB000000000000002ULL;
+                        sico.image = state.engine.icon_cache().service_icon(false);
+                        (*state.proc_row_icons)[sid] = std::move(sico);
+                        srow.cell_meta(std::move(smetas));
+                        children.push_back(std::move(srow));
+                        if (parent_expanded && is_exp) {
+                            state.proc_row_pids.push_back(cp->pid);
+                        }
+                    }
+                }
+            }
             row.children(std::move(children));
+        } else if (g->category == ktm::ProcessCategory::App && primary && !primary->windows.empty()) {
+            // Single-process App with visible windows (e.g., File Explorer (7), Task Scheduler, etc.):
+            // expandable to display each top-level window title & per-window icon, 1:1 with Win11 TaskMgr!
+            const bool is_exp = state.expanded_groups.count(g->group_key) > 0;
+            row.is_expanded(is_exp);
+            std::vector<ktui::DataGridRow> children;
+            children.reserve(primary->windows.size());
+            for (size_t wi = 0; wi < primary->windows.size(); ++wi) {
+                const auto& winfo = primary->windows[wi];
+                std::vector<std::string> wcells(active_cols.size(), "");
+                std::vector<ktui::DataGridCellMeta> wmetas(active_cols.size());
+                for (size_t ci = 0; ci < active_cols.size(); ++ci) {
+                    if (kProcCols[active_cols[ci]].id == ProcColId::Name) {
+                        wcells[ci] = winfo.title;
+                    } else if (kProcCols[active_cols[ci]].id == ProcColId::Status && !winfo.is_responding) {
+                        wcells[ci] = KTMT("Not responding");
+                    }
+                }
+                ktui::DataGridRow wrow(std::move(wcells));
+                std::string wid = "win:" + std::to_string(primary->pid) + ":" + std::to_string(winfo.hwnd);
+                wrow.id(wid);
+                wrow.icon_svg("M0 0");
+                CachedRowIcon wico;
+                wico.cache_key = 0x9000000000000000ULL ^ winfo.hwnd;
+                wico.image = state.engine.icon_cache().get_icon_for_window(winfo.hwnd, primary->image_path);
+                (*state.proc_row_icons)[wid] = std::move(wico);
+                wrow.cell_meta(std::move(wmetas));
+                children.push_back(std::move(wrow));
+                if (parent_expanded && is_exp) {
+                    state.proc_row_pids.push_back(primary->pid);
+                }
+            }
+            row.children(std::move(children));
+        } else if (primary) {
+            // Single-process background/system host carrying running Windows services (e.g., Argus, DCHUService,
+            // Everything, Hyper-V, svchost): expandable to show hosted Windows services with gear icon!
+            auto sit = services_by_pid.find(primary->pid);
+            if (sit != services_by_pid.end() && !sit->second.empty()) {
+                const bool is_exp = state.expanded_groups.count(g->group_key) > 0;
+                row.is_expanded(is_exp);
+                std::vector<ktui::DataGridRow> children;
+                children.reserve(sit->second.size());
+                for (const auto* svc : sit->second) {
+                    std::vector<std::string> scells(active_cols.size(), "");
+                    std::vector<ktui::DataGridCellMeta> smetas(active_cols.size());
+                    for (size_t ci = 0; ci < active_cols.size(); ++ci) {
+                        if (kProcCols[active_cols[ci]].id == ProcColId::Name) {
+                            scells[ci] = !svc->display_name.empty() ? svc->display_name : svc->name;
+                        }
+                    }
+                    ktui::DataGridRow srow(std::move(scells));
+                    std::string sid = "svc:" + std::to_string(primary->pid) + ":" + svc->name;
+                    srow.id(sid);
+                    srow.icon_svg("M0 0");
+                    CachedRowIcon sico;
+                    sico.cache_key = 0xB000000000000002ULL;
+                    sico.image = state.engine.icon_cache().service_icon(false);
+                    (*state.proc_row_icons)[sid] = std::move(sico);
+                    srow.cell_meta(std::move(smetas));
+                    children.push_back(std::move(srow));
+                    if (parent_expanded && is_exp) {
+                        state.proc_row_pids.push_back(primary->pid);
+                    }
+                }
+                row.children(std::move(children));
+            } else if (primary->is_immersive || !primary->package_full_name.empty()) {
+                // Packaged / UWP single-process host (e.g., Settings, StartMenuExperienceHost, FnKey, HRContextMenu):
+                // matches Win11 TaskMgr _ShouldRenderAsChildRow where UWP package aggregators always expand to show
+                // their hosted process row.
+                const bool is_exp = state.expanded_groups.count(g->group_key) > 0;
+                row.is_expanded(is_exp);
+                bool use_host_icon = false;
+                std::string cname = format_child_process_name(primary, g, use_host_icon);
+                std::vector<std::string> ccells;
+                std::vector<ktui::DataGridCellMeta> cmetas;
+                build_process_cells(primary, cname, snap, active_cols, false, ccells, cmetas);
+
+                ktui::DataGridRow crow(std::move(ccells));
+                std::string cid = "pid:" + std::to_string(primary->pid);
+                crow.id(cid);
+                crow.icon_svg("M0 0");
+                (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), primary->image_path);
+                crow.cell_meta(std::move(cmetas));
+
+                std::vector<ktui::DataGridRow> children;
+                children.push_back(std::move(crow));
+                row.children(std::move(children));
+                if (parent_expanded && is_exp) {
+                    state.proc_row_pids.push_back(primary->pid);
+                }
+            }
         }
 
         return row;
@@ -460,7 +879,7 @@ std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
     if (has_sort && needs_custom_group_sort(sort_id)) {
         std::stable_sort(filtered.begin(), filtered.end(), [&](const ktm::ProcessInfo* a, const ktm::ProcessInfo* b) {
             int ord = cmp_proc_info_extra(a, b, sort_id);
-            if (ord == 0) return lower_copy(a->display_name) < lower_copy(b->display_name);
+            if (ord == 0) return ktm::win::compare_strings_native(a->display_name, b->display_name) < 0;
             return descending ? (ord > 0) : (ord < 0);
         });
     }

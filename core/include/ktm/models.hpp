@@ -29,6 +29,7 @@ struct ProcessInfo {
     std::string command_line;
     std::string user_name;         // DOMAIN\User or SYSTEM
     std::string package_full_name; // Non-empty for UWP / packaged apps
+    std::string aumid;             // ApplicationUserModelId for packaged apps
 
     ProcessCategory category = ProcessCategory::Background;
     ProcessStatus status = ProcessStatus::Running;
@@ -43,6 +44,7 @@ struct ProcessInfo {
     bool is_efficiency_mode = false;
     bool is_immersive = false;
     bool is_critical_system = false;
+    bool is_windows_os_binary = false;
     bool dep_enabled = false;
 
     std::vector<WindowInfo> windows;

@@ -307,6 +307,16 @@ int main(int argc, char** argv) {
         }
     });
 
+    // Auto-persist view & preference states immediately whenever changed
+    state->proc_view_mode.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
+    state->cpu_show_logical_cores.subscribe([state](bool) { ktm::ui::save_ui_config(*state); });
+    state->cpu_show_kernel_times.subscribe([state](bool) { ktm::ui::save_ui_config(*state); });
+    state->gpu_view_mode.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
+    state->gpu_focus_engine.subscribe([state](const std::string&) { ktm::ui::save_ui_config(*state); });
+    state->perf_selected.subscribe([state](const std::string&) { ktm::ui::save_ui_config(*state); });
+    state->startup_pivot_idx.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
+    state->settings_pivot_idx.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
+
     ktm::ui::UiAppState* st = state.get();
     auto build_root_content = [st, is_admin]() -> ktui::WidgetPtr {
         ktui::WidgetPtr nav = ktui::NavigationView()
@@ -340,8 +350,13 @@ int main(int argc, char** argv) {
             })
             .selected_id(st->nav_selected.get())
             // .pane_title("")
-            .pane_display_mode(ktui::NavigationPaneDisplayMode::Auto)
+            .pane_display_mode(ktui::NavigationPaneDisplayMode::Left)
+            .is_pane_open(st->nav_pane_open)
             .open_pane_length(196.0f)
+            .on_pane_toggled([st](bool open) {
+                st->nav_pane_open = open;
+                ktm::ui::save_ui_config(*st);
+            })
             .is_back_button_visible(false)
             .is_settings_visible(true)
             .settings_label(KTMT("Settings"))
@@ -358,12 +373,14 @@ int main(int argc, char** argv) {
                 if (id == "file_lock")    return ktm::ui::build_file_lock_page(*st);
                 return ktm::ui::build_processes_page(*st);
             })
-            .bind(st->perf_summary_mode, [](ktui::RenderNavigationView& nv, int mode) {
+            .bind(st->perf_summary_mode, [st](ktui::RenderNavigationView& nv, int mode) {
                 const bool summary = (mode != 0);
                 nv.set_pane_display_mode(summary ? ktui::NavigationPaneDisplayMode::LeftMinimal
-                                                 : ktui::NavigationPaneDisplayMode::Auto);
+                                                 : ktui::NavigationPaneDisplayMode::Left);
                 if (summary) {
                     nv.set_pane_open(false, false);
+                } else {
+                    nv.set_pane_open(st->nav_pane_open, false);
                 }
             })
             .bind_two_way(st->nav_selected);
@@ -524,7 +541,31 @@ int main(int argc, char** argv) {
             state->rev.set(state->rev.get() + 1);
         }
     }
+    if (main_hwnd && state->has_saved_window_pos) {
+        const UINT dpi = ::GetDpiForWindow(main_hwnd);
+        const float dpi_s = (dpi >= 96u) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
+        const int phys_w = std::max(600, static_cast<int>(std::lround(state->saved_normal_width * dpi_s)));
+        const int phys_h = std::max(460, static_cast<int>(std::lround(state->saved_normal_height * dpi_s)));
+        RECT desired{state->saved_window_x, state->saved_window_y,
+                     state->saved_window_x + phys_w, state->saved_window_y + phys_h};
+        HMONITOR mon = ::MonitorFromRect(&desired, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (mon && ::GetMonitorInfoW(mon, &mi)) {
+            const RECT& wa = mi.rcWork;
+            const int w = std::min(phys_w, static_cast<int>(wa.right - wa.left));
+            const int h = std::min(phys_h, static_cast<int>(wa.bottom - wa.top));
+            const int x = std::clamp(state->saved_window_x, static_cast<int>(wa.left),
+                                     std::max(static_cast<int>(wa.left), static_cast<int>(wa.right) - w));
+            const int y = std::clamp(state->saved_window_y, static_cast<int>(wa.top),
+                                     std::max(static_cast<int>(wa.top), static_cast<int>(wa.bottom) - h));
+            ::SetWindowPos(main_hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
     win->show();
+    if (main_hwnd && state->saved_window_maximized && !smoke_pages) {
+        ::ShowWindow(main_hwnd, SW_SHOWMAXIMIZED);
+    }
     if (is_admin && !smoke_pages) {
         std::thread([]() {
             const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);

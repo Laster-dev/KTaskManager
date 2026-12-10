@@ -259,4 +259,61 @@ std::string extract_filename(const std::string& path) {
     return path.substr(pos + 1);
 }
 
+int compare_strings_native(const std::string& a, const std::string& b) noexcept {
+    if (a == b) {
+        return 0;
+    }
+    if (a.empty()) {
+        return -1;
+    }
+    if (b.empty()) {
+        return 1;
+    }
+
+    auto to_wide_fast = [](const std::string& s, wchar_t* stack_buf, int stack_cap,
+                           std::wstring& heap_buf, int& out_len) -> const wchar_t* {
+        int needed = ::MultiByteToWideChar(
+            CP_UTF8, 0, s.data(), static_cast<int>(s.size()), stack_buf, stack_cap);
+        if (needed > 0) {
+            out_len = needed;
+            return stack_buf;
+        }
+        if (::GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+            needed = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+            if (needed > 0) {
+                heap_buf.resize(static_cast<size_t>(needed));
+                ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), heap_buf.data(), needed);
+                out_len = needed;
+                return heap_buf.data();
+            }
+        }
+        out_len = 0;
+        return nullptr;
+    };
+
+    wchar_t stack_a[256];
+    wchar_t stack_b[256];
+    std::wstring heap_a;
+    std::wstring heap_b;
+    int len_a = 0;
+    int len_b = 0;
+    const wchar_t* wa = to_wide_fast(a, stack_a, 256, heap_a, len_a);
+    const wchar_t* wb = to_wide_fast(b, stack_b, 256, heap_b, len_b);
+    if (wa && wb) {
+        const int res = ::CompareStringEx(
+            LOCALE_NAME_USER_DEFAULT,
+            LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS,
+            wa, len_a,
+            wb, len_b,
+            nullptr, nullptr, 0);
+        if (res == CSTR_LESS_THAN) return -1;
+        if (res == CSTR_GREATER_THAN) return 1;
+        if (res == CSTR_EQUAL) return 0;
+    }
+
+    const std::string la = to_lower_ascii(a);
+    const std::string lb = to_lower_ascii(b);
+    return (la < lb) ? -1 : ((la > lb) ? 1 : 0);
+}
+
 } // namespace ktm::win

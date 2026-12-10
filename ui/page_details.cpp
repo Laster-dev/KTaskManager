@@ -1,5 +1,6 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <Windows.h>
 
@@ -230,8 +231,7 @@ int compare_detail_col(const ktm::ProcessInfo& a, const ktm::ProcessInfo& b, Det
     auto cmp_u64 = [](uint64_t x, uint64_t y) { return (x < y) ? -1 : ((x > y) ? 1 : 0); };
     auto cmp_dbl = [](double x, double y) { return (x < y) ? -1 : ((x > y) ? 1 : 0); };
     auto cmp_str = [](const std::string& x, const std::string& y) {
-        auto lx = lower_copy(x), ly = lower_copy(y);
-        return (lx < ly) ? -1 : ((lx > ly) ? 1 : 0);
+        return ktm::win::compare_strings_native(x, y);
     };
 
     switch (id) {

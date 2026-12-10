@@ -163,6 +163,11 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<int> perf_summary_mode{0}; // 0=完整视图, 1=左侧列表摘要, 2=右侧图表摘要
     float saved_normal_width = 1180.0f;
     float saved_normal_height = 760.0f;
+    int saved_window_x = 0;
+    int saved_window_y = 0;
+    bool has_saved_window_pos = false;
+    bool saved_window_maximized = false;
+    bool nav_pane_open = false;
     bool has_saved_normal_size = false;
     bool force_quitting = false;
     bool in_tray_background = false;

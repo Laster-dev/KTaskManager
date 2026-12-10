@@ -1,5 +1,6 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -50,8 +51,7 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
         std::stable_sort(list.begin(), list.end(), [&](const ktm::NetworkConnectionInfo* a, const ktm::NetworkConnectionInfo* b) {
             int ord = 0;
             auto cmp_str = [](const std::string& x, const std::string& y) {
-                auto lx = lower_copy(x), ly = lower_copy(y);
-                return (lx < ly) ? -1 : ((lx > ly) ? 1 : 0);
+                return ktm::win::compare_strings_native(x, y);
             };
             auto cmp_u32 = [](uint32_t x, uint32_t y) { return (x < y) ? -1 : ((x > y) ? 1 : 0); };
 
