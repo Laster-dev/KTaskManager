@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <unordered_map>
 
 namespace ktm {
 
@@ -32,9 +33,15 @@ bool matches_process(const ProcessInfo& p, const std::string& needle_lower) {
     if (contains_ci(p.name, needle_lower) ||
         contains_ci(p.display_name, needle_lower) ||
         contains_ci(p.publisher, needle_lower) ||
+        contains_ci(p.image_path, needle_lower) ||
         contains_ci(p.command_line, needle_lower) ||
         contains_ci(p.user_name, needle_lower)) {
         return true;
+    }
+    for (const auto& w : p.windows) {
+        if (contains_ci(w.title, needle_lower)) {
+            return true;
+        }
     }
     char pid_buf[32]{};
     std::snprintf(pid_buf, sizeof(pid_buf), "%u", p.pid);
@@ -127,19 +134,42 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
     out.reserve(snapshot.process_groups.size());
 
     const std::string needle = to_lower_copy(options.search_text);
+    std::unordered_map<uint32_t, const ProcessInfo*> pid_map;
+    if (!needle.empty()) {
+        pid_map.reserve(snapshot.processes.size());
+        for (const auto& p : snapshot.processes) {
+            pid_map.emplace(p.pid, &p);
+        }
+    }
+
+    auto pid_matches = [&](uint32_t pid) -> bool {
+        if (auto it = pid_map.find(pid); it != pid_map.end()) {
+            return matches_process(*it->second, needle);
+        }
+        char buf[32]{};
+        std::snprintf(buf, sizeof(buf), "%u", pid);
+        return std::string(buf).find(needle) != std::string::npos;
+    };
+
     for (const auto& g : snapshot.process_groups) {
-        if (needle.empty() || contains_ci(g.name, needle) || contains_ci(g.group_key, needle)) {
+        if (needle.empty() ||
+            contains_ci(g.name, needle) ||
+            contains_ci(g.group_key, needle) ||
+            contains_ci(g.primary_image_path, needle)) {
             out.push_back(&g);
-        } else {
-            // Also check if any child PID matches
+            continue;
+        }
+        bool matched = (g.primary_pid != 0 && pid_matches(g.primary_pid));
+        if (!matched) {
             for (uint32_t pid : g.child_pids) {
-                char buf[32]{};
-                std::snprintf(buf, sizeof(buf), "%u", pid);
-                if (std::string(buf).find(needle) != std::string::npos) {
-                    out.push_back(&g);
+                if (pid_matches(pid)) {
+                    matched = true;
                     break;
                 }
             }
+        }
+        if (matched) {
+            out.push_back(&g);
         }
     }
 
@@ -203,6 +233,7 @@ std::vector<const ServiceInfo*> SnapshotQuery::query_services(
         if (needle.empty() ||
             contains_ci(s.name, needle) ||
             contains_ci(s.display_name, needle) ||
+            contains_ci(s.description, needle) ||
             contains_ci(s.group, needle)) {
             out.push_back(&s);
         }

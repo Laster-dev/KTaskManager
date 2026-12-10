@@ -185,6 +185,47 @@ static void test_snapshot_query_sort_and_search() {
     auto svcs = SnapshotQuery::find_services_by_pid(snap, 20);
     KTM_EXPECT_EQ(svcs.size(), 1u);
     KTM_EXPECT_EQ(svcs[0]->name, "EventLog");
+
+    // ProcessGroup search: match by executable name / image_path even when group display name is localized (Issue #2)
+    ProcessInfo wt_ui;
+    wt_ui.pid = 4001;
+    wt_ui.name = "WeTypeUI.exe";
+    wt_ui.display_name = "微信输入法UI";
+    wt_ui.image_path = "C:\\Program Files (x86)\\Tencent\\WeType\\WeTypeUI.exe";
+    wt_ui.category = ProcessCategory::Background;
+
+    ProcessInfo wt_eng;
+    wt_eng.pid = 4002;
+    wt_eng.name = "WeTypeEngine.exe";
+    wt_eng.display_name = "微信输入法引擎";
+    wt_eng.image_path = "C:\\Program Files (x86)\\Tencent\\WeType\\WeTypeEngine.exe";
+    wt_eng.category = ProcessCategory::Background;
+
+    snap.processes.push_back(wt_ui);
+    snap.processes.push_back(wt_eng);
+
+    ProcessGroup g_ui;
+    g_ui.group_key = "微信输入法ui";
+    g_ui.name = "微信输入法UI";
+    g_ui.primary_pid = 4001;
+    g_ui.child_pids = {4001};
+
+    ProcessGroup g_eng;
+    g_eng.group_key = "微信输入法引擎";
+    g_eng.name = "微信输入法引擎";
+    g_eng.primary_pid = 4002;
+    g_eng.child_pids = {4002};
+
+    snap.process_groups = {g_ui, g_eng};
+
+    auto grp_by_exe = SnapshotQuery::query_process_groups(snap, ProcessSortColumn::Name, {"wetype", false}, false);
+    KTM_EXPECT_EQ(grp_by_exe.size(), 2u);
+
+    auto grp_by_path = SnapshotQuery::query_process_groups(snap, ProcessSortColumn::Name, {"tencent", false}, false);
+    KTM_EXPECT_EQ(grp_by_path.size(), 2u);
+
+    auto grp_by_cn = SnapshotQuery::query_process_groups(snap, ProcessSortColumn::Name, {"微信输入法", false}, false);
+    KTM_EXPECT_EQ(grp_by_cn.size(), 2u);
 }
 
 static void test_app_config_roundtrip() {
