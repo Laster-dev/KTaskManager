@@ -105,14 +105,14 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
         .multi_select(false)
         .reserve_scrollbar_space(true)
             .columns({
-                ktui::DataGridColumn("进程").width(200.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Processes")).width(200.0f).sortable(true),
                 ktui::DataGridColumn("PID").width(68.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn("协议").width(68.0f).sortable(true),
-                ktui::DataGridColumn("本地地址").width(160.0f).sortable(true),
-                ktui::DataGridColumn("本地端口").width(82.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn("远程地址").width(160.0f).sortable(true),
-                ktui::DataGridColumn("远程端口").width(82.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn("状态").width(116.0f).sortable(true)
+                ktui::DataGridColumn(KTMT("Protocol")).width(68.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Local address")).width(160.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Local port")).width(82.0f).sortable(true).numeric(true),
+                ktui::DataGridColumn(KTMT("Remote address")).width(160.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Remote port")).width(82.0f).sortable(true).numeric(true),
+                ktui::DataGridColumn(KTMT("Status")).width(116.0f).sortable(true)
             })
             .row_height(28.0f)
             .tabular_nums(true)
@@ -134,26 +134,26 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
 
                 return {
                     make_action_tile_bar({
-                        {"断开连接", menu_icons::kDisconnect, [c]() {
+                        {KTMT("Disconnect"), menu_icons::kDisconnect, [c]() {
                             auto st = ktm::ConnectionCollector::close_tcp_connection(
                                 c.local_addr_v4, c.local_port, c.remote_addr_v4, c.remote_port);
-                            notify_status("断开 TCP 连接", st);
+                            notify_status(KTMT("Disconnect TCP connection"), st);
                         }, !can_close, true},
-                        {"复制端点", menu_icons::kCopy, [endpoint_str]() {
+                        {KTMT("Copy endpoint"), menu_icons::kCopy, [endpoint_str]() {
                             copy_text_to_clipboard(endpoint_str);
                         }},
-                        {"结束进程", menu_icons::kEndTask, [pid = c.pid]() {
-                            notify_status("结束任务", ktm::ProcessController::terminate_process(pid));
+                        {KTMT("End task"), menu_icons::kEndTask, [pid = c.pid]() {
+                            notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
                         }, c.pid <= 4, true}
                     }),
                     ktui::MenuFlyoutItem::separator(),
-                    ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+                    ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                         .svg(menu_icons::kInspector)
                         .disabled(c.pid == 0)
                         .on_click([&state, pid = c.pid]() {
                             show_process_inspector_dialog(state, pid);
                         }),
-                    ktui::MenuFlyoutItem("转到详细信息")
+                    ktui::MenuFlyoutItem(KTMT("Go to details"))
                         .svg(menu_icons::kGoTo)
                         .disabled(c.pid == 0)
                         .on_click([&state, pid = c.pid]() {

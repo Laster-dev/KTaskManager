@@ -1,15 +1,61 @@
 #include "ui_state.hpp"
 #include "win32_tray.hpp"
 #include "ktm/config.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <Windows.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <cwchar>
 
 namespace ktm::ui {
 
 namespace {
 int g_byte_unit_mode = 0; // 0=Traditional, 1=IEC, 2=SI
+
+void mark_subtree_needs_layout(ktui::RenderNode* node) {
+    if (!node) return;
+    node->mark_needs_layout();
+    node->mark_needs_paint();
+    for (ktui::RenderNode* child = node->first_child(); child; child = child->next_sibling()) {
+        mark_subtree_needs_layout(child);
+    }
+}
+
+int CALLBACK enum_font_family_proc(const LOGFONTW* lf, const TEXTMETRICW*, DWORD, LPARAM lparam) {
+    auto* names = reinterpret_cast<std::vector<std::wstring>*>(lparam);
+    if (lf && lf->lfFaceName[0] != L'\0' && lf->lfFaceName[0] != L'@') {
+        names->emplace_back(lf->lfFaceName);
+    }
+    return 1;
+}
+
+std::vector<std::string> enumerate_system_font_families() {
+    std::vector<std::wstring> names;
+    if (HDC hdc = ::GetDC(nullptr)) {
+        LOGFONTW lf{};
+        lf.lfCharSet = DEFAULT_CHARSET;
+        ::EnumFontFamiliesExW(hdc, &lf, enum_font_family_proc,
+                              reinterpret_cast<LPARAM>(&names), 0);
+        ::ReleaseDC(nullptr, hdc);
+    }
+    std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) {
+        return ::_wcsicmp(a.c_str(), b.c_str()) < 0;
+    });
+    names.erase(std::unique(names.begin(), names.end(),
+                            [](const std::wstring& a, const std::wstring& b) {
+                                return ::_wcsicmp(a.c_str(), b.c_str()) == 0;
+                            }),
+                names.end());
+
+    std::vector<std::string> result;
+    result.reserve(names.size());
+    for (const auto& name : names) {
+        result.push_back(ktm::win::wide_to_utf8(name));
+    }
+    return result;
+}
 } // namespace
 
 void apply_motion_settings(int animation_mode, bool pointer_reveal_enabled) noexcept {
@@ -118,22 +164,22 @@ std::string fmt_cpu_time(uint64_t time_100ns) {
 
 const char* proc_status_label(ktm::ProcessStatus s) noexcept {
     switch (s) {
-        case ktm::ProcessStatus::Running: return "正在运行";
-        case ktm::ProcessStatus::Suspended: return "已挂起";
-        case ktm::ProcessStatus::NotResponding: return "无响应";
+        case ktm::ProcessStatus::Running: return KTMT("Running");
+        case ktm::ProcessStatus::Suspended: return KTMT("Suspended");
+        case ktm::ProcessStatus::NotResponding: return KTMT("Not responding");
     }
     return "";
 }
 
 const char* power_usage_label(ktm::PowerUsageLevel p) noexcept {
     switch (p) {
-        case ktm::PowerUsageLevel::VeryLow: return "非常低";
-        case ktm::PowerUsageLevel::Low: return "低";
-        case ktm::PowerUsageLevel::Moderate: return "中";
-        case ktm::PowerUsageLevel::High: return "高";
-        case ktm::PowerUsageLevel::VeryHigh: return "非常高";
+        case ktm::PowerUsageLevel::VeryLow: return KTMT("Very low");
+        case ktm::PowerUsageLevel::Low: return KTMT("Low");
+        case ktm::PowerUsageLevel::Moderate: return KTMT("Medium");
+        case ktm::PowerUsageLevel::High: return KTMT("High");
+        case ktm::PowerUsageLevel::VeryHigh: return KTMT("Very high");
     }
-    return "非常低";
+    return KTMT("Very low");
 }
 
 const char* arch_label(ktm::ProcessArchitecture a) noexcept {
@@ -147,23 +193,23 @@ const char* arch_label(ktm::ProcessArchitecture a) noexcept {
 
 const char* integrity_label(ktm::IntegrityLevel i) noexcept {
     switch (i) {
-        case ktm::IntegrityLevel::System: return "系统";
-        case ktm::IntegrityLevel::High: return "高";
-        case ktm::IntegrityLevel::Medium: return "中";
-        case ktm::IntegrityLevel::Low: return "低";
-        case ktm::IntegrityLevel::Untrusted: return "不受信任";
+        case ktm::IntegrityLevel::System: return KTMT("System");
+        case ktm::IntegrityLevel::High: return KTMT("High");
+        case ktm::IntegrityLevel::Medium: return KTMT("Medium");
+        case ktm::IntegrityLevel::Low: return KTMT("Low");
+        case ktm::IntegrityLevel::Untrusted: return KTMT("Untrusted");
         default: return "-";
     }
 }
 
 const char* service_state_label(ktm::ServiceState s) noexcept {
     switch (s) {
-        case ktm::ServiceState::Running: return "正在运行";
-        case ktm::ServiceState::Stopped: return "已停止";
-        case ktm::ServiceState::Paused: return "已暂停";
-        case ktm::ServiceState::StartPending: return "正在启动";
-        case ktm::ServiceState::StopPending: return "正在停止";
-        default: return "未知";
+        case ktm::ServiceState::Running: return KTMT("Running");
+        case ktm::ServiceState::Stopped: return KTMT("Stopped");
+        case ktm::ServiceState::Paused: return KTMT("Paused");
+        case ktm::ServiceState::StartPending: return KTMT("Starting");
+        case ktm::ServiceState::StopPending: return KTMT("Stopping");
+        default: return KTMT("Unknown");
     }
 }
 
@@ -172,17 +218,17 @@ const char* media_type_label(ktm::DiskMediaType t) noexcept {
         case ktm::DiskMediaType::NVMe: return "SSD (NVMe)";
         case ktm::DiskMediaType::SSD: return "SSD";
         case ktm::DiskMediaType::HDD: return "HDD";
-        default: return "未知";
+        default: return KTMT("Unknown");
     }
 }
 
 const char* user_state_label(ktm::UserSessionState s) noexcept {
     switch (s) {
-        case ktm::UserSessionState::Active: return "活动";
-        case ktm::UserSessionState::Connected: return "已连接";
-        case ktm::UserSessionState::Disconnected: return "已断开";
-        case ktm::UserSessionState::Idle: return "空闲";
-        default: return "未知";
+        case ktm::UserSessionState::Active: return KTMT("Active");
+        case ktm::UserSessionState::Connected: return KTMT("Connected");
+        case ktm::UserSessionState::Disconnected: return KTMT("Disconnected");
+        case ktm::UserSessionState::Idle: return KTMT("Idle");
+        default: return KTMT("Unknown");
     }
 }
 
@@ -305,7 +351,7 @@ void notify_status(const std::string& title, const ktm::Status& st) {
     if (st.ok()) {
         return; // Keep UI clean: only surface errors via Toast
     }
-    std::string msg = st.message.empty() ? "操作失败（可能缺少管理员权限）" : st.message;
+    std::string msg = st.message.empty() ? KTMT("Operation failed (administrator rights may be required)") : st.message;
     ktui::Toast(msg)
         .title(title)
         .severity(ktui::ToastSeverity::Error)
@@ -349,7 +395,7 @@ void relaunch_self_as_admin(UiAppState& state) {
         state.app->quit(0);
     } else {
         ktm::win32_tray::acquire_single_instance_mutex();
-        notify_status("管理员提权", st);
+        notify_status(KTMT("Administrator elevation"), st);
     }
 }
 
@@ -386,7 +432,7 @@ void show_run_new_task_dialog(UiAppState& state) {
         if (st.ok()) {
             ktm::SystemController::record_run_mru_history(cmd);
         }
-        notify_status("运行新任务", st);
+        notify_status(KTMT("Run new task"), st);
     };
 
     auto run_history = ktm::SystemController::get_run_mru_history();
@@ -398,7 +444,7 @@ void show_run_new_task_dialog(UiAppState& state) {
 
     ktui::WidgetPtr input_widget = ktui::ComboBox(std::move(history_items))
         .is_editable(true)
-        .placeholder("例如: cmd、powershell、regedit 或程序完整路径")
+        .placeholder(KTMT("e.g. cmd, powershell, regedit, or a full program path"))
         .width(0.0f)
         .bind_two_way(cmd_text)
         .on_submit([&state, overlay_id, launch_task, trim_ws](const std::string& submitted) {
@@ -421,16 +467,16 @@ void show_run_new_task_dialog(UiAppState& state) {
     ktui::WidgetPtr body = ktui::VStack {
         input_widget,
         ktui::HStack {
-            ktui::Text("运行权限等级:")
+            ktui::Text(KTMT("Run privilege level:"))
                 .font_size(12.5f)
                 .color(ktui::ThemeContext::current().colors.text_secondary),
             ktui::Expanded {
                 ktui::ComboBox({
-                    ktui::ComboBoxItem("低权限 (Low Integrity)"),
-                    ktui::ComboBoxItem("标准用户 (Medium)"),
-                    ktui::ComboBoxItem("管理员 (Administrator)"),
-                    ktui::ComboBoxItem("SYSTEM (NT AUTHORITY\\SYSTEM)"),
-                    ktui::ComboBoxItem("TrustedInstaller (NT SERVICE\\TrustedInstaller)")
+                    ktui::ComboBoxItem(KTMT("Low integrity")),
+                    ktui::ComboBoxItem(KTMT("Standard user (Medium)")),
+                    ktui::ComboBoxItem(KTMT("Administrator")),
+                    ktui::ComboBoxItem(KTMT("SYSTEM (NT AUTHORITY\\SYSTEM)")),
+                    ktui::ComboBoxItem(KTMT("TrustedInstaller (NT SERVICE\\TrustedInstaller)"))
                 })
                 .bind_two_way(priv_idx)
             }
@@ -441,11 +487,11 @@ void show_run_new_task_dialog(UiAppState& state) {
     .spacing(12.0f)
     .align_items(ktui::AlignItems::Stretch);
 
-    *overlay_id = ktui::ContentDialog("创建新任务")
-        .content("请输入程序、文件夹、文档或 Internet 资源的名称，并选择目标权限等级。")
+    *overlay_id = ktui::ContentDialog(KTMT("Create new task"))
+        .content(KTMT("Enter the name of a program, folder, document, or Internet resource, and choose the target privilege level."))
         .content_widget(std::move(body))
-        .primary_button("确定")
-        .close_button("取消")
+        .primary_button(KTMT("OK"))
+        .close_button(KTMT("Cancel"))
         .width(480.0f)
         .on_result([cmd_text, launch_task](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Primary) {
@@ -479,9 +525,9 @@ void show_wait_chain_dialog(uint32_t pid, const std::string& proc_name) {
     auto res = ktm::ProcessController::analyze_wait_chain(pid);
     std::string body;
     if (!res.ok()) {
-        body = "无法分析等待链：" + res.status.message;
+        body = KTMT("Unable to analyze the wait chain: ") + res.status.message;
     } else if (res.value.empty()) {
-        body = proc_name + " 正在正常运行，未检测到阻塞等待链。";
+        body = proc_name + KTMT(" is running normally; no blocking wait chain detected.");
     } else {
         int deadlocks = 0;
         int blocked = 0;
@@ -490,26 +536,26 @@ void show_wait_chain_dialog(uint32_t pid, const std::string& proc_name) {
             if (ch.nodes.size() > 1) ++blocked;
         }
         char hdr[160]{};
-        std::snprintf(hdr, sizeof(hdr), "进程 %s (PID %u) 共检测 %zu 条线程：%d 条存在等待链，%d 处死锁。\n",
+        std::snprintf(hdr, sizeof(hdr), KTMT("Process %s (PID %u): %zu threads checked, %d with wait chains, %d deadlocks.\n"),
                       proc_name.c_str(), pid, res.value.size(), blocked, deadlocks);
         body = hdr;
         int shown = 0;
         for (const auto& ch : res.value) {
             if (ch.nodes.size() <= 1 && !ch.is_deadlock) continue;
             char line[160]{};
-            std::snprintf(line, sizeof(line), "• 线程 %u %s (%zu 个节点)\n",
-                          ch.root_thread_id, ch.is_deadlock ? "[死锁]" : "[等待]", ch.nodes.size());
+            std::snprintf(line, sizeof(line), KTMT("• Thread %u %s (%zu nodes)\n"),
+                          ch.root_thread_id, ch.is_deadlock ? KTMT("[deadlock]") : KTMT("[waiting]"), ch.nodes.size());
             body += line;
             if (++shown >= 8) break;
         }
         if (shown == 0) {
-            body += "\n所有线程均处于正常调度状态，无外部资源死锁。";
+            body += KTMT("All threads are scheduled normally; no external resource deadlocks.");
         }
     }
 
-    ktui::ContentDialog("分析等待链")
+    ktui::ContentDialog(KTMT("Analyze wait chain"))
         .content(body)
-        .close_button("关闭")
+        .close_button(KTMT("Close"))
         .width(480.0f)
         .show();
 }
@@ -518,7 +564,7 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
     if (!state.window) return;
     auto aff = ktm::ProcessController::get_affinity(pid);
     if (!aff.ok()) {
-        notify_status("设置相关性", aff.status);
+        notify_status(KTMT("Set affinity"), aff.status);
         return;
     }
 
@@ -546,7 +592,7 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
         if ((sys_mask & (1ULL << cpu)) == 0) continue;
         std::string label = "CPU " + std::to_string(cpu);
         if (hybrid_cpu && cpu < is_p_core.size()) {
-            label += (is_p_core[cpu] != 0) ? " (P 核)" : " (E 核)";
+            label += (is_p_core[cpu] != 0) ? KTMT(" (P-core)") : KTMT(" (E-core)");
         }
         bool on = (mask_state->get() & (1ULL << cpu)) != 0;
         checks.push_back(
@@ -574,18 +620,18 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
 
     std::vector<ktui::WidgetPtr> quick_btns;
     quick_btns.push_back(
-        ktui::Button("所有处理器")
+        ktui::Button(KTMT("All processors"))
             .variant(ktui::ButtonVariant::Subtle)
             .on_click([mask_state, sys_mask]() { mask_state->set(sys_mask); })
     );
     if (hybrid_cpu && p_mask != 0 && e_mask != 0) {
         quick_btns.push_back(
-            ktui::Button("仅 P 核 (性能核心)")
+            ktui::Button(KTMT("P-cores only (performance)"))
                 .variant(ktui::ButtonVariant::Subtle)
                 .on_click([mask_state, p_mask]() { mask_state->set(p_mask); })
         );
         quick_btns.push_back(
-            ktui::Button("仅 E 核 (能效核心)")
+            ktui::Button(KTMT("E-cores only (efficiency)"))
                 .variant(ktui::ButtonVariant::Subtle)
                 .on_click([mask_state, e_mask]() { mask_state->set(e_mask); })
         );
@@ -602,15 +648,15 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
     .align_items(ktui::AlignItems::Stretch)
     .spacing(10.0f);
 
-    ktui::ContentDialog("处理器相关性 - " + proc_name)
+    ktui::ContentDialog(KTMT("Processor affinity - ") + proc_name)
         .content_widget(std::move(body))
-        .primary_button("确定")
-        .close_button("取消")
+        .primary_button(KTMT("OK"))
+        .close_button(KTMT("Cancel"))
         .width(500.0f)
         .on_result([pid, mask_state](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Primary) {
                 auto st = ktm::ProcessController::set_affinity(pid, mask_state->get());
-                notify_status("设置相关性", st);
+                notify_status(KTMT("Set affinity"), st);
             }
         })
         .show();
@@ -618,15 +664,15 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
 
 void show_create_dump_flow(uint32_t pid, const std::string& proc_name) {
     ktui::FileDialogOptions opt;
-    opt.title = "保存进程内存转储文件";
+    opt.title = KTMT("Save process memory dump");
     opt.default_name = proc_name + "_" + std::to_string(pid) + ".dmp";
-    opt.filters = {{"转储文件 (*.dmp)", "*.dmp"}};
+    opt.filters = {{KTMT("Dump files (*.dmp)"), "*.dmp"}};
     ktui::FileDialog::save_file(opt, [pid](const ktui::FileDialogResult& res) {
         if (!res.accepted) return;
         std::string path = res.first_path();
         if (path.empty()) return;
         auto st = ktm::ProcessController::create_memory_dump(pid, path, true);
-        notify_status("创建内存转储文件", st);
+        notify_status(KTMT("Create memory dump"), st);
     });
 }
 
@@ -661,7 +707,7 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
     if (!state.window || !state.snapshot) return;
     const auto* p = ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid);
     if (!p) {
-        ktui::Toast("目标进程已退出").title("进程检查器").severity(ktui::ToastSeverity::Warning).show();
+        ktui::Toast(KTMT("The target process has exited")).title(KTMT("Process inspector")).severity(ktui::ToastSeverity::Warning).show();
         return;
     }
 
@@ -698,63 +744,63 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
     };
 
     std::vector<ktui::WidgetPtr> basic_rows;
-    basic_rows.push_back(make_kv("进程名称 / PID:", p->name + "  (PID " + std::to_string(p->pid) + ", 父 PID " + std::to_string(p->parent_pid) + ")"));
-    basic_rows.push_back(make_kv("描述 / 发布者:", (p->display_name.empty() ? "-" : p->display_name) + "  |  " + (p->publisher.empty() ? "-" : p->publisher)));
-    basic_rows.push_back(make_kv("用户名 / 会话:", (p->user_name.empty() ? "-" : p->user_name) + "  (会话 " + std::to_string(p->session_id) + ")"));
-    basic_rows.push_back(make_kv("架构 / 完整性:", std::string(arch_label(p->arch)) + "  |  " + integrity_label(p->integrity) +
-                                                    "  |  已提升: " + (p->is_elevated ? "是" : "否") +
-                                                    "  |  DEP: " + (p->dep_enabled ? "已启用" : "已禁用")));
-    basic_rows.push_back(make_kv("状态 / 效率模式:", std::string(proc_status_label(p->status)) +
-                                                    "  |  效率模式: " + (p->is_efficiency_mode ? "已开启" : "未开启") +
-                                                    "  |  UAC 虚拟化: " + (p->is_uac_virtualized ? "已启用" : "未启用")));
+    basic_rows.push_back(make_kv(KTMT("Process name / PID:"), p->name + "  (PID " + std::to_string(p->pid) + ", 父 PID " + std::to_string(p->parent_pid) + ")"));
+    basic_rows.push_back(make_kv(KTMT("Description / Publisher:"), (p->display_name.empty() ? "-" : p->display_name) + "  |  " + (p->publisher.empty() ? "-" : p->publisher)));
+    basic_rows.push_back(make_kv(KTMT("User name / Session:"), (p->user_name.empty() ? "-" : p->user_name) + "  (会话 " + std::to_string(p->session_id) + ")"));
+    basic_rows.push_back(make_kv(KTMT("Architecture / Integrity:"), std::string(arch_label(p->arch)) + "  |  " + integrity_label(p->integrity) +
+                                                    KTMT("  |  Elevated: ") + (p->is_elevated ? KTMT("Yes") : KTMT("No")) +
+                                                    "  |  DEP: " + (p->dep_enabled ? KTMT("Enabled") : KTMT("Disabled"))));
+    basic_rows.push_back(make_kv(KTMT("Status / Efficiency mode:"), std::string(proc_status_label(p->status)) +
+                                                    KTMT("  |  Efficiency mode: ") + (p->is_efficiency_mode ? KTMT("On") : KTMT("Off")) +
+                                                    KTMT("  |  UAC virtualization: ") + (p->is_uac_virtualized ? KTMT("Enabled") : KTMT("Disabled"))));
     if (!p->package_full_name.empty()) {
-        basic_rows.push_back(make_kv("程序包全名:", p->package_full_name));
+        basic_rows.push_back(make_kv(KTMT("Package full name:"), p->package_full_name));
     }
 
     std::vector<ktui::WidgetPtr> image_rows;
-    image_rows.push_back(make_kv("映像路径:", img_path));
-    image_rows.push_back(make_kv("命令行:", cmd_line));
+    image_rows.push_back(make_kv(KTMT("Image path:"), img_path));
+    image_rows.push_back(make_kv(KTMT("Command line:"), cmd_line));
 
     std::vector<ktui::WidgetPtr> mem_rows;
-    mem_rows.push_back(make_kv("专用工作集:", fmt_bytes(p->private_working_set_bytes) + "   (工作集: " + fmt_bytes(p->working_set_bytes) + ", 峰值: " + fmt_bytes(p->peak_working_set_bytes) + ")"));
-    mem_rows.push_back(make_kv("提交 / 虚拟大小:", fmt_bytes(p->commit_bytes) + "  /  " + fmt_bytes(p->virtual_size_bytes)));
-    mem_rows.push_back(make_kv("分页 / 非分页池:", fmt_bytes(p->paged_pool_bytes) + "  /  " + fmt_bytes(p->non_paged_pool_bytes) + "   (页面错误: " + std::to_string(p->page_fault_count) + ")"));
+    mem_rows.push_back(make_kv(KTMT("Private working set:"), fmt_bytes(p->private_working_set_bytes) + KTMT("   (Working set: ") + fmt_bytes(p->working_set_bytes) + KTMT(", peak: ") + fmt_bytes(p->peak_working_set_bytes) + ")"));
+    mem_rows.push_back(make_kv(KTMT("Commit / Virtual size:"), fmt_bytes(p->commit_bytes) + "  /  " + fmt_bytes(p->virtual_size_bytes)));
+    mem_rows.push_back(make_kv(KTMT("Paged / Non-paged pool:"), fmt_bytes(p->paged_pool_bytes) + "  /  " + fmt_bytes(p->non_paged_pool_bytes) + KTMT("   (Page faults: ") + std::to_string(p->page_fault_count) + ")"));
 
     std::vector<ktui::WidgetPtr> perf_rows;
-    perf_rows.push_back(make_kv("CPU / CPU 时间:", fmt_percent(p->cpu_percent) + "   (累计: " + fmt_cpu_time(p->cpu_time_100ns) + ", 基本优先级: " + std::to_string(p->base_priority) + ")"));
-    perf_rows.push_back(make_kv("线程 / 句柄:", std::to_string(p->thread_count) + " 线程  |  " + std::to_string(p->handle_count) +
-                                                " 句柄  |  GDI: " + std::to_string(p->gdi_object_count) +
-                                                "  |  USER: " + std::to_string(p->user_object_count)));
-    perf_rows.push_back(make_kv("I/O 读写统计:", "读 " + std::to_string(p->io_read_ops) + " 次 (" + fmt_bytes(p->io_read_bytes) +
-                                                ")  |  写 " + std::to_string(p->io_write_ops) + " 次 (" + fmt_bytes(p->io_write_bytes) + ")"));
-    perf_rows.push_back(make_kv("实时磁盘 / 网络:", fmt_rate_mb(p->disk_total_bytes_per_sec) + "  |  " + fmt_net_mbps(p->network_bytes_per_sec * 8.0)));
-    perf_rows.push_back(make_kv("GPU / 显存:", fmt_percent(p->gpu_percent) + "   (专用: " + fmt_bytes(p->gpu_dedicated_bytes) +
-                                                ", 共享: " + fmt_bytes(p->gpu_shared_bytes) + ")"));
+    perf_rows.push_back(make_kv(KTMT("CPU / CPU time:"), fmt_percent(p->cpu_percent) + KTMT("   (Total: ") + fmt_cpu_time(p->cpu_time_100ns) + KTMT(", base priority: ") + std::to_string(p->base_priority) + ")"));
+    perf_rows.push_back(make_kv(KTMT("Threads / Handles:"), std::to_string(p->thread_count) + KTMT(" threads  |  ") + std::to_string(p->handle_count) +
+                                                KTMT(" handles  |  GDI: ") + std::to_string(p->gdi_object_count) +
+                                                KTMT("  |  USER: ") + std::to_string(p->user_object_count)));
+    perf_rows.push_back(make_kv(KTMT("I/O statistics:"), KTMT("Read ") + std::to_string(p->io_read_ops) + KTMT(" ops (") + fmt_bytes(p->io_read_bytes) +
+                                                KTMT(")  |  Write ") + std::to_string(p->io_write_ops) + KTMT(" ops (") + fmt_bytes(p->io_write_bytes) + ")"));
+    perf_rows.push_back(make_kv(KTMT("Real-time disk / network:"), fmt_rate_mb(p->disk_total_bytes_per_sec) + "  |  " + fmt_net_mbps(p->network_bytes_per_sec * 8.0)));
+    perf_rows.push_back(make_kv(KTMT("GPU / VRAM:"), fmt_percent(p->gpu_percent) + KTMT("   (Dedicated: ") + fmt_bytes(p->gpu_dedicated_bytes) +
+                                                KTMT(", shared: ") + fmt_bytes(p->gpu_shared_bytes) + ")"));
 
     std::vector<ktui::WidgetPtr> sections;
     sections.push_back(make_expander(
-        "基本与安全属性",
+        KTMT("Basic and security attributes"),
         std::string(arch_label(p->arch)) + "  |  " + integrity_label(p->integrity) +
-            (p->is_elevated ? "  |  已提权" : ""),
+            (p->is_elevated ? KTMT("  |  Elevated") : ""),
         true,
         std::move(basic_rows)));
 
     sections.push_back(make_expander(
-        "映像与命令行",
-        img_path.empty() ? "无可用映像路径" : img_path,
+        KTMT("Image and command line"),
+        img_path.empty() ? KTMT("No image path available") : img_path,
         true,
         std::move(image_rows)));
 
     sections.push_back(make_expander(
-        "内存明细",
-        "专用工作集 " + fmt_bytes(p->private_working_set_bytes) + "  |  提交 " + fmt_bytes(p->commit_bytes),
+        KTMT("Memory details"),
+        KTMT("Private working set ") + fmt_bytes(p->private_working_set_bytes) + KTMT("  |  Commit ") + fmt_bytes(p->commit_bytes),
         false,
         std::move(mem_rows)));
 
     sections.push_back(make_expander(
-        "CPU / 句柄 / I/O / GPU",
+        KTMT("CPU / Handles / I/O / GPU"),
         "CPU " + fmt_percent(p->cpu_percent) + "  |  " + std::to_string(p->thread_count) +
-            " 线程  |  " + std::to_string(p->handle_count) + " 句柄",
+            KTMT(" threads  |  ") + std::to_string(p->handle_count) + KTMT(" handles"),
         false,
         std::move(perf_rows)));
 
@@ -764,13 +810,13 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
         for (size_t i = 0; i < lim; ++i) {
             char hbuf[32]{};
             std::snprintf(hbuf, sizeof(hbuf), "0x%llX", static_cast<unsigned long long>(p->windows[i].hwnd));
-            std::string wdesc = p->windows[i].title.empty() ? "(无标题)" : p->windows[i].title;
-            if (!p->windows[i].is_responding) wdesc += " [无响应]";
+            std::string wdesc = p->windows[i].title.empty() ? KTMT("(Untitled)") : p->windows[i].title;
+            if (!p->windows[i].is_responding) wdesc += KTMT(" [Not responding]");
             win_rows.push_back(make_kv(hbuf, wdesc));
         }
         sections.push_back(make_expander(
-            "可见窗口",
-            "共 " + std::to_string(p->windows.size()) + " 个窗口",
+            KTMT("Visible windows"),
+            KTMT("Total ") + std::to_string(p->windows.size()) + KTMT(" windows"),
             false,
             std::move(win_rows)));
     }
@@ -782,13 +828,13 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
                 .spacing(8.0f)
         }.max_height(420.0f).reserve_scrollbar_space(true),
         ktui::HStack {
-            ktui::Button("复制命令行")
+            ktui::Button(KTMT("Copy command line"))
                 .variant(ktui::ButtonVariant::Subtle)
                 .disabled(cmd_line.empty())
                 .on_click([cmd_line]() {
                     copy_text_to_clipboard(cmd_line);
                 }),
-            ktui::Button("复制映像路径")
+            ktui::Button(KTMT("Copy image path"))
                 .variant(ktui::ButtonVariant::Subtle)
                 .disabled(img_path.empty())
                 .on_click([img_path]() {
@@ -799,9 +845,9 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
     .align_items(ktui::AlignItems::Stretch)
     .spacing(10.0f);
 
-    ktui::ContentDialog("进程深度检查器 — " + p->name + " (PID " + std::to_string(p->pid) + ")")
+    ktui::ContentDialog(KTMT("Process inspector — ") + p->name + " (PID " + std::to_string(p->pid) + ")")
         .content_widget(std::move(body))
-        .close_button("关闭")
+        .close_button(KTMT("Close"))
         .width(620.0f)
         .show();
 }
@@ -812,11 +858,11 @@ void show_quick_search_overlay(UiAppState& state) {
     ktui::WidgetPtr body = ktui::TextBox()
         .bind_two_way(state.search_query);
 
-    ktui::ContentDialog("快速筛选 (Ctrl+F)")
+    ktui::ContentDialog(KTMT("Quick filter (Ctrl+F)"))
         .content_widget(std::move(body))
-        .primary_button("完成")
-        .secondary_button("清除筛选")
-        .close_button("取消")
+        .primary_button(KTMT("Done"))
+        .secondary_button(KTMT("Clear filter"))
+        .close_button(KTMT("Cancel"))
         .width(420.0f)
         .on_result([&state](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Secondary) {
@@ -948,6 +994,63 @@ void toggle_perf_summary_view(UiAppState& state, int mode) {
     save_ui_config(state);
 }
 
+void ensure_system_fonts(UiAppState& state) {
+    if (state.system_fonts_loaded) return;
+    state.system_fonts = enumerate_system_font_families();
+    state.system_fonts_loaded = true;
+}
+
+int font_family_index_for(UiAppState& state, const std::string& family) {
+    if (family.empty()) return 0;
+    ensure_system_fonts(state);
+    for (int i = 0; i < static_cast<int>(state.system_fonts.size()); ++i) {
+        if (state.system_fonts[static_cast<size_t>(i)] == family) return i + 1;
+    }
+    // 配置文件中的字体不在当前枚举结果里时仍然保留它，避免选中项丢失
+    auto it = std::upper_bound(
+        state.system_fonts.begin(), state.system_fonts.end(), family,
+        [](const std::string& value, const std::string& elem) {
+            return ::_stricmp(value.c_str(), elem.c_str()) < 0;
+        });
+    const int index = static_cast<int>(it - state.system_fonts.begin()) + 1;
+    state.system_fonts.insert(it, family);
+    return index;
+}
+
+std::string font_family_for_index(const UiAppState& state, int idx) {
+    if (idx <= 0 || idx > static_cast<int>(state.system_fonts.size())) return {};
+    return state.system_fonts[static_cast<size_t>(idx - 1)];
+}
+
+void apply_font_family(UiAppState& state, int idx) {
+    const int max_idx = static_cast<int>(state.system_fonts.size());
+    idx = std::clamp(idx, 0, max_idx);
+    kernetile::text::set_default_font_family(font_family_for_index(state, idx));
+    if (state.window) {
+        // 字体度量发生变化，需整棵树重新排版（仅标根节点会因约束未变而跳过脏子树）
+        mark_subtree_needs_layout(state.window->root_render_box());
+        state.window->request_redraw();
+    }
+}
+
+void apply_font_size(UiAppState& state, double size) {
+    const float clamped = std::clamp(static_cast<float>(size), kMinFontSize, kMaxFontSize);
+    kernetile::text::set_global_font_scale(clamped / kBaseFontSize);
+    if (state.window) {
+        mark_subtree_needs_layout(state.window->root_render_box());
+        state.window->request_redraw();
+    }
+}
+
+void apply_font_weight(UiAppState& state, int idx) {
+    idx = std::clamp(idx, 0, kFontWeightOptionCount - 1);
+    kernetile::text::set_global_font_weight(kFontWeightOptions[idx].weight);
+    if (state.window) {
+        mark_subtree_needs_layout(state.window->root_render_box());
+        state.window->request_redraw();
+    }
+}
+
 void load_ui_config(UiAppState& state) {
     ktm::AppConfig cfg = ktm::AppConfig::load();
     state.is_dark.set(cfg.is_dark);
@@ -956,6 +1059,9 @@ void load_ui_config(UiAppState& state) {
     state.prev_non_paused_speed_idx = (cfg.update_speed_idx != 3) ? cfg.update_speed_idx : 1;
     state.byte_unit_idx.set(cfg.byte_unit_idx);
     set_byte_unit_mode(cfg.byte_unit_idx);
+
+    state.language_idx.set(std::clamp(cfg.language_idx, 0, 8));
+    ktm::i18n::set_language(static_cast<ktm::i18n::Language>(state.language_idx.get()));
 
     int def_idx = 0;
     for (int i = 0; i < 8; ++i) {
@@ -977,6 +1083,15 @@ void load_ui_config(UiAppState& state) {
     state.animation_mode.set(std::clamp(cfg.animation_mode, 0, 2));
     state.pointer_reveal_enabled.set(cfg.pointer_reveal_enabled);
     apply_motion_settings(state.animation_mode.get(), state.pointer_reveal_enabled.get());
+
+    ensure_system_fonts(state);
+    const int font_family_idx = font_family_index_for(state, cfg.font_family);
+    state.font_family_idx.set(font_family_idx);
+    apply_font_family(state, font_family_idx);
+    state.font_size.set(static_cast<double>(std::clamp(cfg.font_size, kMinFontSize, kMaxFontSize)));
+    apply_font_size(state, state.font_size.get());
+    state.font_weight_idx.set(std::clamp(cfg.font_weight_idx, 0, kFontWeightOptionCount - 1));
+    apply_font_weight(state, state.font_weight_idx.get());
 
     state.proc_view_mode.set(cfg.proc_view_mode);
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
@@ -1027,6 +1142,7 @@ void save_ui_config(UiAppState& state) {
     cfg.pointer_reveal_enabled = state.pointer_reveal_enabled.get();
     cfg.update_speed_idx = state.update_speed_idx.get();
     cfg.byte_unit_idx = state.byte_unit_idx.get();
+    cfg.language_idx = std::clamp(state.language_idx.get(), 0, 8);
 
     const int def_idx = std::clamp(state.default_page_idx.get(), 0, 7);
     cfg.default_page = kDefaultPageIds[def_idx];
@@ -1035,6 +1151,13 @@ void save_ui_config(UiAppState& state) {
     cfg.minimize_to_tray = state.minimize_to_tray.get();
     cfg.tray_metric_mode = std::clamp(state.tray_metric_mode.get(), 0, 5);
     cfg.auto_elevate_on_startup = state.auto_elevate_on_startup.get();
+
+    const int font_family_idx =
+        std::clamp(state.font_family_idx.get(), 0, static_cast<int>(state.system_fonts.size()));
+    cfg.font_family = font_family_for_index(state, font_family_idx);
+    cfg.font_size = static_cast<float>(
+        std::clamp(state.font_size.get(), static_cast<double>(kMinFontSize), static_cast<double>(kMaxFontSize)));
+    cfg.font_weight_idx = std::clamp(state.font_weight_idx.get(), 0, kFontWeightOptionCount - 1);
 
     cfg.proc_view_mode = state.proc_view_mode.get();
     cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();

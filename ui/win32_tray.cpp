@@ -1,15 +1,23 @@
 #include "win32_tray.hpp"
 
+#include "ktm/i18n.hpp"
+#include "ktm/win_utils.hpp"
+
 #include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace ktm::win32_tray {
 
 namespace {
+
+std::wstring trw(const char* key) {
+    return ktm::win::utf8_to_wide(ktm::i18n::tr(key));
+}
 
 constexpr UINT kTrayUid = 1;
 constexpr UINT kTrayCallbackMsg = WM_APP + 101;
@@ -260,7 +268,7 @@ bool SystemTrayIcon::init(HWND target_hwnd, HINSTANCE hinst, UINT icon_res_id, T
     callbacks_ = callbacks;
     taskbar_created_msg_ = ::RegisterWindowMessageW(L"TaskbarCreated");
     activate_instance_msg_ = ::RegisterWindowMessageW(kActivateInstanceMsgName);
-    ::wcscpy_s(tooltip_, L"任务管理器");
+    ::wcscpy_s(tooltip_, trw("Task Manager").c_str());
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -370,8 +378,13 @@ void SystemTrayIcon::update_metrics(const TrayMetricsSnapshot& metrics) {
     }
 
     std::swprintf(tooltip_, sizeof(tooltip_) / sizeof(tooltip_[0]),
-                  L"任务管理器\nCPU: %d%%  |  内存: %d%%\n磁盘: %d%%  |  GPU: %d%%\n网络: %ls",
-                  cpu_b, mem_b, disk_b, gpu_b, net_str);
+                  L"%ls\nCPU: %d%%  |  %ls: %d%%\n%ls: %d%%  |  GPU: %d%%\n%ls: %ls",
+                  trw("Task Manager").c_str(),
+                  cpu_b,
+                  trw("Memory").c_str(), mem_b,
+                  trw("Disk").c_str(), disk_b,
+                  gpu_b,
+                  trw("Network").c_str(), net_str);
 
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
@@ -392,18 +405,18 @@ void SystemTrayIcon::show_context_menu() {
     const bool visible = target_hwnd_ && ::IsWindowVisible(target_hwnd_) && !::IsIconic(target_hwnd_);
     const bool topmost = callbacks_.is_topmost ? callbacks_.is_topmost(callbacks_.user_data) : false;
 
-    ::AppendMenuW(menu, MF_STRING, kCmdShow, L"打开任务管理器");
+    ::AppendMenuW(menu, MF_STRING, kCmdShow, trw("Open Task Manager").c_str());
     ::SetMenuDefaultItem(menu, kCmdShow, FALSE);
-    ::AppendMenuW(menu, MF_STRING, kCmdToggleHide, visible ? L"隐藏到托盘" : L"恢复显示窗口");
+    ::AppendMenuW(menu, MF_STRING, kCmdToggleHide, (visible ? trw("Hide to tray") : trw("Restore window")).c_str());
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     HMENU speed_menu = ::CreatePopupMenu();
     if (speed_menu) {
         const int cur_speed = callbacks_.get_update_speed ? callbacks_.get_update_speed(callbacks_.user_data) : 1;
-        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 0 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedHigh, L"高 (0.5 秒)");
-        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 1 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedNormal, L"标准 (1 秒)");
-        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 2 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedLow, L"低 (2 秒)");
-        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 3 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedPaused, L"已暂停");
-        ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(speed_menu), L"更新速度");
+        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 0 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedHigh, trw("High (0.5 s)").c_str());
+        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 1 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedNormal, trw("Normal (1 s)").c_str());
+        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 2 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedLow, trw("Low (2 s)").c_str());
+        ::AppendMenuW(speed_menu, MF_STRING | (cur_speed == 3 ? MF_CHECKED : MF_UNCHECKED), kCmdSpeedPaused, trw("Paused").c_str());
+        ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(speed_menu), trw("Update speed").c_str());
     }
     HMENU metric_menu = ::CreatePopupMenu();
     if (metric_menu) {
@@ -424,9 +437,9 @@ void SystemTrayIcon::show_context_menu() {
         }
         ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(metric_menu), L"托盘图标显示");
     }
-    ::AppendMenuW(menu, MF_STRING | (topmost ? MF_CHECKED : MF_UNCHECKED), kCmdTopmost, L"始终在最前面");
+    ::AppendMenuW(menu, MF_STRING | (topmost ? MF_CHECKED : MF_UNCHECKED), kCmdTopmost, trw("Always on top").c_str());
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    ::AppendMenuW(menu, MF_STRING, kCmdExit, L"退出任务管理器");
+    ::AppendMenuW(menu, MF_STRING, kCmdExit, trw("Exit Task Manager").c_str());
 
     POINT pt{};
     ::GetCursorPos(&pt);

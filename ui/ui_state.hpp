@@ -1,9 +1,11 @@
 #pragma once
 
 #include "ktm/engine.hpp"
+#include "ktm/i18n.hpp"
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -20,6 +22,26 @@ struct CachedRowIcon {
 };
 
 using RowIconMap = std::unordered_map<std::string, CachedRowIcon>;
+
+inline constexpr float kBaseFontSize = 13.0f;   // KerneTile 基准正文字号
+inline constexpr float kMinFontSize = 9.0f;
+inline constexpr float kMaxFontSize = 28.0f;
+inline constexpr const char* kSystemDefaultFontLabel = "System default (Segoe UI)";
+
+struct FontWeightOption {
+    const char* label;
+    uint16_t weight;
+};
+
+inline constexpr FontWeightOption kFontWeightOptions[] = {
+    {"Light (300)", 300},
+    {"Regular (400)", 400},
+    {"Medium (500)", 500},
+    {"SemiBold (600)", 600},
+    {"Bold (700)", 700},
+};
+inline constexpr int kFontWeightOptionCount =
+    static_cast<int>(sizeof(kFontWeightOptions) / sizeof(kFontWeightOptions[0]));
 
 struct UiAppState {
     ktm::TaskManagerEngine engine;
@@ -49,7 +71,14 @@ struct UiAppState {
     ktui::State<int> update_speed_idx{1};  // 0=High, 1=Normal, 2=Low, 3=Paused
     int prev_non_paused_speed_idx = 1;
     ktui::State<int> byte_unit_idx{0};     // 0=Traditional (1024 KB/MB), 1=Binary IEC (KiB/MiB), 2=Decimal SI (1000 kB/MB)
+    ktui::State<int> language_idx{0};     // 0=跟随系统, 1..8 具体语言
+    std::function<void()> rebuild_ui;     // 语言切换后重建整个界面（由 main 注入）
     ktui::State<int> default_page_idx{0};
+    ktui::State<int> font_family_idx{0};   // 0=系统默认, >0=system_fonts 索引+1
+    ktui::State<double> font_size{13.0};
+    ktui::State<int> font_weight_idx{1};
+    std::vector<std::string> system_fonts;
+    bool system_fonts_loaded = false;
 
     // Processes page state
     ktui::State<uint32_t> selected_proc_pid{0};
@@ -185,6 +214,12 @@ void apply_update_speed(UiAppState& state, int speed_idx);
 void toggle_pause_update_speed(UiAppState& state);
 void load_ui_config(UiAppState& state);
 void save_ui_config(UiAppState& state);
+void ensure_system_fonts(UiAppState& state);
+int font_family_index_for(UiAppState& state, const std::string& family);
+std::string font_family_for_index(const UiAppState& state, int idx);
+void apply_font_family(UiAppState& state, int idx);
+void apply_font_size(UiAppState& state, double size);
+void apply_font_weight(UiAppState& state, int idx);
 void toggle_perf_summary_view(UiAppState& state, int mode);
 
 // Page builders

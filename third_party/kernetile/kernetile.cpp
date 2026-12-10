@@ -878,6 +878,9 @@ std::unique_ptr<GraphicsDevice> create_default_device(bool prefer_warp) {
 #include <cstdint>
 #include <cstring>
 #include <list>
+#include <mutex>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace kernetile::text {
@@ -885,6 +888,12 @@ namespace kernetile::text {
 namespace {
 
 std::atomic<uint64_t> g_font_registry_epoch{1};
+
+std::mutex g_default_font_mutex;
+std::string g_default_font_family;
+std::atomic<uint64_t> g_default_font_epoch{0};
+std::atomic<float> g_global_font_scale{1.0f};
+std::atomic<uint16_t> g_global_font_weight{400};
 
 constexpr size_t kTextLayoutCacheCapacity = 2048;
 constexpr size_t kTextLayoutCacheMaxBytes = 8 * 1024 * 1024; // 8 MB 总字节上限，防止长文本占满内存
@@ -931,10 +940,69 @@ bool register_font_memory(std::string_view family_alias, std::span<const uint8_t
     return ok;
 }
 
+void set_default_font_family(std::string_view family) {
+    {
+        std::lock_guard<std::mutex> lock(g_default_font_mutex);
+        g_default_font_family.assign(family.data(), family.size());
+    }
+    g_default_font_epoch.fetch_add(1, std::memory_order_release);
+    // 字体族改变后旧的排版结果全部失效
+    g_font_registry_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::string default_font_family() {
+    std::lock_guard<std::mutex> lock(g_default_font_mutex);
+    return g_default_font_family;
+}
+
+std::string_view resolve_font_family(std::string_view family) {
+    if (!family.empty()) return family;
+
+    // 热路径：使用线程本地快照避免每次绘制文本都加锁或拷贝字符串
+    thread_local uint64_t cached_epoch = ~0ULL;
+    thread_local std::string cached_family;
+    const uint64_t epoch = g_default_font_epoch.load(std::memory_order_acquire);
+    if (epoch != cached_epoch) {
+        std::lock_guard<std::mutex> lock(g_default_font_mutex);
+        cached_family = g_default_font_family;
+        cached_epoch = epoch;
+    }
+    return cached_family;
+}
+
+void set_global_font_scale(float scale) {
+    const float clamped = std::clamp(scale, 0.5f, 4.0f);
+    g_global_font_scale.store(clamped, std::memory_order_release);
+    g_font_registry_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+float global_font_scale() {
+    return g_global_font_scale.load(std::memory_order_acquire);
+}
+
+void set_global_font_weight(uint16_t weight) {
+    g_global_font_weight.store(weight, std::memory_order_release);
+    g_font_registry_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint16_t global_font_weight() {
+    return g_global_font_weight.load(std::memory_order_acquire);
+}
+
+float adjust_font_size(float size) noexcept {
+    return size * g_global_font_scale.load(std::memory_order_acquire);
+}
+
+uint16_t adjust_font_weight(uint16_t weight) noexcept {
+    if (weight != 400u) return weight;
+    return g_global_font_weight.load(std::memory_order_acquire);
+}
+
 std::shared_ptr<const TextLayoutResult> layout_text(std::string_view text, float size,
                                                     uint16_t font_weight, bool italic,
                                                     std::string_view font_family,
                                                     bool tabular_nums) {
+    font_family = resolve_font_family(font_family);
     struct Entry {
         uint64_t hash;
         uint64_t epoch;
@@ -6312,6 +6380,10 @@ public:
                           bool italic = false, std::string_view font_family = "",
                           bool tabular_nums = false, bool font_gamma = true) override {
         if (!m_text_streamer || text.empty()) return;
+        // 未显式指定字体族时应用全局默认字体，并纳入字形图元缓存键
+        font_family = kernetile::text::resolve_font_family(font_family);
+        font_size = kernetile::text::adjust_font_size(font_size);
+        font_weight = kernetile::text::adjust_font_weight(font_weight);
         uint16_t clip_idx = (m_clip_stack.depth() > 0) 
             ? static_cast<uint16_t>(m_clip_stack.current_clip_index()) 
             : core::INVALID_INDEX_U16;

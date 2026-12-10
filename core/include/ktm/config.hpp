@@ -14,12 +14,17 @@ struct AppConfig {
     bool pointer_reveal_enabled = true;
     int update_speed_idx = 1;     // 0=High(0.5s), 1=Normal(1s), 2=Low(2s), 3=Paused
     int byte_unit_idx = 0;        // 0=Auto, 1=MB
+    int language_idx = 0;         // 0=跟随系统, 1=English, 2=简体中文, 3=繁體中文, 4=日本語, 5=한국어, 6=Français, 7=Deutsch, 8=Español
     std::string default_page = "processes";
 
     bool always_on_top = false;
     bool minimize_to_tray = false;
     int tray_metric_mode = 0;     // 0=CPU, 1=Memory, 2=Disk, 3=Network, 4=GPU, 5=StaticIcon
     bool auto_elevate_on_startup = false;
+
+    std::string font_family;      // 空字符串表示系统默认字体 (Segoe UI)
+    float font_size = 13.0f;      // 基础正文字号（逻辑像素）
+    int font_weight_idx = 1;      // 0=Light, 1=Regular, 2=Medium, 3=SemiBold, 4=Bold
 
     int proc_view_mode = 0;       // 0=grouped, 1=flat
     bool cpu_show_logical_cores = false;

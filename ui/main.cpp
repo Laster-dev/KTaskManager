@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
     app.set_theme(state->is_dark.get() ? ktui::Theme::dark() : ktui::Theme::light());
 
     ktui::WindowDesc desc;
-    desc.title = "任务管理器";
+    desc.title = KTMT("Task Manager");
     desc.size = {state->saved_normal_width, state->saved_normal_height};
     desc.min_size = {920.0f, 700.0f};
     desc.custom_titlebar = true;
@@ -207,11 +207,12 @@ int main(int argc, char** argv) {
     }
 
     // Native Windows 11 Task Manager style centered search box in the tall titlebar
-    win->set_titlebar_center_widget(
-        ktui::TextBox()
-            .placeholder("键入要搜索的名称、发布者或 PID")
-            .bind_two_way(state->search_query)
-    );
+    auto make_search_box = [st = state.get()]() {
+        return ktui::TextBox()
+            .placeholder(KTMT("Type a name, publisher, or PID to search"))
+            .bind_two_way(st->search_query);
+    };
+    win->set_titlebar_center_widget(make_search_box());
 
     // 支持直接拖拽文件到窗口内自动跳转「文件锁检查器」并立即检测占用进程
     win->on_files_dropped([state](const std::vector<std::string>& files, ktui::PointF) {
@@ -270,92 +271,103 @@ int main(int argc, char** argv) {
         state->engine.set_active_mask(mask_for_page(page_id));
     });
 
-    ktui::WidgetPtr nav = ktui::NavigationView()
-        .menu_items({
-            ktui::NavigationViewItem("processes",   "进程",         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconProcesses)),
-            ktui::NavigationViewItem("performance", "性能",         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconPerformance)),
-            ktui::NavigationViewItem("app_history", "应用历史记录", ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconAppHistory)),
-            ktui::NavigationViewItem("startup",     "启动应用",     ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconStartup)),
-            ktui::NavigationViewItem("users",       "用户",         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconUsers)),
-            ktui::NavigationViewItem("details",     "详细信息",     ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconDetails)),
-            ktui::NavigationViewItem("services",    "服务",         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconServices)),
-            ktui::NavigationViewItem("connections", "连接",         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconConnections)),
-            ktui::NavigationViewItem("file_lock",   "文件锁检查器", ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconFileLock))
-        })
-        .footer_items({
-            ktui::NavigationViewItem("__run_new_task__", "运行新任务", ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconRunNewTask))
-                .selects_on_invoked(false)
-                .on_click([state]() {
-                    ktm::ui::show_run_new_task_dialog(*state);
-                })
-        })
-        .selected_id(state->nav_selected.get())
-        // .pane_title("")
-        .pane_display_mode(ktui::NavigationPaneDisplayMode::Auto)
-        .open_pane_length(196.0f)
-        .is_back_button_visible(false)
-        .is_settings_visible(true)
-        .settings_label("设置")
-        .settings_icon_painter(make_svg_icon_painter(kSvgIconSettings))
-        .page_builder([state](const std::string& id) -> ktui::WidgetPtr {
-            if (id == "__settings__") return ktm::ui::build_settings_page(*state);
-            if (id == "performance")  return ktm::ui::build_performance_page(*state);
-            if (id == "app_history")  return ktm::ui::build_app_history_page(*state);
-            if (id == "startup")      return ktm::ui::build_startup_page(*state);
-            if (id == "users")        return ktm::ui::build_users_page(*state);
-            if (id == "details")      return ktm::ui::build_details_page(*state);
-            if (id == "services")     return ktm::ui::build_services_page(*state);
-            if (id == "connections")  return ktm::ui::build_connections_page(*state);
-            if (id == "file_lock")    return ktm::ui::build_file_lock_page(*state);
-            return ktm::ui::build_processes_page(*state);
-        })
-        .bind(state->perf_summary_mode, [](ktui::RenderNavigationView& nv, int mode) {
-            const bool summary = (mode != 0);
-            nv.set_pane_display_mode(summary ? ktui::NavigationPaneDisplayMode::LeftMinimal
-                                             : ktui::NavigationPaneDisplayMode::Auto);
-            if (summary) {
-                nv.set_pane_open(false, false);
-            }
-        })
-        .bind_two_way(state->nav_selected);
-
-    state->low_priv_infobar_open.set(!is_admin);
-
-    ktui::WidgetPtr content = std::move(nav);
-    if (!is_admin) {
-        content = ktui::VStack {
-            ktui::Visibility {
-                ktui::InfoBar("当前为低权限模式，部分受保护进程、服务控制及系统信息可能展示不全。")
-                    .title("权限提示")
-                    .severity(ktui::InfoBarSeverity::Warning)
-                    .action_text("立即提权")
-                    .is_closable(true)
-                    .on_action([state]() {
-                        ktm::ui::relaunch_self_as_admin(*state);
+    ktm::ui::UiAppState* st = state.get();
+    auto build_root_content = [st, is_admin]() -> ktui::WidgetPtr {
+        ktui::WidgetPtr nav = ktui::NavigationView()
+            .menu_items({
+                ktui::NavigationViewItem("processes",   KTMT("Processes"),          ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconProcesses)),
+                ktui::NavigationViewItem("performance", KTMT("Performance"),        ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconPerformance)),
+                ktui::NavigationViewItem("app_history", KTMT("App history"),        ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconAppHistory)),
+                ktui::NavigationViewItem("startup",     KTMT("Startup apps"),       ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconStartup)),
+                ktui::NavigationViewItem("users",       KTMT("Users"),              ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconUsers)),
+                ktui::NavigationViewItem("details",     KTMT("Details"),            ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconDetails)),
+                ktui::NavigationViewItem("services",    KTMT("Services"),           ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconServices)),
+                ktui::NavigationViewItem("connections", KTMT("Connections"),        ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconConnections)),
+                ktui::NavigationViewItem("file_lock",   KTMT("File lock inspector"), ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconFileLock))
+            })
+            .footer_items({
+                ktui::NavigationViewItem("__run_new_task__", KTMT("Run new task"), ktui::NavigationIcon::None)
+                    .icon_painter(make_svg_icon_painter(kSvgIconRunNewTask))
+                    .selects_on_invoked(false)
+                    .on_click([st]() {
+                        ktm::ui::show_run_new_task_dialog(*st);
                     })
-                    .bind_two_way(state->low_priv_infobar_open)
-            }
-            .visible(true)
-            .bind(state->perf_summary_mode, [](ktui::RenderVisibility& v, int mode) {
-                v.set_visible(mode == 0);
-            }),
-            ktui::Expanded { std::move(content) }
-        }
-        .spacing(0.0f)
-        .align_items(ktui::AlignItems::Stretch);
-    }
+            })
+            .selected_id(st->nav_selected.get())
+            // .pane_title("")
+            .pane_display_mode(ktui::NavigationPaneDisplayMode::Auto)
+            .open_pane_length(196.0f)
+            .is_back_button_visible(false)
+            .is_settings_visible(true)
+            .settings_label(KTMT("Settings"))
+            .settings_icon_painter(make_svg_icon_painter(kSvgIconSettings))
+            .page_builder([st](const std::string& id) -> ktui::WidgetPtr {
+                if (id == "__settings__") return ktm::ui::build_settings_page(*st);
+                if (id == "performance")  return ktm::ui::build_performance_page(*st);
+                if (id == "app_history")  return ktm::ui::build_app_history_page(*st);
+                if (id == "startup")      return ktm::ui::build_startup_page(*st);
+                if (id == "users")        return ktm::ui::build_users_page(*st);
+                if (id == "details")      return ktm::ui::build_details_page(*st);
+                if (id == "services")     return ktm::ui::build_services_page(*st);
+                if (id == "connections")  return ktm::ui::build_connections_page(*st);
+                if (id == "file_lock")    return ktm::ui::build_file_lock_page(*st);
+                return ktm::ui::build_processes_page(*st);
+            })
+            .bind(st->perf_summary_mode, [](ktui::RenderNavigationView& nv, int mode) {
+                const bool summary = (mode != 0);
+                nv.set_pane_display_mode(summary ? ktui::NavigationPaneDisplayMode::LeftMinimal
+                                                 : ktui::NavigationPaneDisplayMode::Auto);
+                if (summary) {
+                    nv.set_pane_open(false, false);
+                }
+            })
+            .bind_two_way(st->nav_selected);
 
-    win->set_content(std::move(content));
+        ktui::WidgetPtr content = std::move(nav);
+        if (!is_admin) {
+            content = ktui::VStack {
+                ktui::Visibility {
+                    ktui::InfoBar(KTMT("Running in low-privilege mode; some protected processes, service controls, and system information may be incomplete."))
+                        .title(KTMT("Permission notice"))
+                        .severity(ktui::InfoBarSeverity::Warning)
+                        .action_text(KTMT("Elevate now"))
+                        .is_closable(true)
+                        .on_action([st]() {
+                            ktm::ui::relaunch_self_as_admin(*st);
+                        })
+                        .bind_two_way(st->low_priv_infobar_open)
+                }
+                .visible(true)
+                .bind(st->perf_summary_mode, [](ktui::RenderVisibility& v, int mode) {
+                    v.set_visible(mode == 0);
+                }),
+                ktui::Expanded { std::move(content) }
+            }
+            .spacing(0.0f)
+            .align_items(ktui::AlignItems::Stretch);
+        }
+        return content;
+    };
+
+    st->low_priv_infobar_open.set(!is_admin);
+    win->set_content(build_root_content());
+
+    // 语言切换后重建整个界面（导航、标题栏搜索框、窗口标题、当前页面）
+    st->rebuild_ui = [win = win.get(), make_search_box, build_root_content]() {
+        win->set_content(build_root_content());
+        win->set_titlebar_center_widget(make_search_box());
+        win->set_title(KTMT("Task Manager"));
+        win->request_redraw();
+    };
 
     win->on_close([state, w = win.get(), smoke_pages]() -> bool {
         if (!smoke_pages && !state->force_quitting && state->minimize_to_tray.get()) {

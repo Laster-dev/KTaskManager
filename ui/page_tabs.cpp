@@ -102,8 +102,8 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
     auto format_since = [](const UiAppState& st) -> std::string {
         const std::string dt = (st.snapshot && !st.snapshot->app_history_since_date.empty())
             ? st.snapshot->app_history_since_date
-            : "今日";
-        return "自 " + dt + " 以来，当前用户和系统账户的资源使用情况。";
+            : KTMT("Today");
+        return KTMT("Since ") + dt + KTMT(" — resource usage for the current user and system accounts.");
     };
 
     auto reset_usage_history = [&state]() {
@@ -123,7 +123,7 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                             t.set_text(format_since(state));
                         }),
                     ktui::Visibility {
-                        ktui::HyperlinkButton("提权加载系统历史库 (SRUDB)")
+                        ktui::HyperlinkButton(KTMT("Elevate to load system history (SRUDB)"))
                             .on_click([&state]() { relaunch_self_as_admin(state); })
                     }
                     .visible(false)
@@ -146,7 +146,7 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                                       state.snapshot->is_elevated && !state.snapshot->srum_status.empty());
                     }),
                     ktui::Spacer(),
-                    ktui::HyperlinkButton("删除使用情况历史记录")
+                    ktui::HyperlinkButton(KTMT("Delete usage history"))
                         .on_click(reset_usage_history)
                 }
                 .align_items(ktui::AlignItems::Center)
@@ -161,11 +161,11 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                 .multi_select(false)
                 .reserve_scrollbar_space(true)
                 .columns({
-                    ktui::DataGridColumn("名称").width(300.0f).sortable(true),
-                    ktui::DataGridColumn("CPU 时间").width(120.0f).sortable(true).numeric(true),
-                    ktui::DataGridColumn("网络").width(120.0f).sortable(true).numeric(true),
-                    ktui::DataGridColumn("按流量计费的网络").width(140.0f).sortable(true).numeric(true),
-                    ktui::DataGridColumn("磁贴更新").width(120.0f).sortable(true).numeric(true)
+                    ktui::DataGridColumn(KTMT("Name")).width(300.0f).sortable(true),
+                    ktui::DataGridColumn(KTMT("CPU time")).width(120.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Network")).width(120.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Metered network")).width(140.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Tile updates")).width(120.0f).sortable(true).numeric(true)
                 })
                 .row_height(30.0f)
                 .tabular_nums(true)
@@ -178,13 +178,13 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                     std::vector<ktui::MenuFlyoutItem> items;
                     if (!app_name.empty()) {
                         items.push_back(make_inline_action_row({
-                            {"联机搜索", menu_icons::kSearch, [app_name]() {
+                            {KTMT("Search online"), menu_icons::kSearch, [app_name]() {
                                 ktm::SystemController::search_online(app_name);
                             }},
-                            {"删除历史记录", menu_icons::kTrash, reset_usage_history, false, true}
+                            {KTMT("Delete usage history"), menu_icons::kTrash, reset_usage_history, false, true}
                         }));
                     } else {
-                        items.push_back(ktui::MenuFlyoutItem("删除使用历史记录")
+                        items.push_back(ktui::MenuFlyoutItem(KTMT("Delete usage history"))
                             .svg(menu_icons::kTrash)
                             .on_click(reset_usage_history));
                     }
@@ -275,10 +275,10 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
 
     auto format_bios_meta = [](const UiAppState& st) -> std::string {
         if (!st.snapshot || st.snapshot->last_bios_time_ms == 0) {
-            return "上次 BIOS 时间: -";
+            return KTMT("Last BIOS time: -");
         }
         char buf[64]{};
-        std::snprintf(buf, sizeof(buf), "上次 BIOS 时间: %.1f 秒",
+        std::snprintf(buf, sizeof(buf), KTMT("Last BIOS time: %.1f s"),
                       static_cast<double>(st.snapshot->last_bios_time_ms) / 1000.0);
         return buf;
     };
@@ -296,7 +296,6 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                     list.push_back(item);
                 }
             }
-
             const int scol = grid.sorted_column();
             const auto sdir = grid.sort_direction();
             const bool has_sort = (scol >= 0 && sdir != ktui::DataGridSortDirection::None);
@@ -353,12 +352,12 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
         auto toggle_selected = [&state](bool enable) {
             int idx = state.selected_startup_idx.get();
             if (idx < 0 || static_cast<size_t>(idx) >= state.startup_sorted_items.size()) {
-                ktui::Toast("请先选择一个启动项").title("启动应用").severity(ktui::ToastSeverity::Warning).show();
+                ktui::Toast(KTMT("Select a startup app first")).title(KTMT("Startup apps")).severity(ktui::ToastSeverity::Warning).show();
                 return;
             }
             const auto item = state.startup_sorted_items[static_cast<size_t>(idx)];
             auto st = ktm::StartupController::set_startup_enabled(item, enable);
-            notify_status(enable ? "启用启动项" : "禁用启动项", st);
+            notify_status(enable ? KTMT("Enable startup item") : KTMT("Disable startup item"), st);
             if (st.ok()) {
                 state.engine.invalidate_startup_cache();
             }
@@ -368,11 +367,11 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
             .multi_select(false)
             .reserve_scrollbar_space(true)
             .columns({
-                ktui::DataGridColumn("名称").width(230.0f).sortable(true),
-                ktui::DataGridColumn("发布者").width(165.0f).sortable(true),
-                ktui::DataGridColumn("类型").width(120.0f).sortable(true),
-                ktui::DataGridColumn("状态").width(95.0f).sortable(true),
-                ktui::DataGridColumn("位置 / 命令").width(340.0f).sortable(true)
+                ktui::DataGridColumn(KTMT("Name")).width(230.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Publisher")).width(165.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Type")).width(120.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Status")).width(95.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Location / identifier")).width(340.0f).sortable(true)
             })
             .row_height(30.0f)
             .style(RealIconDataGridStyle(state.startup_row_icons))
@@ -391,20 +390,20 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                 const bool can_disable = item.can_toggle && item.enabled;
                 return {
                     make_action_tile_bar({
-                        {"启用", menu_icons::kPlay, [toggle_selected]() { toggle_selected(true); }, !can_enable},
-                        {"禁用", menu_icons::kDisable, [toggle_selected]() { toggle_selected(false); }, !can_disable},
-                        {"打开位置", menu_icons::kFolderOpen, [target]() {
-                            notify_status("打开文件位置", ktm::ProcessController::open_file_location(target));
+                        {KTMT("Enable"), menu_icons::kPlay, [toggle_selected]() { toggle_selected(true); }, !can_enable},
+                        {KTMT("Disable"), menu_icons::kDisable, [toggle_selected]() { toggle_selected(false); }, !can_disable},
+                        {KTMT("Open file location"), menu_icons::kFolderOpen, [target]() {
+                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(target));
                         }, target.empty()},
-                        {"删除", menu_icons::kTrash, [&state, item]() {
-                            ktui::ContentDialog("删除启动项")
-                                .content("确定要永久删除启动项 “" + item.name + "” 吗？此操作无法撤销。")
-                                .primary_button("删除")
-                                .close_button("取消")
+                        {KTMT("Delete"), menu_icons::kTrash, [&state, item]() {
+                            ktui::ContentDialog(KTMT("Delete startup item"))
+                                .content(KTMT("Permanently delete startup item “") + item.name + KTMT("”? This cannot be undone."))
+                                .primary_button(KTMT("Delete"))
+                                .close_button(KTMT("Cancel"))
                                 .on_result([&state, item](ktui::ContentDialogResult res) {
                                     if (res == ktui::ContentDialogResult::Primary) {
                                         auto st = ktm::StartupController::delete_startup_entry(item);
-                                        notify_status("删除启动项", st);
+                                        notify_status(KTMT("Delete startup item"), st);
                                         if (st.ok()) {
                                             state.engine.invalidate_startup_cache();
                                         }
@@ -419,18 +418,18 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                         .disabled(copy_text.empty())
                         .on_click([copy_text]() {
                             copy_text_to_clipboard(copy_text);
-                            ktui::Toast("已复制到剪贴板").title("启动应用").severity(ktui::ToastSeverity::Success).show();
+                            ktui::Toast("已复制到剪贴板").title(KTMT("Startup apps")).severity(ktui::ToastSeverity::Success).show();
                         }),
-                    ktui::MenuFlyoutItem("联机搜索")
+                    ktui::MenuFlyoutItem(KTMT("Search online"))
                         .svg(menu_icons::kSearch)
                         .on_click([name]() {
                             ktm::SystemController::search_online(name);
                         }),
-                    ktui::MenuFlyoutItem("属性")
+                    ktui::MenuFlyoutItem(KTMT("Properties"))
                         .svg(menu_icons::kInfo)
                         .disabled(target.empty())
                         .on_click([target]() {
-                            notify_status("属性", ktm::ProcessController::show_file_properties(target));
+                            notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(target));
                         })
                 };
             })
@@ -606,7 +605,7 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
             children.reserve(u_procs.size());
             for (const auto* p : u_procs) {
                 std::string st_str = p->is_efficiency_mode
-                                         ? "效率模式"
+                                         ? KTMT("Efficiency mode")
                                          : (p->status == ktm::ProcessStatus::Running ? "" : proc_status_label(p->status));
                 double pm_pct = (perf.memory.total_physical_bytes > 0)
                                     ? (static_cast<double>(p->private_working_set_bytes) * 100.0 /
@@ -649,12 +648,12 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
         .multi_select(false)
         .reserve_scrollbar_space(true)
             .columns({
-                ktui::DataGridColumn("用户").width(260.0f).sortable(true),
-                ktui::DataGridColumn("状态").width(106.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Users")).width(260.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Status")).width(106.0f).sortable(true),
                 ktui::DataGridColumn("CPU").summary("0%").width(90.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn("内存").summary("0%").width(115.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn("磁盘").summary("0%").width(105.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn("网络").summary("0%").width(105.0f).sortable(true).numeric(true)
+                ktui::DataGridColumn(KTMT("Memory")).summary("0%").width(115.0f).sortable(true).numeric(true),
+                ktui::DataGridColumn(KTMT("Disk")).summary("0%").width(105.0f).sortable(true).numeric(true),
+                ktui::DataGridColumn(KTMT("Network")).summary("0%").width(105.0f).sortable(true).numeric(true)
             })
             .row_height(30.0f)
             .tabular_nums(true)
@@ -675,11 +674,11 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 }
                 if (idx < 0 || static_cast<size_t>(idx) >= state.user_row_pids.size()) {
                     return {
-                        ktui::MenuFlyoutItem("管理用户帐户")
+                        ktui::MenuFlyoutItem(KTMT("Manage user accounts"))
                             .svg(menu_icons::kUsers)
                             .on_click([]() {
                                 auto st = ktm::SystemController::run_new_task("control.exe", "userpasswords", false);
-                                notify_status("管理用户帐户", st);
+                                notify_status(KTMT("Manage user accounts"), st);
                             })
                     };
                 }
@@ -688,19 +687,19 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 if (pid == 0) {
                     return {
                         make_action_tile_bar({
-                            {"断开连接", menu_icons::kDisconnect, [sid]() {
-                                notify_status("断开用户会话", ktm::UserController::disconnect_session(sid));
+                            {KTMT("Disconnect"), menu_icons::kDisconnect, [sid]() {
+                                notify_status(KTMT("Disconnect user session"), ktm::UserController::disconnect_session(sid));
                             }},
-                            {"注销", menu_icons::kSignOut, [sid]() {
-                                notify_status("注销用户会话", ktm::UserController::logoff_session(sid));
+                            {KTMT("Sign out"), menu_icons::kSignOut, [sid]() {
+                                notify_status(KTMT("Sign out user session"), ktm::UserController::logoff_session(sid));
                             }, false, true}
                         }),
                         ktui::MenuFlyoutItem::separator(),
-                        ktui::MenuFlyoutItem("管理用户帐户")
+                        ktui::MenuFlyoutItem(KTMT("Manage user accounts"))
                             .svg(menu_icons::kUsers)
                             .on_click([]() {
                                 auto st = ktm::SystemController::run_new_task("control.exe", "userpasswords", false);
-                                notify_status("管理用户帐户", st);
+                                notify_status(KTMT("Manage user accounts"), st);
                             })
                     };
                 }
@@ -709,29 +708,29 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 bool is_eff = proc ? proc->is_efficiency_mode : false;
                 return {
                     make_action_tile_bar({
-                        {"结束任务", menu_icons::kEndTask, [pid]() {
-                            notify_status("结束任务", ktm::ProcessController::terminate_process(pid));
+                        {KTMT("End task"), menu_icons::kEndTask, [pid]() {
+                            notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
                         }, false, true},
-                        {"打开位置", menu_icons::kFolderOpen, [ppath]() {
-                            notify_status("打开文件所在的位置", ktm::ProcessController::open_file_location(ppath));
+                        {KTMT("Open file location"), menu_icons::kFolderOpen, [ppath]() {
+                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
                         }, ppath.empty()},
-                        {"属性", menu_icons::kInfo, [ppath]() {
-                            notify_status("属性", ktm::ProcessController::show_file_properties(ppath));
+                        {KTMT("Properties"), menu_icons::kInfo, [ppath]() {
+                            notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
                         }, ppath.empty()}
                     }),
                     ktui::MenuFlyoutItem::separator(),
-                    ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+                    ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                         .svg(menu_icons::kInspector)
                         .on_click([&state, pid]() {
                             show_process_inspector_dialog(state, pid);
                         }),
-                    ktui::MenuFlyoutItem("效率模式")
+                    ktui::MenuFlyoutItem(KTMT("Efficiency mode"))
                         .is_checkable(true)
                         .checked(is_eff)
                         .on_click([pid, is_eff]() {
-                            notify_status("效率模式", ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
+                            notify_status(KTMT("Efficiency mode"), ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
                         }),
-                    ktui::MenuFlyoutItem("转到详细信息")
+                    ktui::MenuFlyoutItem(KTMT("Go to details"))
                         .svg(menu_icons::kGoTo)
                         .on_click([&state, pid]() {
                             state.selected_detail_pid.set(pid);
@@ -824,24 +823,24 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
     auto svc_action = [&state](int kind) {
         int idx = state.selected_service_idx.get();
         if (idx < 0 || static_cast<size_t>(idx) >= state.service_row_names.size()) {
-            ktui::Toast("请先选择一个服务").title("服务").severity(ktui::ToastSeverity::Warning).show();
+            ktui::Toast(KTMT("Select a service first")).title(KTMT("Services")).severity(ktui::ToastSeverity::Warning).show();
             return;
         }
         const std::string& name = state.service_row_names[static_cast<size_t>(idx)];
-        if (kind == 0) notify_status("启动服务 " + name, ktm::ServiceController::start_service(name));
-        else if (kind == 1) notify_status("停止服务 " + name, ktm::ServiceController::stop_service(name));
-        else if (kind == 2) notify_status("重启服务 " + name, ktm::ServiceController::restart_service(name));
+        if (kind == 0) notify_status(KTMT("Start service ") + name, ktm::ServiceController::start_service(name));
+        else if (kind == 1) notify_status(KTMT("Stop service ") + name, ktm::ServiceController::stop_service(name));
+        else if (kind == 2) notify_status(KTMT("Restart service ") + name, ktm::ServiceController::restart_service(name));
     };
 
     return ktui::DataGrid()
         .multi_select(false)
         .reserve_scrollbar_space(true)
             .columns({
-                ktui::DataGridColumn("名称").width(180.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Name")).width(180.0f).sortable(true),
                 ktui::DataGridColumn("PID").width(76.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn("描述").width(320.0f).sortable(true),
-                ktui::DataGridColumn("状态").width(96.0f).sortable(true),
-                ktui::DataGridColumn("组").width(160.0f).sortable(true)
+                ktui::DataGridColumn(KTMT("Description")).width(320.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Status")).width(96.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Group")).width(160.0f).sortable(true)
             })
             .row_height(28.0f)
             .tabular_nums(true)
@@ -852,7 +851,7 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 int idx = state.selected_service_idx.get();
                 if (idx < 0 || static_cast<size_t>(idx) >= state.service_row_names.size()) {
                     return {
-                        ktui::MenuFlyoutItem("打开服务")
+                        ktui::MenuFlyoutItem(KTMT("Open services"))
                             .svg(menu_icons::kServices)
                             .on_click([]() {
                                 ktm::SystemController::open_services_mmc();
@@ -863,28 +862,28 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 uint32_t spid = state.service_row_pids[static_cast<size_t>(idx)];
                 return {
                     make_action_tile_bar({
-                        {"启动", menu_icons::kPlay, [svc_action]() { svc_action(0); }},
-                        {"停止", menu_icons::kStop, [svc_action]() { svc_action(1); }, false, true},
-                        {"重新启动", menu_icons::kRestart, [svc_action]() { svc_action(2); }}
+                        {KTMT("Start"), menu_icons::kPlay, [svc_action]() { svc_action(0); }},
+                        {KTMT("Stop"), menu_icons::kStop, [svc_action]() { svc_action(1); }, false, true},
+                        {KTMT("Restart"), menu_icons::kRestart, [svc_action]() { svc_action(2); }}
                     }),
                     ktui::MenuFlyoutItem::separator(),
-                    ktui::MenuFlyoutItem("启动类型")
+                    ktui::MenuFlyoutItem(KTMT("Startup type"))
                         .svg(menu_icons::kPriority)
                         .sub_items({
-                            ktui::MenuFlyoutItem("自动").on_click([sname]() {
-                                notify_status("设置启动类型", ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Automatic));
+                            ktui::MenuFlyoutItem(KTMT("Automatic")).on_click([sname]() {
+                                notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Automatic));
                             }),
-                            ktui::MenuFlyoutItem("自动 (延迟启动)").on_click([sname]() {
-                                notify_status("设置启动类型", ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::AutomaticDelayed));
+                            ktui::MenuFlyoutItem(KTMT("Automatic (delayed)")).on_click([sname]() {
+                                notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::AutomaticDelayed));
                             }),
-                            ktui::MenuFlyoutItem("手动").on_click([sname]() {
-                                notify_status("设置启动类型", ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Manual));
+                            ktui::MenuFlyoutItem(KTMT("Manual")).on_click([sname]() {
+                                notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Manual));
                             }),
-                            ktui::MenuFlyoutItem("禁用").on_click([sname]() {
-                                notify_status("设置启动类型", ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Disabled));
+                            ktui::MenuFlyoutItem(KTMT("Disable")).on_click([sname]() {
+                                notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Disabled));
                             })
                         }),
-                    ktui::MenuFlyoutItem("转到详细信息")
+                    ktui::MenuFlyoutItem(KTMT("Go to details"))
                         .svg(menu_icons::kGoTo)
                         .disabled(spid == 0)
                         .on_click([&state, spid]() {
@@ -893,12 +892,12 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                             state.nav_selected.set("details");
                         }),
                     ktui::MenuFlyoutItem::separator(),
-                    ktui::MenuFlyoutItem("打开服务")
+                    ktui::MenuFlyoutItem(KTMT("Open services"))
                         .svg(menu_icons::kServices)
                         .on_click([]() {
                             ktm::SystemController::open_services_mmc();
                         }),
-                    ktui::MenuFlyoutItem("联机搜索")
+                    ktui::MenuFlyoutItem(KTMT("Search online"))
                         .svg(menu_icons::kSearch)
                         .on_click([sname]() {
                             ktm::SystemController::search_online(sname);
@@ -1136,6 +1135,8 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
 ktui::WidgetPtr build_settings_page(UiAppState& state) {
     const bool elevated = ktm::SystemController::is_elevated();
 
+    ensure_system_fonts(state);
+
     auto wrap_tab = [](std::vector<ktui::WidgetPtr> cards) -> ktui::WidgetPtr {
         return ktui::ScrollView {
             ktui::Box {
@@ -1153,12 +1154,55 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
             ? "开启后可提高软件流畅度，但内存使用会升高，启动速度也会变慢一些（当前运行：DirectX 12 硬件加速）"
             : "开启后可提高软件流畅度，但内存使用会升高，启动速度也会变慢一些（默认关闭；当前运行：CPU 软渲染）";
 
+        std::vector<ktui::ComboBoxItem> language_items;
+        language_items.reserve(ktm::i18n::kLanguageCount);
+        for (int i = 0; i < ktm::i18n::kLanguageCount; ++i) {
+            language_items.emplace_back(ktm::i18n::language_name(static_cast<ktm::i18n::Language>(i)));
+        }
+
+        std::vector<ktui::ComboBoxItem> font_family_items;
+        font_family_items.reserve(state.system_fonts.size() + 1);
+        font_family_items.emplace_back(KTMT(kSystemDefaultFontLabel));
+        for (const auto& family : state.system_fonts) {
+            font_family_items.emplace_back(family);
+        }
+
+        std::vector<ktui::ComboBoxItem> font_weight_items;
+        font_weight_items.reserve(kFontWeightOptionCount);
+        for (int i = 0; i < kFontWeightOptionCount; ++i) {
+            font_weight_items.emplace_back(KTMT(kFontWeightOptions[i].label));
+        }
+
         std::vector<ktui::WidgetPtr> cards;
         cards.push_back(
-            ktui::SettingsCard("应用主题")
-                .description("在浅色与深色 Fluent 2 主题之间切换")
+            ktui::SettingsCard(KTMT("Language"))
+                .description(KTMT("Interface display language; follows the system by default"))
                 .child(
-                    ktui::ToggleSwitch("深色模式")
+                    ktui::ComboBox(std::move(language_items))
+                        .selected_index(state.language_idx.get())
+                        .width(200.0f)
+                        .on_change([&state](int idx, const std::string&) {
+                            const int clamped = std::clamp(idx, 0, ktm::i18n::kLanguageCount - 1);
+                            state.language_idx.set(clamped);
+                            ktm::i18n::set_language(static_cast<ktm::i18n::Language>(clamped));
+                            save_ui_config(state);
+                            // 延后到事件处理返回后再重建，避免在控件回调中销毁自身
+                            if (state.app) {
+                                state.app->dispatcher().post_task([&state]() {
+                                    if (state.rebuild_ui) state.rebuild_ui();
+                                });
+                            } else if (state.rebuild_ui) {
+                                state.rebuild_ui();
+                            }
+                        })
+                        .bind_two_way(state.language_idx)
+                )
+        );
+        cards.push_back(
+            ktui::SettingsCard(KTMT("App theme"))
+                .description(KTMT("Switch between light and dark Fluent 2 themes"))
+                .child(
+                    ktui::ToggleSwitch(KTMT("Dark mode"))
                         .checked(state.is_dark.get())
                         .on_change([&state](bool dark) {
                             if (state.app) {
@@ -1170,13 +1214,61 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("窗口背景材质")
-                .description("调整 Windows 11 原生云母 (Mica) 与纯色背景效果")
+            ktui::SettingsCard(KTMT("Interface font"))
+                .description(KTMT("Choose an installed system font; text without an explicit font uses it"))
+                .child(
+                    ktui::ComboBox(std::move(font_family_items))
+                        .selected_index(state.font_family_idx.get())
+                        .width(260.0f)
+                        .on_change([&state](int idx, const std::string&) {
+                            const int clamped = std::clamp(idx, 0, static_cast<int>(state.system_fonts.size()));
+                            state.font_family_idx.set(clamped);
+                            apply_font_family(state, clamped);
+                            save_ui_config(state);
+                        })
+                )
+        );
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Font size"))
+                .description(KTMT("Base body font size (9–28); headings and captions scale proportionally"))
+                .child(
+                    ktui::NumberBox(state.font_size.get())
+                        .minimum(static_cast<double>(kMinFontSize))
+                        .maximum(static_cast<double>(kMaxFontSize))
+                        .small_change(1.0)
+                        .precision(0)
+                        .width(165.0f)
+                        .on_change([&state](double value) {
+                            const double clamped = std::clamp(value, static_cast<double>(kMinFontSize), static_cast<double>(kMaxFontSize));
+                            state.font_size.set(clamped);
+                            apply_font_size(state, clamped);
+                            save_ui_config(state);
+                        })
+                )
+        );
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Font weight"))
+                .description(KTMT("Set the regular body weight; headings and emphasis keep their hierarchy"))
+                .child(
+                    ktui::ComboBox(std::move(font_weight_items))
+                        .selected_index(state.font_weight_idx.get())
+                        .width(200.0f)
+                        .on_change([&state](int idx, const std::string&) {
+                            const int clamped = std::clamp(idx, 0, kFontWeightOptionCount - 1);
+                            state.font_weight_idx.set(clamped);
+                            apply_font_weight(state, clamped);
+                            save_ui_config(state);
+                        })
+                )
+        );
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Window backdrop"))
+                .description(KTMT("Adjust Windows 11 native Mica and solid background effects"))
                 .child(
                     ktui::ComboBox {
-                        ktui::ComboBoxItem("Mica 云母"),
-                        ktui::ComboBoxItem("MicaAlt 深层云母"),
-                        ktui::ComboBoxItem("纯色背景")
+                        ktui::ComboBoxItem(KTMT("Mica")),
+                        ktui::ComboBoxItem(KTMT("Mica Alt")),
+                        ktui::ComboBoxItem(KTMT("Solid color"))
                     }
                     .selected_index(state.backdrop_idx.get())
                     .width(165.0f)

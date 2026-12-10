@@ -188,12 +188,23 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.pointer_reveal_enabled = get_bool("pointer_reveal_enabled", cfg.pointer_reveal_enabled);
     cfg.update_speed_idx = std::clamp(get_int("update_speed_idx", cfg.update_speed_idx), 0, 3);
     cfg.byte_unit_idx = std::clamp(get_int("byte_unit_idx", cfg.byte_unit_idx), 0, 1);
+    cfg.language_idx = std::clamp(get_int("language_idx", cfg.language_idx), 0, 8);
     cfg.default_page = get_str("default_page", cfg.default_page);
 
     cfg.always_on_top = get_bool("always_on_top", cfg.always_on_top);
     cfg.minimize_to_tray = get_bool("minimize_to_tray", cfg.minimize_to_tray);
     cfg.tray_metric_mode = std::clamp(get_int("tray_metric_mode", cfg.tray_metric_mode), 0, 5);
     cfg.auto_elevate_on_startup = get_bool("auto_elevate_on_startup", cfg.auto_elevate_on_startup);
+
+    cfg.font_family = get_str("font_family", cfg.font_family);
+    cfg.font_size = std::clamp(get_float("font_size", cfg.font_size), 9.0f, 28.0f);
+    if (kv.find("font_size") == kv.end()) {
+        // 兼容旧版预设字号（0=小, 1=标准, 2=大, 3=特大），换算为等效基础字号
+        static constexpr float kLegacyFontSizes[] = {11.0f, 13.0f, 14.5f, 16.5f};
+        const int legacy = get_int("font_size_idx", -1);
+        if (legacy >= 0 && legacy < 4) cfg.font_size = kLegacyFontSizes[legacy];
+    }
+    cfg.font_weight_idx = std::clamp(get_int("font_weight_idx", cfg.font_weight_idx), 0, 4);
 
     cfg.proc_view_mode = std::clamp(get_int("proc_view_mode", cfg.proc_view_mode), 0, 1);
     cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
@@ -242,12 +253,19 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("pointer_reveal_enabled", cfg.pointer_reveal_enabled ? "1" : "0");
     put("update_speed_idx", std::to_string(cfg.update_speed_idx));
     put("byte_unit_idx", std::to_string(cfg.byte_unit_idx));
+    put("language_idx", std::to_string(cfg.language_idx));
     put("default_page", cfg.default_page);
 
     put("always_on_top", cfg.always_on_top ? "1" : "0");
     put("minimize_to_tray", cfg.minimize_to_tray ? "1" : "0");
     put("tray_metric_mode", std::to_string(cfg.tray_metric_mode));
     put("auto_elevate_on_startup", cfg.auto_elevate_on_startup ? "1" : "0");
+
+    put("font_family", cfg.font_family);
+    char fbuf[32]{};
+    std::snprintf(fbuf, sizeof(fbuf), "%.1f", cfg.font_size);
+    put("font_size", fbuf);
+    put("font_weight_idx", std::to_string(cfg.font_weight_idx));
 
     put("proc_view_mode", std::to_string(cfg.proc_view_mode));
     put("cpu_show_logical_cores", cfg.cpu_show_logical_cores ? "1" : "0");

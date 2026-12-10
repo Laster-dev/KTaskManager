@@ -98,6 +98,7 @@ set(KTM_CORE_SOURCES
     core/src/query.cpp
     core/src/engine.cpp
     core/src/config.cpp
+    core/src/i18n.cpp
 )
 
 add_library(ktm_core STATIC ${KTM_CORE_SOURCES})

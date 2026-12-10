@@ -46,6 +46,7 @@ MinSizeRel/
 .vscode/
 .idea/
 .cache/
+.xmake/
 .workbuddy-ai/
 /promo-video/
 *.log
