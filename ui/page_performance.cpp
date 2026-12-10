@@ -150,8 +150,8 @@ std::string build_perf_header_title(const UiAppState& state) {
     const auto& perf = state.snapshot->performance;
     const std::string sel = state.perf_selected.get();
     if (sel == "cpu") return "CPU";
-    if (sel == "mem") return "内存";
-    if (sel == "battery") return "电池";
+    if (sel == "mem") return KTMT("Memory");
+    if (sel == "battery") return KTMT("Battery");
     if (sel.rfind("disk:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
         if (idx < perf.disks.size()) return perf.disks[idx].name;
@@ -164,7 +164,7 @@ std::string build_perf_header_title(const UiAppState& state) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
         if (idx < perf.gpus.size()) return "GPU " + std::to_string(perf.gpus[idx].index);
     }
-    return "性能";
+    return KTMT("Performance");
 }
 
 std::string build_perf_header_model(const UiAppState& state) {
@@ -174,8 +174,8 @@ std::string build_perf_header_model(const UiAppState& state) {
     if (sel == "cpu") return perf.cpu.name;
     if (sel == "mem") return fmt_bytes(perf.memory.total_physical_bytes);
     if (sel == "battery") {
-        if (!perf.battery.present) return "无电池";
-        return perf.battery.is_charging ? "充电中" : (perf.battery.ac_online ? "已接通电源" : "电池供电");
+        if (!perf.battery.present) return KTMT("No battery");
+        return perf.battery.is_charging ? KTMT("Charging") : (perf.battery.ac_online ? KTMT("Plugged in") : KTMT("On battery"));
     }
     if (sel.rfind("disk:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
@@ -200,14 +200,14 @@ void sync_single_chart(ktui::RenderChart& chart, const UiAppState& state) {
 
     std::vector<ktui::ChartSeries> series;
     if (sel == "cpu") {
-        chart.set_title("% 利用率 (60 秒)");
+        chart.set_title(KTMT("% utilization (60 s)"));
         chart.set_y_range(0.0f, 100.0f);
-        series.push_back(ktui::ChartSeries("总利用率", pad_history_60(perf.cpu.total_history))
+        series.push_back(ktui::ChartSeries(KTMT("Total utilization"), pad_history_60(perf.cpu.total_history))
                              .color(color_hex(kCpuColor))
                              .stroke_width(1.8f)
                              .fill_area(true));
         if (state.cpu_show_kernel_times.get()) {
-            series.push_back(ktui::ChartSeries("内核时间", pad_history_60(perf.cpu.kernel_history))
+            series.push_back(ktui::ChartSeries(KTMT("Kernel time"), pad_history_60(perf.cpu.kernel_history))
                                  .color(color_hex(0xD83B01))
                                  .stroke_width(1.35f)
                                  .dashed(true)
@@ -216,18 +216,18 @@ void sync_single_chart(ktui::RenderChart& chart, const UiAppState& state) {
                                  .fill_area(true));
         }
     } else if (sel == "battery") {
-        chart.set_title("电池电量 % (60 秒)");
+        chart.set_title(KTMT("Battery level % (60 s)"));
         chart.set_y_range(0.0f, 100.0f);
-        series.push_back(ktui::ChartSeries("电量", pad_history_60(perf.battery.charge_history))
+        series.push_back(ktui::ChartSeries(KTMT("Charge"), pad_history_60(perf.battery.charge_history))
                              .color(color_hex(kBatteryColor))
                              .stroke_width(1.8f)
                              .fill_area(true));
     } else if (sel.rfind("disk:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
         if (idx < perf.disks.size()) {
-            chart.set_title("活动时间 % (60 秒)");
+            chart.set_title(KTMT("Active time % (60 s)"));
             chart.set_y_range(0.0f, 100.0f);
-            series.push_back(ktui::ChartSeries("活动时间", pad_history_60(perf.disks[idx].active_history))
+            series.push_back(ktui::ChartSeries(KTMT("Active time"), pad_history_60(perf.disks[idx].active_history))
                                  .color(color_hex(kDiskColor))
                                  .stroke_width(1.8f)
                                  .fill_area(true));
@@ -240,13 +240,13 @@ void sync_single_chart(ktui::RenderChart& chart, const UiAppState& state) {
             float peak = 100.0f;
             for (float v : recv) if (v > peak) peak = v;
             for (float v : send) if (v > peak) peak = v;
-            chart.set_title("吞吐量 Kbps (60 秒)");
+            chart.set_title(KTMT("Throughput Kbps (60 s)"));
             chart.set_y_range(0.0f, peak * 1.15f);
-            series.push_back(ktui::ChartSeries("接收", std::move(recv))
+            series.push_back(ktui::ChartSeries(KTMT("Receive"), std::move(recv))
                                  .color(color_hex(kNetColor))
                                  .stroke_width(1.8f)
                                  .fill_area(true));
-            series.push_back(ktui::ChartSeries("发送", std::move(send))
+            series.push_back(ktui::ChartSeries(KTMT("Send"), std::move(send))
                                  .color(color_hex(0xE89B3C))
                                  .stroke_width(1.4f)
                                  .dashed(true)
@@ -257,7 +257,7 @@ void sync_single_chart(ktui::RenderChart& chart, const UiAppState& state) {
     }
 
     if (series.empty()) {
-        series.push_back(ktui::ChartSeries("利用率", std::vector<float>(60, 0.0f))
+        series.push_back(ktui::ChartSeries(KTMT("Utilization"), std::vector<float>(60, 0.0f))
                              .color(color_hex(kCpuColor))
                              .fill_area(true));
     }
@@ -267,10 +267,10 @@ void sync_single_chart(ktui::RenderChart& chart, const UiAppState& state) {
 void sync_mem_chart(ktui::RenderChart& chart, const UiAppState& state) {
     if (!state.snapshot) return;
     const auto& mem = state.snapshot->performance.memory;
-    chart.set_title("内存使用 (" + fmt_bytes(mem.total_physical_bytes) + ")");
+    chart.set_title(KTMT("Memory usage (") + fmt_bytes(mem.total_physical_bytes) + ")");
     chart.set_y_range(0.0f, 100.0f);
     chart.set_series_immediate({
-        ktui::ChartSeries("内存使用", pad_history_60(mem.history))
+        ktui::ChartSeries(KTMT("Memory usage"), pad_history_60(mem.history))
             .color(color_hex(kMemColor))
             .stroke_width(1.8f)
             .fill_area(true)
@@ -284,10 +284,10 @@ void sync_disk_active_chart(ktui::RenderChart& chart, const UiAppState& state) {
     size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
     const auto& disks = state.snapshot->performance.disks;
     if (idx >= disks.size()) return;
-    chart.set_title("活动时间 % (60 秒)");
+    chart.set_title(KTMT("Active time % (60 s)"));
     chart.set_y_range(0.0f, 100.0f);
     chart.set_series_immediate({
-        ktui::ChartSeries("活动时间", pad_history_60(disks[idx].active_history))
+        ktui::ChartSeries(KTMT("Active time"), pad_history_60(disks[idx].active_history))
             .color(color_hex(kDiskColor))
             .stroke_width(1.6f)
             .fill_area(true)
@@ -313,16 +313,16 @@ void sync_disk_transfer_chart(ktui::RenderChart& chart, const UiAppState& state)
         peak_kbps /= 1024.0f;
     }
     char tbuf[96]{};
-    std::snprintf(tbuf, sizeof(tbuf), "磁盘传输速率   上限 %.1f %s/秒",
+    std::snprintf(tbuf, sizeof(tbuf), KTMT("Disk transfer rate   max %.1f %s/s"),
                   peak_kbps * 1.15f, use_mb ? "MB" : "KB");
     chart.set_title(tbuf);
     chart.set_y_range(0.0f, peak_kbps * 1.15f);
     chart.set_series_immediate({
-        ktui::ChartSeries("读取", std::move(rd))
+        ktui::ChartSeries(KTMT("Read"), std::move(rd))
             .color(color_hex(kDiskColor))
             .stroke_width(1.2f)
             .fill_area(true),
-        ktui::ChartSeries("写入", std::move(wr))
+        ktui::ChartSeries(KTMT("Write"), std::move(wr))
             .color(color_hex(0x9BC53D))
             .stroke_width(1.3f)
             .dashed(true)
@@ -391,7 +391,7 @@ void sync_gpu_focus_chart(ktui::RenderChart& chart, const UiAppState& state) {
     std::vector<float> vals = found ? pad_history_60(found->history) : pad_history_60(g->overall_history);
 
     char title_buf[96]{};
-    std::snprintf(title_buf, sizeof(title_buf), "%s   %.0f%% (60 秒)", ename.c_str(), pct);
+    std::snprintf(title_buf, sizeof(title_buf), KTMT("%s   %.0f%% (60 s)"), ename.c_str(), pct);
     chart.set_title(title_buf);
     chart.set_y_range(0.0f, 100.0f);
     chart.set_series_immediate({
@@ -407,17 +407,17 @@ void sync_gpu_mem_single_chart(ktui::RenderChart& chart, const UiAppState& state
     if (!g) return;
     chart.set_y_range(0.0f, 100.0f);
     if (dedicated) {
-        chart.set_title("专用 GPU 内存   " + fmt_bytes(g->dedicated_used_bytes) + " / " + fmt_bytes(g->dedicated_total_bytes));
+        chart.set_title(std::string(KTMT("Dedicated GPU memory")) + "   " + fmt_bytes(g->dedicated_used_bytes) + " / " + fmt_bytes(g->dedicated_total_bytes));
         chart.set_series_immediate({
-            ktui::ChartSeries("专用 GPU 内存", pad_history_60(g->dedicated_mem_history))
+            ktui::ChartSeries(KTMT("Dedicated GPU memory"), pad_history_60(g->dedicated_mem_history))
                 .color(color_hex(kGpuColor))
                 .stroke_width(1.1f)
                 .fill_area(true)
         });
     } else {
-        chart.set_title("共享 GPU 内存   " + fmt_bytes(g->shared_used_bytes) + " / " + fmt_bytes(g->shared_total_bytes));
+        chart.set_title(std::string(KTMT("Shared GPU memory")) + "   " + fmt_bytes(g->shared_used_bytes) + " / " + fmt_bytes(g->shared_total_bytes));
         chart.set_series_immediate({
-            ktui::ChartSeries("共享 GPU 内存", pad_history_60(g->shared_mem_history))
+            ktui::ChartSeries(KTMT("Shared GPU memory"), pad_history_60(g->shared_mem_history))
                 .color(color_hex(kCpuColor))
                 .stroke_width(1.1f)
                 .fill_area(true)
@@ -461,7 +461,7 @@ void paint_cpu_logical_grid(UiAppState& state, ktui::PaintContext& ctx, ktui::Ve
     const auto& theme = ktui::ThemeContext::current();
     const ktui::Color muted = theme.colors.text_secondary;
 
-    std::string top_l = "60 秒内的利用率 %";
+    std::string top_l = KTMT("Utilization % over 60 s");
     if (cpu.p_cores > 0 && cpu.e_cores > 0) {
         top_l += "  (" + std::to_string(cpu.p_cores) + "P + " + std::to_string(cpu.e_cores) + "E)";
     }
@@ -502,7 +502,7 @@ void paint_memory_composition_bar(UiAppState& state, ktui::PaintContext& ctx, kt
     if (!state.snapshot || sz.x < 40.0f || sz.y < 24.0f) return;
     const auto& mem = state.snapshot->performance.memory;
     const auto& theme = ktui::ThemeContext::current();
-    ctx.draw_text("内存组合", ktui::PointF{0.0f, 0.0f}, 11.5f, theme.colors.text_secondary);
+    ctx.draw_text(KTMT("Memory composition"), ktui::PointF{0.0f, 0.0f}, 11.5f, theme.colors.text_secondary);
 
     const ktui::Rect bar = ktui::Rect::from_xywh(0.0f, 18.0f, sz.x, std::max(18.0f, sz.y - 20.0f));
     const double total = static_cast<double>(std::max<uint64_t>(1, mem.total_physical_bytes));
@@ -551,98 +551,98 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
     char buf[96]{};
     if (sel == "cpu") {
         std::snprintf(buf, sizeof(buf), "%.0f%%", perf.cpu.total_utilization);
-        draw_kpi(0.0f, 0.0f, "利用率", buf);
+        draw_kpi(0.0f, 0.0f, KTMT("Utilization"), buf);
         std::snprintf(buf, sizeof(buf), "%.2f GHz", perf.cpu.current_speed_ghz);
-        draw_kpi(76.0f, 0.0f, "速度", buf);
+        draw_kpi(76.0f, 0.0f, KTMT("Speed"), buf);
 
-        draw_kpi(0.0f, 52.0f, "进程", std::to_string(perf.cpu.process_count));
-        draw_kpi(76.0f, 52.0f, "线程", std::to_string(perf.cpu.thread_count));
-        draw_kpi(152.0f, 52.0f, "句柄", std::to_string(perf.cpu.handle_count));
-        draw_kpi(0.0f, 104.0f, "正常运行时间", fmt_uptime(perf.cpu.uptime_seconds));
+        draw_kpi(0.0f, 52.0f, KTMT("Processes"), std::to_string(perf.cpu.process_count));
+        draw_kpi(76.0f, 52.0f, KTMT("Threads"), std::to_string(perf.cpu.thread_count));
+        draw_kpi(152.0f, 52.0f, KTMT("Handles"), std::to_string(perf.cpu.handle_count));
+        draw_kpi(0.0f, 104.0f, KTMT("Uptime"), fmt_uptime(perf.cpu.uptime_seconds));
 
         std::snprintf(buf, sizeof(buf), "%.2f GHz", perf.cpu.base_speed_ghz);
-        draw_spec(0, "基准速度:", buf);
-        draw_spec(1, "插槽:", std::to_string(perf.cpu.sockets));
+        draw_spec(0, KTMT("Base speed:"), buf);
+        draw_spec(1, KTMT("Sockets:"), std::to_string(perf.cpu.sockets));
         std::string cores_str = std::to_string(perf.cpu.physical_cores);
         if (perf.cpu.p_cores > 0 && perf.cpu.e_cores > 0) {
             cores_str += " (" + std::to_string(perf.cpu.p_cores) + "P + " + std::to_string(perf.cpu.e_cores) + "E)";
         }
-        draw_spec(2, "内核:", cores_str);
-        draw_spec(3, "逻辑处理器:", std::to_string(perf.cpu.logical_processors));
-        draw_spec(4, "虚拟化:", perf.cpu.virtualization_enabled ? "已启用" : "已禁用");
-        draw_spec(5, "L1 缓存:", fmt_bytes(perf.cpu.l1_cache_bytes));
-        draw_spec(6, "L2 缓存:", fmt_bytes(perf.cpu.l2_cache_bytes));
-        draw_spec(7, "L3 缓存:", fmt_bytes(perf.cpu.l3_cache_bytes));
+        draw_spec(2, KTMT("Cores:"), cores_str);
+        draw_spec(3, KTMT("Logical processors:"), std::to_string(perf.cpu.logical_processors));
+        draw_spec(4, KTMT("Virtualization:"), perf.cpu.virtualization_enabled ? KTMT("Enabled") : KTMT("Disabled"));
+        draw_spec(5, KTMT("L1 cache:"), fmt_bytes(perf.cpu.l1_cache_bytes));
+        draw_spec(6, KTMT("L2 cache:"), fmt_bytes(perf.cpu.l2_cache_bytes));
+        draw_spec(7, KTMT("L3 cache:"), fmt_bytes(perf.cpu.l3_cache_bytes));
     } else if (sel == "mem") {
-        draw_kpi(0.0f, 0.0f, "使用中", fmt_bytes(perf.memory.in_use_bytes));
-        draw_kpi(118.0f, 0.0f, "可用", fmt_bytes(perf.memory.available_bytes));
-        draw_kpi(0.0f, 52.0f, "已提交", fmt_bytes(perf.memory.committed_bytes) + "/" + fmt_bytes(perf.memory.commit_limit_bytes));
-        draw_kpi(0.0f, 104.0f, "已缓存", fmt_bytes(perf.memory.cached_bytes));
-        draw_kpi(118.0f, 104.0f, "分页缓冲池", fmt_bytes(perf.memory.paged_pool_bytes));
+        draw_kpi(0.0f, 0.0f, KTMT("In use"), fmt_bytes(perf.memory.in_use_bytes));
+        draw_kpi(118.0f, 0.0f, KTMT("Available"), fmt_bytes(perf.memory.available_bytes));
+        draw_kpi(0.0f, 52.0f, KTMT("Committed"), fmt_bytes(perf.memory.committed_bytes) + "/" + fmt_bytes(perf.memory.commit_limit_bytes));
+        draw_kpi(0.0f, 104.0f, KTMT("Cached"), fmt_bytes(perf.memory.cached_bytes));
+        draw_kpi(118.0f, 104.0f, KTMT("Paged pool"), fmt_bytes(perf.memory.paged_pool_bytes));
 
-        draw_spec(0, "速度:", std::to_string(perf.memory.speed_mts) + " MT/s");
-        draw_spec(1, "已使用插槽:", std::to_string(perf.memory.slots_used) + " / " + std::to_string(perf.memory.slots_total));
-        draw_spec(2, "外形规格:", perf.memory.form_factor);
-        draw_spec(3, "为硬件保留:", fmt_bytes(perf.memory.hardware_reserved_bytes));
-        draw_spec(4, "非分页缓冲池:", fmt_bytes(perf.memory.non_paged_pool_bytes));
-        draw_spec(5, "已修改:", fmt_bytes(perf.memory.modified_bytes));
+        draw_spec(0, KTMT("Speed:"), std::to_string(perf.memory.speed_mts) + " MT/s");
+        draw_spec(1, KTMT("Slots used:"), std::to_string(perf.memory.slots_used) + " / " + std::to_string(perf.memory.slots_total));
+        draw_spec(2, KTMT("Form factor:"), perf.memory.form_factor);
+        draw_spec(3, KTMT("Hardware reserved:"), fmt_bytes(perf.memory.hardware_reserved_bytes));
+        draw_spec(4, KTMT("Non-paged pool:"), fmt_bytes(perf.memory.non_paged_pool_bytes));
+        draw_spec(5, KTMT("Modified:"), fmt_bytes(perf.memory.modified_bytes));
     } else if (sel == "battery") {
         const auto& b = perf.battery;
-        draw_kpi(0.0f, 0.0f, "当前电量", std::to_string(b.charge_percent) + "%");
+        draw_kpi(0.0f, 0.0f, KTMT("Current charge"), std::to_string(b.charge_percent) + "%");
         std::snprintf(buf, sizeof(buf), "%.1f W", std::abs(b.power_watts));
-        draw_kpi(108.0f, 0.0f, b.is_charging ? "充电功率" : "放电功率", buf);
+        draw_kpi(108.0f, 0.0f, b.is_charging ? KTMT("Charge rate") : KTMT("Discharge rate"), buf);
         std::snprintf(buf, sizeof(buf), "%.1f%%", b.health_percent);
-        draw_kpi(0.0f, 52.0f, "电池健康度", buf);
+        draw_kpi(0.0f, 52.0f, KTMT("Battery health"), buf);
         std::snprintf(buf, sizeof(buf), "%.2f V", b.voltage_v);
-        draw_kpi(108.0f, 52.0f, "当前电压", buf);
-        draw_kpi(0.0f, 104.0f, "预计剩余时间", b.estimated_remaining_sec > 0 ? fmt_uptime(b.estimated_remaining_sec) : (b.ac_online ? "已接通电源" : "计算中"));
+        draw_kpi(108.0f, 52.0f, KTMT("Current voltage"), buf);
+        draw_kpi(0.0f, 104.0f, KTMT("Estimated time remaining"), b.estimated_remaining_sec > 0 ? fmt_uptime(b.estimated_remaining_sec) : (b.ac_online ? KTMT("Plugged in") : KTMT("Calculating")));
 
-        draw_spec(0, "电源状态:", b.is_charging ? "充电中" : (b.ac_online ? "已充满 / 外接电源" : "电池供电"));
-        draw_spec(1, "设计容量:", std::to_string(b.design_capacity_mwh) + " mWh");
-        draw_spec(2, "满充容量:", std::to_string(b.full_charged_capacity_mwh) + " mWh");
-        draw_spec(3, "剩余容量:", std::to_string(b.remaining_capacity_mwh) + " mWh");
-        draw_spec(4, "循环次数:", b.cycle_count > 0 ? std::to_string(b.cycle_count) : "-");
+        draw_spec(0, KTMT("Power status:"), b.is_charging ? KTMT("Charging") : (b.ac_online ? KTMT("Full / AC power") : KTMT("On battery")));
+        draw_spec(1, KTMT("Design capacity:"), std::to_string(b.design_capacity_mwh) + " mWh");
+        draw_spec(2, KTMT("Full charge capacity:"), std::to_string(b.full_charged_capacity_mwh) + " mWh");
+        draw_spec(3, KTMT("Remaining capacity:"), std::to_string(b.remaining_capacity_mwh) + " mWh");
+        draw_spec(4, KTMT("Cycle count:"), b.cycle_count > 0 ? std::to_string(b.cycle_count) : "-");
     } else if (sel.rfind("disk:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
         if (idx < perf.disks.size()) {
             const auto& d = perf.disks[idx];
             std::snprintf(buf, sizeof(buf), "%.0f%%", d.active_time_percent);
-            draw_kpi(0.0f, 0.0f, "活动时间", buf);
-            std::snprintf(buf, sizeof(buf), "%.1f 毫秒", d.avg_response_time_ms);
-            draw_kpi(100.0f, 0.0f, "平均响应时间", buf);
-            draw_kpi(0.0f, 52.0f, "读取速度", fmt_rate_mb(d.read_bytes_per_sec));
-            draw_kpi(120.0f, 52.0f, "写入速度", fmt_rate_mb(d.write_bytes_per_sec));
+            draw_kpi(0.0f, 0.0f, KTMT("Active time"), buf);
+            std::snprintf(buf, sizeof(buf), KTMT("%.1f ms"), d.avg_response_time_ms);
+            draw_kpi(100.0f, 0.0f, KTMT("Average response time"), buf);
+            draw_kpi(0.0f, 52.0f, KTMT("Read speed"), fmt_rate_mb(d.read_bytes_per_sec));
+            draw_kpi(120.0f, 52.0f, KTMT("Write speed"), fmt_rate_mb(d.write_bytes_per_sec));
             if (d.temperature_c >= 0.0) {
                 std::snprintf(buf, sizeof(buf), "%.0f °C", d.temperature_c);
-                draw_kpi(0.0f, 104.0f, "磁盘温度", buf);
+                draw_kpi(0.0f, 104.0f, KTMT("Disk temperature"), buf);
             }
 
-            draw_spec(0, "容量:", fmt_bytes(d.capacity_bytes));
-            draw_spec(1, "已格式化:", fmt_bytes(d.formatted_bytes));
-            draw_spec(2, "系统磁盘:", d.is_system_disk ? "是" : "否");
-            draw_spec(3, "页面文件:", d.has_page_file ? "是" : "否");
-            draw_spec(4, "类型:", media_type_label(d.media_type));
-            draw_spec(5, "SMART 状态:", d.smart_healthy ? "健康" : "警告");
+            draw_spec(0, KTMT("Capacity:"), fmt_bytes(d.capacity_bytes));
+            draw_spec(1, KTMT("Formatted:"), fmt_bytes(d.formatted_bytes));
+            draw_spec(2, KTMT("System disk:"), d.is_system_disk ? KTMT("Yes") : KTMT("No"));
+            draw_spec(3, KTMT("Page file:"), d.has_page_file ? KTMT("Yes") : KTMT("No"));
+            draw_spec(4, KTMT("Type:"), media_type_label(d.media_type));
+            draw_spec(5, KTMT("SMART status:"), d.smart_healthy ? KTMT("Healthy") : KTMT("Warning"));
         }
     } else if (sel.rfind("net:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
         if (idx < perf.networks.size()) {
             const auto& n = perf.networks[idx];
-            draw_kpi(0.0f, 0.0f, "发送", fmt_net_mbps(n.send_bps));
-            draw_kpi(120.0f, 0.0f, "接收", fmt_net_mbps(n.recv_bps));
+            draw_kpi(0.0f, 0.0f, KTMT("Send"), fmt_net_mbps(n.send_bps));
+            draw_kpi(120.0f, 0.0f, KTMT("Receive"), fmt_net_mbps(n.recv_bps));
 
             int r = 0;
-            draw_spec(r++, "适配器名称:", n.name.empty() ? "-" : n.name);
+            draw_spec(r++, KTMT("Adapter name:"), n.name.empty() ? "-" : n.name);
             if (!n.ssid.empty()) {
                 draw_spec(r++, "SSID:", n.ssid);
             }
-            draw_spec(r++, "连接类型:", n.connection_type);
-            draw_spec(r++, "链路速度:", fmt_net_mbps(static_cast<double>(n.link_speed_bps)));
-            draw_spec(r++, "IPv4 地址:", n.ipv4_address.empty() ? "-" : n.ipv4_address);
-            draw_spec(r++, "IPv6 地址:", n.ipv6_address.empty() ? "-" : n.ipv6_address);
+            draw_spec(r++, KTMT("Connection type:"), n.connection_type);
+            draw_spec(r++, KTMT("Link speed:"), fmt_net_mbps(static_cast<double>(n.link_speed_bps)));
+            draw_spec(r++, KTMT("IPv4 address:"), n.ipv4_address.empty() ? "-" : n.ipv4_address);
+            draw_spec(r++, KTMT("IPv6 address:"), n.ipv6_address.empty() ? "-" : n.ipv6_address);
             if (!n.ssid.empty() || n.signal_strength > 0) {
                 const float sy = static_cast<float>(r) * 20.0f;
-                ctx.draw_text("信号强度:", ktui::PointF{right_x, sy}, 12.0f, muted);
+                ctx.draw_text(KTMT("Signal strength:"), ktui::PointF{right_x, sy}, 12.0f, muted);
                 const int bars = static_cast<int>(std::clamp((n.signal_strength + 19u) / 20u, 0u, 5u));
                 const ktui::Color bar_on = color_hex(kNetColor);
                 const ktui::Color bar_off = theme.is_dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.16f}
@@ -659,50 +659,50 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
         }
     } else if (const auto* g = current_gpu(state)) {
         std::snprintf(buf, sizeof(buf), "%.0f%%", g->overall_utilization);
-        draw_kpi(0.0f, 0.0f, "利用率", buf);
+        draw_kpi(0.0f, 0.0f, KTMT("Utilization"), buf);
 
         if (g->temperature_c >= 0.0) {
             std::snprintf(buf, sizeof(buf), "%.0f °C", g->temperature_c);
-            draw_kpi(82.0f, 0.0f, "GPU 温度", buf);
+            draw_kpi(82.0f, 0.0f, KTMT("GPU temperature"), buf);
         } else {
-            draw_kpi(82.0f, 0.0f, "GPU 温度", "无");
+            draw_kpi(82.0f, 0.0f, KTMT("GPU temperature"), KTMT("None"));
         }
 
         if (g->power_watts >= 0.0) {
             std::snprintf(buf, sizeof(buf), "%.1f W", g->power_watts);
-            draw_kpi(168.0f, 0.0f, "功耗", buf);
+            draw_kpi(168.0f, 0.0f, KTMT("Power"), buf);
         }
 
         if (g->core_clock_mhz > 0) {
-            draw_kpi(0.0f, 52.0f, "核心频率", std::to_string(g->core_clock_mhz) + " MHz");
+            draw_kpi(0.0f, 52.0f, KTMT("Core clock"), std::to_string(g->core_clock_mhz) + " MHz");
             if (g->mem_clock_mhz > 0) {
-                draw_kpi(125.0f, 52.0f, "显存频率", std::to_string(g->mem_clock_mhz) + " MHz");
+                draw_kpi(125.0f, 52.0f, KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz");
             }
         } else if (g->mem_clock_mhz > 0) {
-            draw_kpi(0.0f, 52.0f, "显存频率", std::to_string(g->mem_clock_mhz) + " MHz");
+            draw_kpi(0.0f, 52.0f, KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz");
         } else {
-            draw_kpi(0.0f, 52.0f, "专用 GPU 内存", fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes));
+            draw_kpi(0.0f, 52.0f, KTMT("Dedicated GPU memory"), fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes));
         }
-        draw_kpi(0.0f, 104.0f, "专用 / 共享显存",
+        draw_kpi(0.0f, 104.0f, KTMT("Dedicated / shared VRAM"),
                  fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes) +
                  "  |  " + fmt_bytes(g->shared_used_bytes) + "/" + fmt_bytes(g->shared_total_bytes));
 
         int r = 0;
-        draw_spec(r++, "驱动程序版本:", g->driver_version.empty() ? "-" : g->driver_version);
-        if (!g->driver_date.empty()) draw_spec(r++, "驱动程序日期:", g->driver_date);
-        draw_spec(r++, "DirectX 版本:", g->directx_version.empty() ? "DirectX 12" : g->directx_version);
-        if (!g->physical_location.empty()) draw_spec(r++, "物理位置:", g->physical_location);
-        if (!g->power_source.empty()) draw_spec(r++, "功耗来源:", g->power_source);
+        draw_spec(r++, KTMT("Driver version:"), g->driver_version.empty() ? "-" : g->driver_version);
+        if (!g->driver_date.empty()) draw_spec(r++, KTMT("Driver date:"), g->driver_date);
+        draw_spec(r++, KTMT("DirectX version:"), g->directx_version.empty() ? "DirectX 12" : g->directx_version);
+        if (!g->physical_location.empty()) draw_spec(r++, KTMT("Physical location:"), g->physical_location);
+        if (!g->power_source.empty()) draw_spec(r++, KTMT("Power source:"), g->power_source);
         if (g->power_limit_watts > 0.0) {
             std::snprintf(buf, sizeof(buf), "%.0f W", g->power_limit_watts);
-            draw_spec(r++, "功耗上限:", buf);
+            draw_spec(r++, KTMT("Power limit:"), buf);
         }
         if (g->max_temp_c > 0.0) {
             std::snprintf(buf, sizeof(buf), "%.0f °C", g->max_temp_c);
-            draw_spec(r++, "最高温度:", buf);
+            draw_spec(r++, KTMT("Max temperature:"), buf);
         }
         if (g->max_core_clock_mhz > 0) {
-            draw_spec(r++, "最高核心频率:", std::to_string(g->max_core_clock_mhz) + " MHz");
+            draw_spec(r++, KTMT("Max core clock:"), std::to_string(g->max_core_clock_mhz) + " MHz");
         }
     }
 }
@@ -816,19 +816,19 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             const int sm = state.perf_summary_mode.get();
             const int sp = state.update_speed_idx.get();
             return {
-                ktui::MenuFlyoutItem("摘要视图 (左侧列表)")
+                ktui::MenuFlyoutItem(KTMT("Summary view (left list)"))
                     .is_checkable(true)
                     .checked(sm == 1)
                     .on_click([&state]() { toggle_perf_summary_view(state, 1); }),
-                ktui::MenuFlyoutItem("图形摘要视图 (右侧图表)")
+                ktui::MenuFlyoutItem(KTMT("Graph summary view (right chart)"))
                     .is_checkable(true)
                     .checked(sm == 2)
                     .on_click([&state]() { toggle_perf_summary_view(state, 2); }),
-                ktui::MenuFlyoutItem("更新速度").sub_items({
-                    ktui::MenuFlyoutItem("高 (0.5 秒)").radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
-                    ktui::MenuFlyoutItem("标准 (1 秒)").radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
-                    ktui::MenuFlyoutItem("低 (2 秒)").radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
-                    ktui::MenuFlyoutItem("已暂停 (Space)").radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
+                ktui::MenuFlyoutItem(KTMT("Update speed")).sub_items({
+                    ktui::MenuFlyoutItem(KTMT("High (0.5 s)")).radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
+                    ktui::MenuFlyoutItem(KTMT("Normal (1 s)")).radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
+                    ktui::MenuFlyoutItem(KTMT("Low (2 s)")).radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
+                    ktui::MenuFlyoutItem(KTMT("Paused (Space)")).radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
                 })
             };
         });
@@ -859,7 +859,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             nullptr));
 
         sidebar_items.push_back(make_device_card(
-            "mem", "内存", kMemColor,
+            "mem", KTMT("Memory"), kMemColor,
             [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.memory.history); },
             [](const ktm::PerformanceSnapshot& p) {
                 char b[64]{};
@@ -907,7 +907,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     },
                     [i](const ktm::PerformanceSnapshot& p) -> std::string {
                         if (i >= p.networks.size()) return "";
-                        return "收 " + fmt_net_mbps(p.networks[i].recv_bps) + " 发 " + fmt_net_mbps(p.networks[i].send_bps);
+                        return KTMT("Recv ") + fmt_net_mbps(p.networks[i].recv_bps) + KTMT(" send ") + fmt_net_mbps(p.networks[i].send_bps);
                     }));
             }
             if (shown_nets == 0 && !perf.networks.empty()) {
@@ -919,7 +919,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     [](const ktm::PerformanceSnapshot& p) -> std::string {
                         return !p.networks.empty() ? p.networks[0].description : "";
                     },
-                    [](const ktm::PerformanceSnapshot&) -> std::string { return "未连接"; }));
+                    [](const ktm::PerformanceSnapshot&) -> std::string { return KTMT("Not connected"); }));
             }
             for (size_t i = 0; i < perf.gpus.size(); ++i) {
                 sidebar_items.push_back(make_device_card(
@@ -946,11 +946,11 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             }
             if (perf.battery.present) {
                 sidebar_items.push_back(make_device_card(
-                    "battery", "电池", kBatteryColor,
+                    "battery", KTMT("Battery"), kBatteryColor,
                     [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.battery.charge_history); },
                     [](const ktm::PerformanceSnapshot& p) {
                         std::string s = std::to_string(p.battery.charge_percent) + "% ";
-                        s += p.battery.is_charging ? "充电中" : (p.battery.ac_online ? "已充满" : "放电中");
+                        s += p.battery.is_charging ? KTMT("Charging") : (p.battery.ac_online ? KTMT("Full") : KTMT("Discharging"));
                         return s;
                     },
                     nullptr));
@@ -1031,19 +1031,19 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                                 }));
                     }
                     if (!eng_items.empty()) {
-                        items.push_back(ktui::MenuFlyoutItem("切换此槽位引擎").sub_items(std::move(eng_items)));
+                        items.push_back(ktui::MenuFlyoutItem(KTMT("Switch engine for this slot")).sub_items(std::move(eng_items)));
                         items.push_back(ktui::MenuFlyoutItem::separator());
                     }
                 }
                 const int vm = state.gpu_view_mode.get();
-                items.push_back(ktui::MenuFlyoutItem("引擎视图模式").sub_items({
-                    ktui::MenuFlyoutItem("网格 (全部引擎)").radio(true).checked(vm == 0).on_click([&state]() { state.gpu_view_mode.set(0); }),
-                    ktui::MenuFlyoutItem("焦点 (单引擎大图)").radio(true).checked(vm == 1).on_click([&state]() { state.gpu_view_mode.set(1); }),
-                    ktui::MenuFlyoutItem("列表 (全部引擎条形图)").radio(true).checked(vm == 2).on_click([&state]() { state.gpu_view_mode.set(2); })
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Engine view mode")).sub_items({
+                    ktui::MenuFlyoutItem(KTMT("Grid (all engines)")).radio(true).checked(vm == 0).on_click([&state]() { state.gpu_view_mode.set(0); }),
+                    ktui::MenuFlyoutItem(KTMT("Focus (single engine)")).radio(true).checked(vm == 1).on_click([&state]() { state.gpu_view_mode.set(1); }),
+                    ktui::MenuFlyoutItem(KTMT("List (all engines)")).radio(true).checked(vm == 2).on_click([&state]() { state.gpu_view_mode.set(2); })
                 }));
                 items.push_back(ktui::MenuFlyoutItem::separator());
-                items.push_back(ktui::MenuFlyoutItem("打开资源监视器").on_click([]() {
-                    notify_status("打开资源监视器", ktm::SystemController::open_resource_monitor());
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Open Resource Monitor")).on_click([]() {
+                    notify_status(KTMT("Open Resource Monitor"), ktm::SystemController::open_resource_monitor());
                 }));
                 return items;
             })
@@ -1053,7 +1053,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     // Layer 1: Single built-in Chart with 24 FPS smooth scrolling (CPU overall, Disk, Network, Battery)
     auto layer_single_chart = ktui::Visibility {
         ktui::Chart(ktui::ChartType::Waveform)
-            .title("% 利用率 (60 秒)")
+            .title(KTMT("% utilization (60 s)"))
             .height(-1.0f)
             .y_range(0.0f, 100.0f)
             .show_grid(true)
@@ -1106,7 +1106,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
 
         std::vector<ktui::ChartSeries> series;
         series.push_back(
-            ktui::ChartSeries("总利用率")
+            ktui::ChartSeries(KTMT("Total utilization"))
                 .color(color_hex(kCpuColor))
                 .stroke_width(1.0f)
                 .fill_area(true)
@@ -1115,7 +1115,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
 
         if (state.cpu_show_kernel_times.get() && core_idx < cpu.per_core_kernel_history.size()) {
             series.push_back(
-                ktui::ChartSeries("内核时间")
+                ktui::ChartSeries(KTMT("Kernel time"))
                     .color(ktui::Color{0.92f, 0.34f, 0.24f, 0.92f})
                     .stroke_width(1.1f)
                     .dashed(true)
@@ -1193,7 +1193,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         ktui::VStack {
             ktui::Expanded {
                 ktui::Chart(ktui::ChartType::Waveform)
-                    .title("内存使用")
+                    .title(KTMT("Memory usage"))
                     .height(-1.0f)
                     .y_range(0.0f, 100.0f)
                     .show_grid(true)
@@ -1237,7 +1237,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         ktui::VStack {
             ktui::Expanded {
                 ktui::Chart(ktui::ChartType::Waveform)
-                    .title("活动时间 % (60 秒)")
+                    .title(KTMT("Active time % (60 s)"))
                     .height(-1.0f)
                     .y_range(0.0f, 100.0f)
                     .show_grid(true)
@@ -1259,7 +1259,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     })
             },
             ktui::Chart(ktui::ChartType::Waveform)
-                .title("磁盘传输速率")
+                .title(KTMT("Disk transfer rate"))
                 .height(96.0f)
                 .y_range(0.0f, 100.0f)
                 .show_grid(false)
@@ -1363,7 +1363,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 }.fit(ktui::StackFit::Expand)
             },
             ktui::Chart(ktui::ChartType::Waveform)
-                .title("专用 GPU 内存")
+                .title(KTMT("Dedicated GPU memory"))
                 .height(74.0f)
                 .y_range(0.0f, 100.0f)
                 .show_grid(false)
@@ -1385,7 +1385,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     sync_gpu_mem_single_chart(ch, state, true);
                 }),
             ktui::Chart(ktui::ChartType::Waveform)
-                .title("共享 GPU 内存")
+                .title(KTMT("Shared GPU memory"))
                 .height(74.0f)
                 .y_range(0.0f, 100.0f)
                 .show_grid(false)
@@ -1497,19 +1497,19 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             const bool lc = state.cpu_show_logical_cores.get();
             const bool kt = state.cpu_show_kernel_times.get();
             items.push_back(
-                ktui::MenuFlyoutItem("将图形更改为")
+                ktui::MenuFlyoutItem(KTMT("Change graph to"))
                     .sub_items({
-                        ktui::MenuFlyoutItem("总体利用率")
+                        ktui::MenuFlyoutItem(KTMT("Overall utilization"))
                             .radio(true)
                             .checked(!lc)
                             .on_click([&state]() { state.cpu_show_logical_cores.set(false); }),
-                        ktui::MenuFlyoutItem("逻辑处理器")
+                        ktui::MenuFlyoutItem(KTMT("Logical processors"))
                             .radio(true)
                             .checked(lc)
                             .on_click([&state]() { state.cpu_show_logical_cores.set(true); })
                     }));
             items.push_back(
-                ktui::MenuFlyoutItem("显示内核时间")
+                ktui::MenuFlyoutItem(KTMT("Show kernel time"))
                     .is_checkable(true)
                     .checked(kt)
                     .on_click([&state, kt]() {
@@ -1519,11 +1519,11 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         } else if (const auto* g = current_gpu(state)) {
             const int vm = state.gpu_view_mode.get();
             items.push_back(
-                ktui::MenuFlyoutItem("引擎视图模式")
+                ktui::MenuFlyoutItem(KTMT("Engine view mode"))
                     .sub_items({
-                        ktui::MenuFlyoutItem("网格 (全部 8 槽位)").radio(true).checked(vm == 0).on_click([&state]() { state.gpu_view_mode.set(0); }),
-                        ktui::MenuFlyoutItem("焦点 (单引擎大图)").radio(true).checked(vm == 1).on_click([&state]() { state.gpu_view_mode.set(1); }),
-                        ktui::MenuFlyoutItem("列表 (全部引擎条形图)").radio(true).checked(vm == 2).on_click([&state]() { state.gpu_view_mode.set(2); })
+                        ktui::MenuFlyoutItem(KTMT("Grid (all 8 slots)")).radio(true).checked(vm == 0).on_click([&state]() { state.gpu_view_mode.set(0); }),
+                        ktui::MenuFlyoutItem(KTMT("Focus (single engine)")).radio(true).checked(vm == 1).on_click([&state]() { state.gpu_view_mode.set(1); }),
+                        ktui::MenuFlyoutItem(KTMT("List (all engines)")).radio(true).checked(vm == 2).on_click([&state]() { state.gpu_view_mode.set(2); })
                     }));
             if (!g->engines.empty()) {
                 std::vector<ktui::MenuFlyoutItem> focus_items;
@@ -1539,13 +1539,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                                 state.gpu_view_mode.set(1);
                             }));
                 }
-                items.push_back(ktui::MenuFlyoutItem("聚焦引擎").sub_items(std::move(focus_items)));
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Focus engine")).sub_items(std::move(focus_items)));
             }
             items.push_back(ktui::MenuFlyoutItem::separator());
         }
 
         items.push_back(
-            ktui::MenuFlyoutItem("复制")
+            ktui::MenuFlyoutItem(KTMT("Copy"))
                 .on_click([&state]() {
                     if (!state.snapshot) return;
                     const auto& perf = state.snapshot->performance;
@@ -1572,27 +1572,27 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         const int sm = state.perf_summary_mode.get();
         const int sp = state.update_speed_idx.get();
         items.push_back(
-            ktui::MenuFlyoutItem("图形摘要视图 (右侧图表)")
+            ktui::MenuFlyoutItem(KTMT("Graph summary view (right chart)"))
                 .is_checkable(true)
                 .checked(sm == 2)
                 .on_click([&state]() { toggle_perf_summary_view(state, 2); }));
         items.push_back(
-            ktui::MenuFlyoutItem("摘要视图 (左侧列表)")
+            ktui::MenuFlyoutItem(KTMT("Summary view (left list)"))
                 .is_checkable(true)
                 .checked(sm == 1)
                 .on_click([&state]() { toggle_perf_summary_view(state, 1); }));
         items.push_back(
-            ktui::MenuFlyoutItem("更新速度").sub_items({
-                ktui::MenuFlyoutItem("高 (0.5 秒)").radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
-                ktui::MenuFlyoutItem("标准 (1 秒)").radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
-                ktui::MenuFlyoutItem("低 (2 秒)").radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
-                ktui::MenuFlyoutItem("已暂停 (Space)").radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
+            ktui::MenuFlyoutItem(KTMT("Update speed")).sub_items({
+                ktui::MenuFlyoutItem(KTMT("High (0.5 s)")).radio(true).checked(sp == 0).on_click([&state]() { apply_update_speed(state, 0); }),
+                ktui::MenuFlyoutItem(KTMT("Normal (1 s)")).radio(true).checked(sp == 1).on_click([&state]() { apply_update_speed(state, 1); }),
+                ktui::MenuFlyoutItem(KTMT("Low (2 s)")).radio(true).checked(sp == 2).on_click([&state]() { apply_update_speed(state, 2); }),
+                ktui::MenuFlyoutItem(KTMT("Paused (Space)")).radio(true).checked(sp == 3).on_click([&state]() { apply_update_speed(state, 3); })
             }));
         items.push_back(ktui::MenuFlyoutItem::separator());
         items.push_back(
-            ktui::MenuFlyoutItem("打开资源监视器")
+            ktui::MenuFlyoutItem(KTMT("Open Resource Monitor"))
                 .on_click([]() {
-                    notify_status("打开资源监视器", ktm::SystemController::open_resource_monitor());
+                    notify_status(KTMT("Open Resource Monitor"), ktm::SystemController::open_resource_monitor());
                 }));
         return items;
     });

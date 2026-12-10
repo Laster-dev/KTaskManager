@@ -1,0 +1,18 @@
+# clangd 配置：让 clangd 使用 CMake 导出的编译数据库，并补齐 MSVC / Windows SDK 系统头路径。
+#
+# 背景：本机 clangd 由 msys2 提供（D:/SDK/msys2/ucrt64/bin/clangd.exe），
+# 它无法自动探测 D:\SDK\VS\18C 下自定义安装的 MSVC 头文件，因此这里显式注入。
+# 若升级 Visual Studio 或 Windows SDK，请同步更新下面的版本号。
+CompileFlags:
+  # compile_commands.json 由 `cmake -B build/clangd -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` 生成
+  CompilationDatabase: build/clangd
+  Add:
+    - -imsvcD:/SDK/VS/18C/VC/Tools/MSVC/14.52.37025/include
+    - -imsvcD:/SDK/VS/18C/VC/Auxiliary/VS/include
+    - -imsvcC:/Program Files (x86)/Windows Kits/10/include/10.0.26100.0/ucrt
+    - -imsvcC:/Program Files (x86)/Windows Kits/10/include/10.0.26100.0/um
+    - -imsvcC:/Program Files (x86)/Windows Kits/10/include/10.0.26100.0/shared
+    - -imsvcC:/Program Files (x86)/Windows Kits/10/include/10.0.26100.0/winrt
+    - -imsvcC:/Program Files (x86)/Windows Kits/10/include/10.0.26100.0/cppwinrt
+    # 与 MSVC 14.52 对齐，避免 MSVC 头里的 _MSC_VER 分支走错
+    - -fms-compatibility-version=19.52.37029

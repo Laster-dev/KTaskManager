@@ -185,6 +185,7 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.backdrop_idx = std::clamp(get_int("backdrop_idx", cfg.backdrop_idx), 0, 2);
     cfg.update_speed_idx = std::clamp(get_int("update_speed_idx", cfg.update_speed_idx), 0, 3);
     cfg.byte_unit_idx = std::clamp(get_int("byte_unit_idx", cfg.byte_unit_idx), 0, 1);
+    cfg.language_idx = std::clamp(get_int("language_idx", cfg.language_idx), 0, 8);
     cfg.default_page = get_str("default_page", cfg.default_page);
 
     cfg.always_on_top = get_bool("always_on_top", cfg.always_on_top);
@@ -245,6 +246,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("backdrop_idx", std::to_string(cfg.backdrop_idx));
     put("update_speed_idx", std::to_string(cfg.update_speed_idx));
     put("byte_unit_idx", std::to_string(cfg.byte_unit_idx));
+    put("language_idx", std::to_string(cfg.language_idx));
     put("default_page", cfg.default_page);
 
     put("always_on_top", cfg.always_on_top ? "1" : "0");

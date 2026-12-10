@@ -11,6 +11,7 @@ struct AppConfig {
     int backdrop_idx = 0;         // 0=Mica, 1=MicaAlt, 2=Acrylic
     int update_speed_idx = 1;     // 0=High(0.5s), 1=Normal(1s), 2=Low(2s), 3=Paused
     int byte_unit_idx = 0;        // 0=Auto, 1=MB
+    int language_idx = 0;         // 0=跟随系统, 1=English, 2=简体中文, 3=繁體中文, 4=日本語, 5=한국어, 6=Français, 7=Deutsch, 8=Español
     std::string default_page = "processes";
 
     bool always_on_top = false;

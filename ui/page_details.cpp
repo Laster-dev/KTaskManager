@@ -62,46 +62,46 @@ struct DetailColumnDef {
 };
 
 constexpr DetailColumnDef kDetailCols[] = {
-    {DetailColId::Name,              "名称",                    190.0f, false, true},
+    {DetailColId::Name,              "Name",                    190.0f, false, true},
     {DetailColId::Pid,               "PID",                      68.0f, true,  true},
-    {DetailColId::Status,            "状态",                     82.0f, false, true},
-    {DetailColId::UserName,          "用户名",                  135.0f, false, true},
-    {DetailColId::SessionId,         "会话 ID",                  68.0f, true,  false},
-    {DetailColId::ParentPid,         "父 PID",                   72.0f, true,  false},
+    {DetailColId::Status,            "Status",                     82.0f, false, true},
+    {DetailColId::UserName,          "User name",                  135.0f, false, true},
+    {DetailColId::SessionId,         "Session ID",                  68.0f, true,  false},
+    {DetailColId::ParentPid,         "Parent PID",                   72.0f, true,  false},
     {DetailColId::Cpu,               "CPU",                      58.0f, true,  true},
-    {DetailColId::CpuTime,           "CPU 时间",                 92.0f, true,  false},
-    {DetailColId::PrivateWorkingSet, "内存(活动的专用工作集)",  145.0f, true,  true},
-    {DetailColId::WorkingSet,        "工作集(内存)",            112.0f, true,  false},
-    {DetailColId::PeakWorkingSet,    "峰值工作集(内存)",        124.0f, true,  false},
-    {DetailColId::CommitSize,        "提交大小",                104.0f, true,  false},
-    {DetailColId::VirtualSize,       "虚拟大小",                104.0f, true,  false},
-    {DetailColId::PagedPool,         "分页缓冲池",               98.0f, true,  false},
-    {DetailColId::NonPagedPool,      "非分页缓冲池",            104.0f, true,  false},
-    {DetailColId::PageFaults,        "页面错误",                 96.0f, true,  false},
-    {DetailColId::BasePriority,      "基本优先级",               88.0f, false, false},
-    {DetailColId::Handles,           "句柄",                     72.0f, true,  true},
-    {DetailColId::Threads,           "线程",                     64.0f, true,  true},
-    {DetailColId::UserObjects,       "USER 对象",                84.0f, true,  false},
-    {DetailColId::GdiObjects,        "GDI 对象",                 82.0f, true,  false},
-    {DetailColId::IoReadOps,         "I/O 读取",                 92.0f, true,  false},
-    {DetailColId::IoWriteOps,        "I/O 写入",                 92.0f, true,  false},
-    {DetailColId::IoOtherOps,        "I/O 其他",                 92.0f, true,  false},
-    {DetailColId::IoReadBytes,       "I/O 读取字节",            110.0f, true,  false},
-    {DetailColId::IoWriteBytes,      "I/O 写入字节",            110.0f, true,  false},
-    {DetailColId::IoOtherBytes,      "I/O 其他字节",            110.0f, true,  false},
+    {DetailColId::CpuTime,           "CPU time",                 92.0f, true,  false},
+    {DetailColId::PrivateWorkingSet, "Memory (active private working set)",  145.0f, true,  true},
+    {DetailColId::WorkingSet,        "Working set (memory)",            112.0f, true,  false},
+    {DetailColId::PeakWorkingSet,    "Peak working set (memory)",        124.0f, true,  false},
+    {DetailColId::CommitSize,        "Commit size",                104.0f, true,  false},
+    {DetailColId::VirtualSize,       "Virtual size",                104.0f, true,  false},
+    {DetailColId::PagedPool,         "Paged pool",               98.0f, true,  false},
+    {DetailColId::NonPagedPool,      "Non-paged pool",            104.0f, true,  false},
+    {DetailColId::PageFaults,        "Page faults",                 96.0f, true,  false},
+    {DetailColId::BasePriority,      "Base priority",               88.0f, false, false},
+    {DetailColId::Handles,           "Handles",                     72.0f, true,  true},
+    {DetailColId::Threads,           "Threads",                     64.0f, true,  true},
+    {DetailColId::UserObjects,       "USER objects",                84.0f, true,  false},
+    {DetailColId::GdiObjects,        "GDI objects",                 82.0f, true,  false},
+    {DetailColId::IoReadOps,         "I/O reads",                 92.0f, true,  false},
+    {DetailColId::IoWriteOps,        "I/O writes",                 92.0f, true,  false},
+    {DetailColId::IoOtherOps,        "I/O other",                 92.0f, true,  false},
+    {DetailColId::IoReadBytes,       "I/O read bytes",            110.0f, true,  false},
+    {DetailColId::IoWriteBytes,      "I/O write bytes",            110.0f, true,  false},
+    {DetailColId::IoOtherBytes,      "I/O other bytes",            110.0f, true,  false},
     {DetailColId::Gpu,               "GPU",                      68.0f, true,  false},
-    {DetailColId::GpuDedicated,      "专用 GPU 内存",           116.0f, true,  false},
-    {DetailColId::GpuShared,         "共享 GPU 内存",           116.0f, true,  false},
-    {DetailColId::Arch,              "体系结构",                 72.0f, false, true},
-    {DetailColId::Integrity,         "完整性",                   82.0f, false, true},
-    {DetailColId::Elevated,          "已提升",                   68.0f, false, false},
-    {DetailColId::UacVirtualization, "UAC 虚拟化",               90.0f, false, false},
-    {DetailColId::DepEnabled,        "数据执行保护",            100.0f, false, false},
-    {DetailColId::PackageName,       "程序包名称",              220.0f, false, false},
-    {DetailColId::Publisher,         "发布者",                  160.0f, false, false},
-    {DetailColId::ImagePath,         "映像路径名称",            280.0f, false, false},
-    {DetailColId::CommandLine,       "命令行",                  320.0f, false, false},
-    {DetailColId::Description,       "描述",                    200.0f, false, true},
+    {DetailColId::GpuDedicated,      "Dedicated GPU memory",           116.0f, true,  false},
+    {DetailColId::GpuShared,         "Shared GPU memory",           116.0f, true,  false},
+    {DetailColId::Arch,              "Architecture",                 72.0f, false, true},
+    {DetailColId::Integrity,         "Integrity",                   82.0f, false, true},
+    {DetailColId::Elevated,          "Elevated",                   68.0f, false, false},
+    {DetailColId::UacVirtualization, "UAC virtualization",               90.0f, false, false},
+    {DetailColId::DepEnabled,        "Data Execution Prevention",            100.0f, false, false},
+    {DetailColId::PackageName,       "Package name",              220.0f, false, false},
+    {DetailColId::Publisher,         "Publisher",                  160.0f, false, false},
+    {DetailColId::ImagePath,         "Image path name",            280.0f, false, false},
+    {DetailColId::CommandLine,       "Command line",                  320.0f, false, false},
+    {DetailColId::Description,       "Description",                    200.0f, false, true},
 };
 
 constexpr size_t kDetailColCount = sizeof(kDetailCols) / sizeof(kDetailCols[0]);
@@ -140,7 +140,7 @@ std::vector<ktui::DataGridColumn> build_detail_grid_columns(const UiAppState& st
         float w = (idx < state.detail_col_widths.size() && state.detail_col_widths[idx] >= 36.0f)
                       ? state.detail_col_widths[idx]
                       : d.width;
-        ktui::DataGridColumn c(d.title);
+        ktui::DataGridColumn c(KTMT(d.title));
         c.width(w).sortable(true).numeric(d.numeric);
         cols.push_back(std::move(c));
     }
@@ -157,12 +157,12 @@ std::string lower_copy(const std::string& s) {
 
 const char* prio_label(ktm::ProcessPriority p) noexcept {
     switch (p) {
-        case ktm::ProcessPriority::Realtime:    return "实时";
-        case ktm::ProcessPriority::High:        return "高";
-        case ktm::ProcessPriority::AboveNormal: return "高于正常";
-        case ktm::ProcessPriority::Normal:      return "正常";
-        case ktm::ProcessPriority::BelowNormal: return "低于正常";
-        case ktm::ProcessPriority::Idle:        return "低";
+        case ktm::ProcessPriority::Realtime:    return KTMT("Realtime");
+        case ktm::ProcessPriority::High:        return KTMT("High");
+        case ktm::ProcessPriority::AboveNormal: return KTMT("Above normal");
+        case ktm::ProcessPriority::Normal:      return KTMT("Normal");
+        case ktm::ProcessPriority::BelowNormal: return KTMT("Below normal");
+        case ktm::ProcessPriority::Idle:        return KTMT("Low");
         default:                                return "-";
     }
 }
@@ -213,9 +213,9 @@ std::string format_detail_cell(const ktm::ProcessInfo& p, DetailColId id) {
         case DetailColId::GpuShared:         return fmt_bytes(p.gpu_shared_bytes);
         case DetailColId::Arch:              return arch_label(p.arch);
         case DetailColId::Integrity:         return integrity_label(p.integrity);
-        case DetailColId::Elevated:          return p.is_elevated ? "是" : "否";
-        case DetailColId::UacVirtualization: return p.is_uac_virtualized ? "已启用" : "已禁用";
-        case DetailColId::DepEnabled:        return p.dep_enabled ? "已启用" : "已禁用";
+        case DetailColId::Elevated:          return p.is_elevated ? KTMT("Yes") : KTMT("No");
+        case DetailColId::UacVirtualization: return p.is_uac_virtualized ? KTMT("Enabled") : KTMT("Disabled");
+        case DetailColId::DepEnabled:        return p.dep_enabled ? KTMT("Enabled") : KTMT("Disabled");
         case DetailColId::PackageName:       return p.package_full_name;
         case DetailColId::Publisher:         return p.publisher;
         case DetailColId::ImagePath:         return p.image_path;
@@ -278,7 +278,7 @@ int compare_detail_col(const ktm::ProcessInfo& a, const ktm::ProcessInfo& b, Det
     }
 }
 
-// 1:1 Windows 11 Task Manager "选择列" (Select Columns) modal dialog
+// 1:1 Windows 11 Task Manager "Select columns" (Select Columns) modal dialog
 void show_select_columns_dialog(UiAppState& state) {
     if (!state.window) return;
     ensure_detail_cols_init(state);
@@ -289,7 +289,7 @@ void show_select_columns_dialog(UiAppState& state) {
     checks.reserve(kDetailColCount - 1);
     for (size_t i = 1; i < kDetailColCount; ++i) {
         checks.push_back(
-            ktui::Checkbox(kDetailCols[i].title)
+            ktui::Checkbox(KTMT(kDetailCols[i].title))
                 .checked((*draft)[i])
                 .on_change([draft, i](bool on) {
                     (*draft)[i] = on;
@@ -303,12 +303,12 @@ void show_select_columns_dialog(UiAppState& state) {
             .spacing(8.0f)
     }.max_height(320.0f);
 
-    ktui::ContentDialog("选择列")
-        .content("选择将显示在表上的列。")
+    ktui::ContentDialog(KTMT("Select columns"))
+        .content(KTMT("Choose the columns to show in the table."))
         .content_widget(std::move(body))
-        .primary_button("确定")
-        .secondary_button("恢复默认")
-        .close_button("取消")
+        .primary_button(KTMT("OK"))
+        .secondary_button(KTMT("Restore defaults"))
+        .close_button(KTMT("Cancel"))
         .width(360.0f)
         .on_result([&state, draft](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Primary) {
@@ -442,9 +442,9 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
         })
         .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent&) -> std::vector<ktui::MenuFlyoutItem> {
             return {
-                ktui::MenuFlyoutItem("选择列...")
+                ktui::MenuFlyoutItem(KTMT("Select columns..."))
                     .on_click([&state]() { show_select_columns_dialog(state); }),
-                ktui::MenuFlyoutItem("恢复默认列")
+                ktui::MenuFlyoutItem(KTMT("Restore default columns"))
                     .on_click([&state]() {
                         state.detail_visible_cols.clear();
                         state.detail_col_widths.clear();
@@ -477,61 +477,61 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                     .is_radio(true)
                     .checked(cur_prio == p)
                     .on_click([pid, p]() {
-                        notify_status("设置优先级", ktm::ProcessController::set_priority(pid, p));
+                        notify_status(KTMT("Set priority"), ktm::ProcessController::set_priority(pid, p));
                     });
             };
 
             return {
-                ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+                ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                     .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
-                ktui::MenuFlyoutItem("文件锁检查器...")
+                ktui::MenuFlyoutItem(KTMT("File lock inspector..."))
                     .on_click([&state]() { show_file_lock_inspector_flow(state); }),
                 ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("结束任务")
+                ktui::MenuFlyoutItem(KTMT("End task"))
                     .shortcut("Del")
-                    .on_click([pid]() { notify_status("结束任务", ktm::ProcessController::terminate_process(pid)); }),
-                ktui::MenuFlyoutItem("结束进程树")
-                    .on_click([pid]() { notify_status("结束进程树", ktm::ProcessController::terminate_process_tree(pid)); }),
+                    .on_click([pid]() { notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid)); }),
+                ktui::MenuFlyoutItem(KTMT("End process tree"))
+                    .on_click([pid]() { notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid)); }),
                 ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("设置优先级").sub_items({
-                    make_prio_item("实时", ktm::ProcessPriority::Realtime),
-                    make_prio_item("高", ktm::ProcessPriority::High),
-                    make_prio_item("高于正常", ktm::ProcessPriority::AboveNormal),
-                    make_prio_item("正常", ktm::ProcessPriority::Normal),
-                    make_prio_item("低于正常", ktm::ProcessPriority::BelowNormal),
-                    make_prio_item("低", ktm::ProcessPriority::Idle)
+                ktui::MenuFlyoutItem(KTMT("Set priority")).sub_items({
+                    make_prio_item(KTMT("Realtime"), ktm::ProcessPriority::Realtime),
+                    make_prio_item(KTMT("High"), ktm::ProcessPriority::High),
+                    make_prio_item(KTMT("Above normal"), ktm::ProcessPriority::AboveNormal),
+                    make_prio_item(KTMT("Normal"), ktm::ProcessPriority::Normal),
+                    make_prio_item(KTMT("Below normal"), ktm::ProcessPriority::BelowNormal),
+                    make_prio_item(KTMT("Low"), ktm::ProcessPriority::Idle)
                 }),
-                ktui::MenuFlyoutItem("设置相关性")
+                ktui::MenuFlyoutItem(KTMT("Set affinity"))
                     .on_click([&state, pid, pname]() { show_set_affinity_dialog(state, pid, pname); }),
-                ktui::MenuFlyoutItem("效率模式")
+                ktui::MenuFlyoutItem(KTMT("Efficiency mode"))
                     .is_checkable(true)
                     .checked(is_eff)
                     .on_click([pid, is_eff]() {
-                        notify_status("效率模式", ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
+                        notify_status(KTMT("Efficiency mode"), ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
                     }),
-                ktui::MenuFlyoutItem("UAC 虚拟化")
+                ktui::MenuFlyoutItem(KTMT("UAC virtualization"))
                     .is_checkable(true)
                     .checked(is_uac)
                     .on_click([pid, is_uac]() {
-                        notify_status("UAC 虚拟化", ktm::ProcessController::set_uac_virtualization(pid, !is_uac));
+                        notify_status(KTMT("UAC virtualization"), ktm::ProcessController::set_uac_virtualization(pid, !is_uac));
                     }),
                 ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("暂停进程")
-                    .on_click([pid]() { notify_status("暂停进程", ktm::ProcessController::suspend_process(pid)); }),
-                ktui::MenuFlyoutItem("恢复进程")
-                    .on_click([pid]() { notify_status("恢复进程", ktm::ProcessController::resume_process(pid)); }),
-                ktui::MenuFlyoutItem("分析等待链")
+                ktui::MenuFlyoutItem(KTMT("Suspend process"))
+                    .on_click([pid]() { notify_status(KTMT("Suspend process"), ktm::ProcessController::suspend_process(pid)); }),
+                ktui::MenuFlyoutItem(KTMT("Resume process"))
+                    .on_click([pid]() { notify_status(KTMT("Resume process"), ktm::ProcessController::resume_process(pid)); }),
+                ktui::MenuFlyoutItem(KTMT("Analyze wait chain"))
                     .on_click([pid, pname]() { show_wait_chain_dialog(pid, pname); }),
-                ktui::MenuFlyoutItem("创建转储文件")
+                ktui::MenuFlyoutItem(KTMT("Create dump file"))
                     .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }),
                 ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("打开文件所在的位置")
+                ktui::MenuFlyoutItem(KTMT("Open file location"))
                     .disabled(ppath.empty())
-                    .on_click([ppath]() { notify_status("打开文件所在的位置", ktm::ProcessController::open_file_location(ppath)); }),
-                ktui::MenuFlyoutItem("属性")
+                    .on_click([ppath]() { notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath)); }),
+                ktui::MenuFlyoutItem(KTMT("Properties"))
                     .disabled(ppath.empty())
-                    .on_click([ppath]() { notify_status("属性", ktm::ProcessController::show_file_properties(ppath)); }),
-                ktui::MenuFlyoutItem("转到服务")
+                    .on_click([ppath]() { notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath)); }),
+                ktui::MenuFlyoutItem(KTMT("Go to service"))
                     .on_click([&state, pid]() {
                         state.pending_select_service_pid = pid;
                         state.nav_selected.set("services");

@@ -36,19 +36,19 @@ struct ProcColMeta {
 };
 
 constexpr ProcColMeta kProcCols[] = {
-    {ProcColId::Name,        "名称",         250.0f, false, false, true},
+    {ProcColId::Name,        "Name",         250.0f, false, false, true},
     {ProcColId::Pid,         "PID",           74.0f, true,  false, false},
-    {ProcColId::Type,        "类型",          92.0f, false, false, false},
-    {ProcColId::Status,      "状态",         100.0f, false, false, true},
-    {ProcColId::Publisher,   "发布者",       156.0f, false, false, false},
-    {ProcColId::ImageName,   "进程名称",     146.0f, false, false, false},
-    {ProcColId::CommandLine, "命令行",       240.0f, false, false, false},
+    {ProcColId::Type,        "Type",          92.0f, false, false, false},
+    {ProcColId::Status,      "Status",         100.0f, false, false, true},
+    {ProcColId::Publisher,   "Publisher",       156.0f, false, false, false},
+    {ProcColId::ImageName,   "Process name",     146.0f, false, false, false},
+    {ProcColId::CommandLine, "Command line",       240.0f, false, false, false},
     {ProcColId::Cpu,         "CPU",           84.0f, true,  true,  true},
-    {ProcColId::Memory,      "内存",         100.0f, true,  true,  true},
-    {ProcColId::Disk,        "磁盘",          94.0f, true,  true,  true},
-    {ProcColId::Network,     "网络",          94.0f, true,  true,  true},
+    {ProcColId::Memory,      "Memory",         100.0f, true,  true,  true},
+    {ProcColId::Disk,        "Disk",          94.0f, true,  true,  true},
+    {ProcColId::Network,     "Network",          94.0f, true,  true,  true},
     {ProcColId::Gpu,         "GPU",           80.0f, true,  true,  true},
-    {ProcColId::PowerUsage,  "电源使用情况", 100.0f, false, false, true},
+    {ProcColId::PowerUsage,  "Power usage", 100.0f, false, false, true},
 };
 
 constexpr size_t kProcColCount = sizeof(kProcCols) / sizeof(kProcCols[0]);
@@ -63,9 +63,9 @@ std::string lower_copy(const std::string& s) {
 
 const char* category_label(ktm::ProcessCategory cat) noexcept {
     switch (cat) {
-        case ktm::ProcessCategory::App:        return "应用";
-        case ktm::ProcessCategory::Background: return "后台进程";
-        case ktm::ProcessCategory::Windows:    return "Windows 进程";
+        case ktm::ProcessCategory::App:        return KTMT("Apps");
+        case ktm::ProcessCategory::Background: return KTMT("Background processes");
+        case ktm::ProcessCategory::Windows:    return KTMT("Windows processes");
         default:                               return "-";
     }
 }
@@ -104,7 +104,7 @@ std::vector<ktui::DataGridColumn> build_proc_grid_columns(const UiAppState& stat
         float w = (idx < state.proc_col_widths.size() && state.proc_col_widths[idx] >= 36.0f)
                       ? state.proc_col_widths[idx]
                       : m.width;
-        ktui::DataGridColumn c(m.title);
+        ktui::DataGridColumn c(KTMT(m.title));
         c.width(w).sortable(true).numeric(m.numeric);
         if (m.has_summary) {
             c.summary("0%");
@@ -163,9 +163,9 @@ void build_group_cells(
         title += " (" + std::to_string(g->child_pids.size()) + ")";
     }
     std::string status_str;
-    if (g->any_not_responding) status_str = "无响应";
-    else if (g->any_efficiency_mode) status_str = "效率模式";
-    else if (g->any_suspended) status_str = "已挂起";
+    if (g->any_not_responding) status_str = KTMT("Not responding");
+    else if (g->any_efficiency_mode) status_str = KTMT("Efficiency mode");
+    else if (g->any_suspended) status_str = KTMT("Suspended");
 
     const double mem_pct = (snap.performance.memory.total_physical_bytes > 0)
                                ? (static_cast<double>(g->memory_bytes) * 100.0 /
@@ -241,7 +241,7 @@ void build_process_cells(
     std::vector<std::string>& out_cells,
     std::vector<ktui::DataGridCellMeta>& out_meta) {
     std::string cstat = p->is_efficiency_mode
-                            ? "效率模式"
+                            ? KTMT("Efficiency mode")
                             : (p->status == ktm::ProcessStatus::Running ? "" : proc_status_label(p->status));
     const double mem_pct = (snap.performance.memory.total_physical_bytes > 0)
                                ? (static_cast<double>(p->private_working_set_bytes) * 100.0 /
@@ -431,9 +431,9 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         roots.push_back(std::move(cat));
     };
 
-    add_category("cat:apps", "应用", apps);
-    add_category("cat:bg", "后台进程", bg);
-    add_category("cat:win", "Windows 进程", win_procs);
+    add_category("cat:apps", KTMT("Apps"), apps);
+    add_category("cat:bg", KTMT("Background processes"), bg);
+    add_category("cat:win", KTMT("Windows processes"), win_procs);
 
     return roots;
 }
@@ -532,7 +532,7 @@ void show_select_proc_columns_dialog(UiAppState& state) {
     checks.reserve(kProcColCount - 1);
     for (size_t i = 1; i < kProcColCount; ++i) {
         checks.push_back(
-            ktui::Checkbox(kProcCols[i].title)
+            ktui::Checkbox(KTMT(kProcCols[i].title))
                 .checked((*draft)[i])
                 .on_change([draft, i](bool on) {
                     (*draft)[i] = on;
@@ -546,12 +546,12 @@ void show_select_proc_columns_dialog(UiAppState& state) {
             .spacing(8.0f)
     }.max_height(320.0f);
 
-    ktui::ContentDialog("选择列 (进程)")
-        .content("选择要在「进程」页面显示的列。")
+    ktui::ContentDialog(KTMT("Select columns (Processes)"))
+        .content(KTMT("Choose the columns to show on the Processes page."))
         .content_widget(std::move(body))
-        .primary_button("确定")
-        .secondary_button("恢复默认")
-        .close_button("取消")
+        .primary_button(KTMT("OK"))
+        .secondary_button(KTMT("Restore defaults"))
+        .close_button(KTMT("Cancel"))
         .width(360.0f)
         .on_result([&state, draft](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Primary) {
@@ -681,7 +681,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             for (size_t i = 1; i < kProcColCount; ++i) {
                 const bool on = state.proc_visible_cols[i];
                 items.push_back(
-                    ktui::MenuFlyoutItem(kProcCols[i].title)
+                    ktui::MenuFlyoutItem(KTMT(kProcCols[i].title))
                         .is_checkable(true)
                         .checked(on)
                         .on_click([&state, i, on]() {
@@ -693,10 +693,10 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             }
             items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(
-                ktui::MenuFlyoutItem("选择列...")
+                ktui::MenuFlyoutItem(KTMT("Select columns..."))
                     .on_click([&state]() { show_select_proc_columns_dialog(state); }));
             items.push_back(
-                ktui::MenuFlyoutItem("恢复默认列")
+                ktui::MenuFlyoutItem(KTMT("Restore default columns"))
                     .on_click([&state]() {
                         state.proc_visible_cols.clear();
                         state.proc_col_widths.clear();
@@ -724,52 +724,52 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
 
             std::vector<ktui::MenuFlyoutItem> items;
             if (hwnd != 0) {
-                items.push_back(ktui::MenuFlyoutItem("切换至").on_click([hwnd]() {
-                    notify_status("切换至窗口", ktm::ProcessController::switch_to_window(hwnd));
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Switch to")).on_click([hwnd]() {
+                    notify_status(KTMT("Switch to window"), ktm::ProcessController::switch_to_window(hwnd));
                 }));
-                items.push_back(ktui::MenuFlyoutItem("置于顶层").on_click([hwnd]() {
-                    notify_status("置于顶层", ktm::ProcessController::bring_to_front(hwnd));
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Bring to front")).on_click([hwnd]() {
+                    notify_status(KTMT("Bring to front"), ktm::ProcessController::bring_to_front(hwnd));
                 }));
-                items.push_back(ktui::MenuFlyoutItem("窗口操作").sub_items({
-                    ktui::MenuFlyoutItem("最小化").on_click([hwnd]() {
-                        notify_status("最小化窗口", ktm::ProcessController::minimize_window(hwnd));
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Window actions")).sub_items({
+                    ktui::MenuFlyoutItem(KTMT("Minimize")).on_click([hwnd]() {
+                        notify_status(KTMT("Minimize window"), ktm::ProcessController::minimize_window(hwnd));
                     }),
-                    ktui::MenuFlyoutItem("最大化").on_click([hwnd]() {
-                        notify_status("最大化窗口", ktm::ProcessController::maximize_window(hwnd));
+                    ktui::MenuFlyoutItem(KTMT("Maximize")).on_click([hwnd]() {
+                        notify_status(KTMT("Maximize window"), ktm::ProcessController::maximize_window(hwnd));
                     }),
-                    ktui::MenuFlyoutItem("关闭窗口").on_click([hwnd]() {
-                        notify_status("关闭窗口", ktm::ProcessController::close_window(hwnd));
+                    ktui::MenuFlyoutItem(KTMT("Close window")).on_click([hwnd]() {
+                        notify_status(KTMT("Close window"), ktm::ProcessController::close_window(hwnd));
                     })
                 }));
                 items.push_back(ktui::MenuFlyoutItem::separator());
             }
 
-            items.push_back(ktui::MenuFlyoutItem("结束任务")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("End task"))
                 .shortcut("Del")
                 .on_click([pid]() {
-                    notify_status("结束任务", ktm::ProcessController::terminate_process(pid));
+                    notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
                 }));
-            items.push_back(ktui::MenuFlyoutItem("结束进程树")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("End process tree"))
                 .on_click([pid]() {
-                    notify_status("结束进程树", ktm::ProcessController::terminate_process_tree(pid));
+                    notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid));
                 }));
-            items.push_back(ktui::MenuFlyoutItem("重新启动")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Restart"))
                 .on_click([pid]() {
                     auto r = ktm::ProcessController::restart_process(pid);
-                    notify_status("重新启动进程", r.status);
+                    notify_status(KTMT("Restart process"), r.status);
                 }));
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(ktui::MenuFlyoutItem("效率模式")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Efficiency mode"))
                 .is_checkable(true)
                 .checked(is_eff)
                 .on_click([pid, is_eff]() {
-                    notify_status("效率模式", ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
+                    notify_status(KTMT("Efficiency mode"), ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
                 }));
-            items.push_back(ktui::MenuFlyoutItem("创建内存转储文件")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Create memory dump"))
                 .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }));
-            items.push_back(ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                 .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));
-            items.push_back(ktui::MenuFlyoutItem("转到详细信息")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Go to details"))
                 .on_click([&state, pid]() {
                     state.selected_detail_pid.set(pid);
                     state.pending_select_detail_pid = pid;
@@ -777,26 +777,26 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                 }));
             items.push_back(ktui::MenuFlyoutItem::separator());
             const int vm = state.proc_view_mode.get();
-            items.push_back(ktui::MenuFlyoutItem("视图模式").sub_items({
-                ktui::MenuFlyoutItem("应用分组").radio(true).checked(vm == 0).on_click([&state]() { state.proc_view_mode.set(0); }),
-                ktui::MenuFlyoutItem("进程树 (父子层级)").radio(true).checked(vm == 1).on_click([&state]() { state.proc_view_mode.set(1); })
+            items.push_back(ktui::MenuFlyoutItem(KTMT("View mode")).sub_items({
+                ktui::MenuFlyoutItem(KTMT("Grouped by app")).radio(true).checked(vm == 0).on_click([&state]() { state.proc_view_mode.set(0); }),
+                ktui::MenuFlyoutItem(KTMT("Process tree (parent/child)")).radio(true).checked(vm == 1).on_click([&state]() { state.proc_view_mode.set(1); })
             }));
-            items.push_back(ktui::MenuFlyoutItem("文件锁检查器...")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("File lock inspector..."))
                 .on_click([&state]() { show_file_lock_inspector_flow(state); }));
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(ktui::MenuFlyoutItem("打开文件所在的位置")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Open file location"))
                 .disabled(ppath.empty())
                 .on_click([ppath]() {
-                    notify_status("打开文件所在的位置", ktm::ProcessController::open_file_location(ppath));
+                    notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
                 }));
-            items.push_back(ktui::MenuFlyoutItem("联机搜索")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Search online"))
                 .on_click([pname]() {
                     ktm::SystemController::search_online(pname);
                 }));
-            items.push_back(ktui::MenuFlyoutItem("属性")
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Properties"))
                 .disabled(ppath.empty())
                 .on_click([ppath]() {
-                    notify_status("属性", ktm::ProcessController::show_file_properties(ppath));
+                    notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
                 }));
             return items;
         })

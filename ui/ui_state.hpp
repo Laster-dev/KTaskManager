@@ -1,9 +1,11 @@
 #pragma once
 
 #include "ktm/engine.hpp"
+#include "ktm/i18n.hpp"
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -24,7 +26,7 @@ using RowIconMap = std::unordered_map<std::string, CachedRowIcon>;
 inline constexpr float kBaseFontSize = 13.0f;   // KerneTile 基准正文字号
 inline constexpr float kMinFontSize = 9.0f;
 inline constexpr float kMaxFontSize = 28.0f;
-inline constexpr const char* kSystemDefaultFontLabel = "系统默认 (Segoe UI)";
+inline constexpr const char* kSystemDefaultFontLabel = "System default (Segoe UI)";
 
 struct FontWeightOption {
     const char* label;
@@ -32,11 +34,11 @@ struct FontWeightOption {
 };
 
 inline constexpr FontWeightOption kFontWeightOptions[] = {
-    {"细体 (Light 300)", 300},
-    {"常规 (Regular 400)", 400},
-    {"中等 (Medium 500)", 500},
-    {"半粗 (SemiBold 600)", 600},
-    {"粗体 (Bold 700)", 700},
+    {"Light (300)", 300},
+    {"Regular (400)", 400},
+    {"Medium (500)", 500},
+    {"SemiBold (600)", 600},
+    {"Bold (700)", 700},
 };
 inline constexpr int kFontWeightOptionCount =
     static_cast<int>(sizeof(kFontWeightOptions) / sizeof(kFontWeightOptions[0]));
@@ -63,6 +65,8 @@ struct UiAppState {
     ktui::State<int> update_speed_idx{1};  // 0=High, 1=Normal, 2=Low, 3=Paused
     int prev_non_paused_speed_idx = 1;
     ktui::State<int> byte_unit_idx{0};     // 0=Traditional (1024 KB/MB), 1=Binary IEC (KiB/MiB), 2=Decimal SI (1000 kB/MB)
+    ktui::State<int> language_idx{0};     // 0=跟随系统, 1..8 具体语言
+    std::function<void()> rebuild_ui;     // 语言切换后重建整个界面（由 main 注入）
     ktui::State<int> default_page_idx{0};
     ktui::State<int> font_family_idx{0};   // 0=系统默认, >0=system_fonts 索引+1
     ktui::State<double> font_size{13.0};
