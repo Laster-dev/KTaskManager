@@ -703,6 +703,7 @@ struct PerformanceCollector::Impl {
         GpuPerformance state;
         LUID raw_luid{};
         D3DKMT_HANDLE h_adapter = 0;
+        bool is_amd = false;
         uint32_t segment_count = 0;
         std::vector<uint8_t> segment_is_aperture; // 1 = shared system memory, 0 = dedicated VRAM
         std::vector<GpuNodeInfo> nodes;
@@ -878,6 +879,9 @@ struct PerformanceCollector::Impl {
             CachedGpuAdapter entry;
             entry.raw_luid = a.AdapterLuid;
             entry.h_adapter = a.hAdapter;
+            entry.is_amd = (name_low.find("amd") != std::string::npos ||
+                            name_low.find("radeon") != std::string::npos ||
+                            name_low.find("ati ") != std::string::npos);
             entry.state.index = static_cast<uint32_t>(gpu_adapters.size());
             entry.state.luid = luid;
             entry.state.name = std::move(adapter_name);
@@ -933,7 +937,15 @@ struct PerformanceCollector::Impl {
                     sq.AdapterLuid = entry.raw_luid;
                     sq.QuerySegment.SegmentId = s;
                     if (d3dkmt.query_stats(&sq) == 0) {
-                        entry.segment_is_aperture[s] = sq.QueryResult.SegmentInformation.Aperture ? 1u : 0u;
+                        const auto& seg = sq.QueryResult.SegmentInformation;
+                        bool is_shared = (seg.Aperture != 0);
+#if defined(DXGKDDI_INTERFACE_VERSION_WDDM2_9) && (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_9)
+                        if (seg.SegmentProperties.SystemMemory != 0 &&
+                            seg.SegmentProperties.PopulatedByReservedDDRByFirmware == 0) {
+                            is_shared = true;
+                        }
+#endif
+                        entry.segment_is_aperture[s] = is_shared ? 1u : 0u;
                     }
                 }
                 for (uint32_t n = 0; n < node_count; ++n) {
@@ -1160,8 +1172,10 @@ struct PerformanceCollector::Impl {
                 sq.AdapterLuid = g.raw_luid;
                 sq.QuerySegment.SegmentId = s;
                 if (d3dkmt.query_stats(&sq) == 0) {
-                    const uint64_t bytes = static_cast<uint64_t>(sq.QueryResult.SegmentInformation.BytesCommitted);
-                    if (sq.QueryResult.SegmentInformation.Aperture) shd_used += bytes;
+                    const auto& seg = sq.QueryResult.SegmentInformation;
+                    const uint64_t bytes = static_cast<uint64_t>(seg.BytesCommitted);
+                    bool is_shared = (s < g.segment_is_aperture.size()) ? (g.segment_is_aperture[s] != 0) : (seg.Aperture != 0);
+                    if (is_shared) shd_used += bytes;
                     else ded_used += bytes;
                 }
             }
@@ -1182,7 +1196,19 @@ struct PerformanceCollector::Impl {
                         g.state.temperature_c = static_cast<double>(perf.Temperature) / 10.0;
                     }
                     if (perf.Power > 0) {
-                        g.state.power_watts = static_cast<double>(perf.Power) / 10.0;
+                        // AMD Adrenalin WDDM drivers report whole watts (1 W units, e.g. 280 for 280 W)
+                        // in D3DKMT_ADAPTER_PERFDATA::Power rather than 0.1 W; convert only when scaled.
+                        if (g.is_amd) {
+                            if (perf.Power > 10000u) {
+                                g.state.power_watts = static_cast<double>(perf.Power) / 1000.0; // milliwatts
+                            } else if (perf.Power > 1000u) {
+                                g.state.power_watts = static_cast<double>(perf.Power) / 10.0;   // deci-watts
+                            } else {
+                                g.state.power_watts = static_cast<double>(perf.Power);          // whole watts
+                            }
+                        } else {
+                            g.state.power_watts = static_cast<double>(perf.Power) / 10.0;
+                        }
                         if (g.state.power_source.empty()) {
                             g.state.power_source = KTMT("WDDM Kernel");
                         }
@@ -1218,6 +1244,8 @@ struct PerformanceCollector::Impl {
             // 4. Per-process GPU utilization & VRAM via D3DKMT_QUERYSTATISTICS_PROCESS / PROCESS_NODE / PROCESS_SEGMENT
             std::unordered_map<uint64_t, uint64_t> next_proc_node_rt;
             next_proc_node_rt.reserve(g.prev_proc_node_rt.size() + 32);
+            uint64_t sum_proc_sys_shared = 0;
+            uint64_t sum_proc_seg_shared = 0;
             for (const auto& [pid, hp] : proc_handles) {
                 D3DKMT_QUERYSTATISTICS pcheck{};
                 pcheck.Type = D3DKMT_QUERYSTATISTICS_PROCESS;
@@ -1225,6 +1253,13 @@ struct PerformanceCollector::Impl {
                 pcheck.hProcess = hp;
                 if (d3dkmt.query_stats(&pcheck) != 0) {
                     continue; // Process does not use this GPU adapter
+                }
+                // Include implicit WDDM system-memory GPU allocations (crucial for UMA iGPUs like AMD Vega 5600H)
+                const uint64_t proc_sys_bytes =
+                    static_cast<uint64_t>(pcheck.QueryResult.ProcessInformation.SystemMemory.BytesAllocated);
+                if (proc_sys_bytes > 0) {
+                    out_gpu_by_pid[pid].shared_bytes += proc_sys_bytes;
+                    sum_proc_sys_shared += proc_sys_bytes;
                 }
                 for (const auto& node : g.nodes) {
                     D3DKMT_QUERYSTATISTICS pnq{};
@@ -1261,12 +1296,22 @@ struct PerformanceCollector::Impl {
                             auto& pentry = out_gpu_by_pid[pid];
                             if (s < g.segment_is_aperture.size() && g.segment_is_aperture[s]) {
                                 pentry.shared_bytes += bytes;
+                                sum_proc_seg_shared += bytes;
                             } else {
                                 pentry.dedicated_bytes += bytes;
                             }
                         }
                     }
                 }
+            }
+            // Align adapter shared GPU memory with Windows Task Manager when UMA iGPU uses implicit system memory
+            if (sum_proc_sys_shared > 0) {
+                uint64_t combined_shared = std::max(g.state.shared_used_bytes,
+                                                    sum_proc_seg_shared + sum_proc_sys_shared);
+                if (g.state.shared_total_bytes > 0 && combined_shared > g.state.shared_total_bytes) {
+                    combined_shared = g.state.shared_total_bytes;
+                }
+                g.state.shared_used_bytes = combined_shared;
             }
             g.prev_proc_node_rt = std::move(next_proc_node_rt);
 

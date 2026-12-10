@@ -682,7 +682,10 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
         } else if (g->mem_clock_mhz > 0) {
             draw_kpi(0.0f, 52.0f, KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz");
         } else {
-            draw_kpi(0.0f, 52.0f, KTMT("Dedicated GPU memory"), fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes));
+            const uint64_t total_vram_used = g->dedicated_used_bytes + g->shared_used_bytes;
+            const uint64_t total_vram_cap = g->dedicated_total_bytes + g->shared_total_bytes;
+            draw_kpi(0.0f, 52.0f, KTMT("GPU memory"),
+                     fmt_bytes(total_vram_used) + "/" + fmt_bytes(total_vram_cap));
         }
         draw_kpi(0.0f, 104.0f, KTMT("Dedicated / shared VRAM"),
                  fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes) +
