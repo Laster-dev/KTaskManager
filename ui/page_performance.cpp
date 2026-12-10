@@ -1013,9 +1013,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 std::vector<ktui::MenuFlyoutItem> items;
                 const int vm = state.gpu_view_mode.get();
                 items.push_back(make_compact_choice_row({
-                    {"网格", "", [&state]() { state.gpu_view_mode.set(0); }, false, false, vm == 0},
-                    {"焦点", "", [&state]() { state.gpu_view_mode.set(1); }, false, false, vm == 1},
-                    {"列表", "", [&state]() { state.gpu_view_mode.set(2); }, false, false, vm == 2}
+                    {KTMT("Grid"), "", [&state]() { state.gpu_view_mode.set(0); }, false, false, vm == 0},
+                    {KTMT("Focus"), "", [&state]() { state.gpu_view_mode.set(1); }, false, false, vm == 1},
+                    {KTMT("List"), "", [&state]() { state.gpu_view_mode.set(2); }, false, false, vm == 2}
                 }));
                 if (const auto* g = current_gpu(state)) {
                     std::vector<ktui::MenuFlyoutItem> eng_items;
@@ -1503,17 +1503,17 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             const auto& perf = state.snapshot->performance;
             const std::string cur_sel = state.perf_selected.get();
             std::string text = build_perf_header_title(state) + "\r\n\t" + build_perf_header_model(state) + "\r\n";
-            char b[160]{};
+            char b[256]{};
             if (cur_sel == "cpu") {
-                std::snprintf(b, sizeof(b), "\t利用率:\t%.0f%%\r\n\t速度:\t%.2f GHz\r\n\t内核:\t%u\r\n\t逻辑处理器:\t%u\r\n\t正常运行时间:\t%s\r\n",
+                std::snprintf(b, sizeof(b), KTMT("\tUtilization:\t%.0f%%\r\n\tSpeed:\t%.2f GHz\r\n\tCores:\t%u\r\n\tLogical processors:\t%u\r\n\tUp time:\t%s\r\n"),
                               perf.cpu.total_utilization, perf.cpu.current_speed_ghz,
                               perf.cpu.physical_cores, perf.cpu.logical_processors,
                               fmt_uptime(perf.cpu.uptime_seconds).c_str());
                 text += b;
             } else if (cur_sel == "mem") {
-                text += "\t使用中:\t" + fmt_bytes(perf.memory.in_use_bytes) + "\r\n\t可用:\t" + fmt_bytes(perf.memory.available_bytes) + "\r\n";
+                text += std::string(KTMT("\tIn use:\t")) + fmt_bytes(perf.memory.in_use_bytes) + KTMT("\r\n\tAvailable:\t") + fmt_bytes(perf.memory.available_bytes) + "\r\n";
             } else if (const auto* g = current_gpu(state)) {
-                std::snprintf(b, sizeof(b), "\t利用率:\t%.0f%%\r\n\t温度:\t%.0f °C\r\n\t功耗:\t%.1f W\r\n\t核心频率:\t%u MHz\r\n\t显存频率:\t%u MHz\r\n",
+                std::snprintf(b, sizeof(b), KTMT("\tUtilization:\t%.0f%%\r\n\tTemperature:\t%.0f °C\r\n\tPower:\t%.1f W\r\n\tCore clock:\t%u MHz\r\n\tMemory clock:\t%u MHz\r\n"),
                               g->overall_utilization, g->temperature_c, g->power_watts,
                               g->core_clock_mhz, g->mem_clock_mhz);
                 text += b;
@@ -1522,10 +1522,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         };
 
         items.push_back(make_action_tile_bar({
-            {"复制摘要", menu_icons::kCopy, copy_perf_summary},
-            {"图形摘要", menu_icons::kChart, [&state]() { toggle_perf_summary_view(state, 2); }, false, false, sm == 2},
-            {"资源监视器", menu_icons::kMonitor, []() {
-                notify_status("打开资源监视器", ktm::SystemController::open_resource_monitor());
+            {KTMT("Copy summary"), menu_icons::kCopy, copy_perf_summary},
+            {KTMT("Graph summary"), menu_icons::kChart, [&state]() { toggle_perf_summary_view(state, 2); }, false, false, sm == 2},
+            {KTMT("Resource Monitor"), menu_icons::kMonitor, []() {
+                notify_status(KTMT("Open Resource Monitor"), ktm::SystemController::open_resource_monitor());
             }}
         }));
         items.push_back(ktui::MenuFlyoutItem::separator());

@@ -1,4 +1,5 @@
 #include "ktm/process_collector.hpp"
+#include "ktm/i18n.hpp"
 #include "ktm/win_utils.hpp"
 
 #include <algorithm>
@@ -654,8 +655,9 @@ void ProcessCollector::collect(
                         }
 
                         if (sc.arch == ProcessArchitecture::X86 && is_64bit_windows() && !sc.display_name.empty()) {
-                            if (sc.display_name.find("(32 位)") == std::string::npos) {
-                                sc.display_name += " (32 位)";
+                            const std::string tag = KTMT("(32-bit)");
+                            if (sc.display_name.find(tag) == std::string::npos) {
+                                sc.display_name += " " + tag;
                             }
                         }
 

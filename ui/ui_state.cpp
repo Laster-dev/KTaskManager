@@ -380,8 +380,8 @@ void relaunch_self(UiAppState& state) {
         state.app->quit(0);
     } else {
         ktm::win32_tray::acquire_single_instance_mutex();
-        ktui::Toast("重启任务管理器失败，请手动重新打开")
-            .title("重启失败")
+        ktui::Toast(KTMT("Failed to restart Task Manager. Please reopen it manually."))
+            .title(KTMT("Restart failed"))
             .severity(ktui::ToastSeverity::Error)
             .show();
     }
@@ -744,9 +744,9 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
     };
 
     std::vector<ktui::WidgetPtr> basic_rows;
-    basic_rows.push_back(make_kv(KTMT("Process name / PID:"), p->name + "  (PID " + std::to_string(p->pid) + ", 父 PID " + std::to_string(p->parent_pid) + ")"));
+    basic_rows.push_back(make_kv(KTMT("Process name / PID:"), p->name + "  (PID " + std::to_string(p->pid) + KTMT(", Parent PID ") + std::to_string(p->parent_pid) + ")"));
     basic_rows.push_back(make_kv(KTMT("Description / Publisher:"), (p->display_name.empty() ? "-" : p->display_name) + "  |  " + (p->publisher.empty() ? "-" : p->publisher)));
-    basic_rows.push_back(make_kv(KTMT("User name / Session:"), (p->user_name.empty() ? "-" : p->user_name) + "  (会话 " + std::to_string(p->session_id) + ")"));
+    basic_rows.push_back(make_kv(KTMT("User name / Session:"), (p->user_name.empty() ? "-" : p->user_name) + KTMT("  (Session ") + std::to_string(p->session_id) + ")"));
     basic_rows.push_back(make_kv(KTMT("Architecture / Integrity:"), std::string(arch_label(p->arch)) + "  |  " + integrity_label(p->integrity) +
                                                     KTMT("  |  Elevated: ") + (p->is_elevated ? KTMT("Yes") : KTMT("No")) +
                                                     "  |  DEP: " + (p->dep_enabled ? KTMT("Enabled") : KTMT("Disabled"))));
@@ -884,7 +884,7 @@ void run_file_lock_check(UiAppState& state, const std::string& raw_path) {
     if (path.empty()) {
         state.file_lock_pids.clear();
         state.selected_file_lock_pid.set(0);
-        state.file_lock_status.set("请选择或输入文件路径后点击「立即检查」");
+        state.file_lock_status.set(KTMT("Select or enter a file path and click \"Check now\""));
         state.file_lock_rev.set(state.file_lock_rev.get() + 1);
         return;
     }
@@ -893,18 +893,20 @@ void run_file_lock_check(UiAppState& state, const std::string& raw_path) {
     if (!lock_res.ok()) {
         state.file_lock_pids.clear();
         state.selected_file_lock_pid.set(0);
-        state.file_lock_status.set("检查失败：" + lock_res.status.message);
+        state.file_lock_status.set(std::string(KTMT("Check failed: ")) + lock_res.status.message);
         state.file_lock_rev.set(state.file_lock_rev.get() + 1);
-        notify_status("文件锁检查器", lock_res.status);
+        notify_status(KTMT("File lock inspector"), lock_res.status);
         return;
     }
 
     state.file_lock_pids = std::move(lock_res.value);
     state.selected_file_lock_pid.set(state.file_lock_pids.empty() ? 0 : state.file_lock_pids.front());
     if (state.file_lock_pids.empty()) {
-        state.file_lock_status.set("当前没有进程锁定该文件：" + path);
+        state.file_lock_status.set(std::string(KTMT("No process is currently locking this file: ")) + path);
     } else {
-        state.file_lock_status.set("发现 " + std::to_string(state.file_lock_pids.size()) + " 个进程正在占用该文件");
+        char fbuf[128]{};
+        std::snprintf(fbuf, sizeof(fbuf), KTMT("Found %zu locking process(es) for this file"), state.file_lock_pids.size());
+        state.file_lock_status.set(fbuf);
     }
     state.file_lock_rev.set(state.file_lock_rev.get() + 1);
 }

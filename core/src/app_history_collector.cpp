@@ -1,4 +1,5 @@
 #include "ktm/app_history_collector.hpp"
+#include "ktm/i18n.hpp"
 #include "ktm/win_utils.hpp"
 
 #include <Windows.h>
@@ -360,7 +361,7 @@ AppHistoryEntry* resolve_srum_id_once(
                 auto& uninst = entries["win32:__uninstalled__"];
                 if (uninst.package_family_name.empty()) {
                     uninst.package_family_name = "win32:__uninstalled__";
-                    uninst.app_name = "卸载的进程";
+                    uninst.app_name = KTMT("Uninstalled processes");
                     uninst.is_packaged = false;
                 }
                 return &uninst;
@@ -371,8 +372,8 @@ AppHistoryEntry* resolve_srum_id_once(
         if (exe.empty()) return nullptr;
         std::string lower_exe = win::to_lower_ascii(exe);
         std::string disp_name = exe;
-        if (lower_exe == "system interrupts") disp_name = "系统中断";
-        else if (lower_exe == "system") disp_name = "系统";
+        if (lower_exe == "system interrupts") disp_name = KTMT("System interrupts");
+        else if (lower_exe == "system") disp_name = KTMT("System");
 
         std::string key = "win32:" + lower_exe;
         auto& ent = entries[key];
@@ -681,9 +682,9 @@ bool try_seed_from_srum_api(
     }
 
     if (qr_cpu == ERROR_ACCESS_DENIED || qr_net == ERROR_ACCESS_DENIED) {
-        status_out = "需要管理员权限读取系统历史库 (SRUM)";
+        status_out = KTMT("Administrator privileges required to read system history database (SRUM)");
     } else if (status_out.empty()) {
-        status_out = "SRUM 接口查询失败 (CPU=" + std::to_string(qr_cpu) + ", Net=" + std::to_string(qr_net) + ")";
+        status_out = std::string(KTMT("SRUM query failed")) + " (CPU=" + std::to_string(qr_cpu) + ", Net=" + std::to_string(qr_net) + ")";
     }
     return false;
 }

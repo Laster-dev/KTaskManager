@@ -29,6 +29,7 @@ static const Entry kEntries[] = {
 #include "i18n/i18n_table_details.inc"
 #include "i18n/i18n_table_perf.inc"
 #include "i18n/i18n_table_tabs.inc"
+#include "i18n/i18n_table_extra.inc"
 };
 
 std::atomic<int> g_lang{static_cast<int>(Language::System)};

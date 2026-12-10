@@ -1,4 +1,5 @@
 #include "ktm/performance_collector.hpp"
+#include "ktm/i18n.hpp"
 #include "ktm/win_utils.hpp"
 
 #include <algorithm>
@@ -170,7 +171,7 @@ std::unordered_map<std::string, std::string> query_gpu_physical_locations() {
             const DWORD device = (addr >> 16) & 0xFFFFu;
             const DWORD func = addr & 0xFFFFu;
             char loc[96]{};
-            std::snprintf(loc, sizeof(loc), "PCI 总线 %lu、设备 %lu、功能 %lu",
+            std::snprintf(loc, sizeof(loc), KTMT("PCI bus %lu, device %lu, function %lu"),
                           static_cast<unsigned long>(bus),
                           static_cast<unsigned long>(device),
                           static_cast<unsigned long>(func));
@@ -1183,7 +1184,7 @@ struct PerformanceCollector::Impl {
                     if (perf.Power > 0) {
                         g.state.power_watts = static_cast<double>(perf.Power) / 10.0;
                         if (g.state.power_source.empty()) {
-                            g.state.power_source = "WDDM 内核";
+                            g.state.power_source = KTMT("WDDM Kernel");
                         }
                     }
                     if (perf.MemoryFrequency > 0) {

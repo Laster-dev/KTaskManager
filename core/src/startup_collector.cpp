@@ -1,4 +1,5 @@
 #include "ktm/startup_collector.hpp"
+#include "ktm/i18n.hpp"
 #include "ktm/win_utils.hpp"
 
 #include <algorithm>
@@ -795,20 +796,20 @@ void scan_scm_entries(DWORD service_type, bool is_driver, std::vector<StartupApp
         item.name = !resolved_name.empty() ? std::move(resolved_name) : item.registry_value_name;
         item.command = win::wide_to_utf8(raw_bin);
         item.target_path = win::wide_to_utf8(wexe);
-        item.location = (is_driver ? "驱动: " : "服务: ") + item.registry_value_name;
+        item.location = std::string(is_driver ? KTMT("Driver: ") : KTMT("Service: ")) + item.registry_value_name;
         item.source = is_driver ? StartupSource::BootDriver : StartupSource::AutoStartService;
 
         if (is_driver) {
             item.enabled = true;
-            if (st == SERVICE_BOOT_START) item.status_detail = "引导启动";
-            else if (st == SERVICE_SYSTEM_START) item.status_detail = "系统启动";
-            else item.status_detail = "自动启动";
+            if (st == SERVICE_BOOT_START) item.status_detail = KTMT("Boot start");
+            else if (st == SERVICE_SYSTEM_START) item.status_detail = KTMT("System start");
+            else item.status_detail = KTMT("Auto start");
             item.can_toggle = (st == SERVICE_AUTO_START);
             item.can_delete = false;
         } else {
             item.enabled = (st == SERVICE_AUTO_START);
-            if (!item.enabled) item.status_detail = "已禁用";
-            else item.status_detail = delayed ? "自动(延迟)" : "自动启动";
+            if (!item.enabled) item.status_detail = KTMT("Disabled");
+            else item.status_detail = delayed ? KTMT("Auto (delayed)") : KTMT("Auto start");
             item.can_toggle = true;
             item.can_delete = false;
         }
@@ -869,7 +870,7 @@ void scan_winlogon_entries(std::vector<StartupAppInfo>& out) {
                 item.location = p.loc;
                 item.source = StartupSource::Winlogon;
                 item.enabled = true;
-                item.status_detail = "系统引导";
+                item.status_detail = KTMT("System boot");
                 item.can_toggle = false;
                 item.can_delete = false;
                 if (!wexe.empty()) {
@@ -913,13 +914,13 @@ void scan_ifeo_debuggers(std::vector<StartupAppInfo>& out) {
             StartupAppInfo item;
             item.registry_value_name = win::wide_to_utf8(exe_key);
             item.id = "IFEO:" + item.registry_value_name;
-            item.name = item.registry_value_name + " (映像劫持)";
+            item.name = item.registry_value_name + KTMT(" (IFEO)");
             item.command = win::wide_to_utf8(wdbg);
             item.target_path = win::wide_to_utf8(wexe);
             item.location = "IFEO\\" + item.registry_value_name + "\\Debugger";
             item.source = StartupSource::ImageFileExecution;
             item.enabled = true;
-            item.status_detail = "已劫持";
+            item.status_detail = KTMT("Hijacked");
             item.can_toggle = false;
             item.can_delete = true;
             if (!wexe.empty()) {
@@ -1015,7 +1016,7 @@ void scan_boot_execute(std::vector<StartupAppInfo>& out) {
         item.location = "HKLM\\...\\Session Manager\\BootExecute";
         item.source = StartupSource::BootExecute;
         item.enabled = true;
-        item.status_detail = "开机执行";
+        item.status_detail = KTMT("Boot execute");
         item.can_toggle = false;
         item.can_delete = false;
         if (!wexe.empty()) {
@@ -1106,9 +1107,9 @@ void StartupCollector::collect(std::vector<StartupAppInfo>& out_items) {
         out_items);
 
     scan_startup_folder(FOLDERID_Startup, HKEY_CURRENT_USER, StartupSource::StartupFolderCurrentUser,
-                        "DIR_CU", "用户启动文件夹", out_items);
+                        "DIR_CU", KTMT("User Startup Folder"), out_items);
     scan_startup_folder(FOLDERID_CommonStartup, HKEY_LOCAL_MACHINE, StartupSource::StartupFolderCommon,
-                        "DIR_LM", "公共启动文件夹", out_items);
+                        "DIR_LM", KTMT("Common Startup Folder"), out_items);
 
     // 2. Microsoft Store / Packaged Apps
     scan_packaged_startup_tasks(out_items);

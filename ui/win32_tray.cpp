@@ -423,19 +423,19 @@ void SystemTrayIcon::show_context_menu() {
         const int cur_mode = callbacks_.get_tray_metric_mode
             ? callbacks_.get_tray_metric_mode(callbacks_.user_data)
             : static_cast<int>(metric_mode_);
-        static const wchar_t* kModeLabels[6] = {
-            L"CPU 总用量",
-            L"内存使用率",
-            L"磁盘活动时间",
-            L"网络吞吐量",
-            L"GPU 总用量",
-            L"固定应用图标"
+        static const char* kModeKeys[6] = {
+            "CPU total usage",
+            "Memory usage",
+            "Disk active time",
+            "Network throughput",
+            "GPU total usage",
+            "Static app icon"
         };
         for (int i = 0; i < 6; ++i) {
             ::AppendMenuW(metric_menu, MF_STRING | (cur_mode == i ? MF_CHECKED : MF_UNCHECKED),
-                          kCmdTrayMetricBase + static_cast<UINT>(i), kModeLabels[i]);
+                          kCmdTrayMetricBase + static_cast<UINT>(i), trw(kModeKeys[i]).c_str());
         }
-        ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(metric_menu), L"托盘图标显示");
+        ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(metric_menu), trw("Tray icon display").c_str());
     }
     ::AppendMenuW(menu, MF_STRING | (topmost ? MF_CHECKED : MF_UNCHECKED), kCmdTopmost, trw("Always on top").c_str());
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);

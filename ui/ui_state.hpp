@@ -153,7 +153,7 @@ struct UiAppState {
 
     // File Lock Inspector page state
     ktui::State<std::string> file_lock_path{""};
-    ktui::State<std::string> file_lock_status{"可将文件直接拖拽到此窗口立即检测，或点击「浏览文件...」选择"};
+    ktui::State<std::string> file_lock_status{""};
     ktui::State<uint64_t> file_lock_rev{0};
     ktui::State<uint32_t> selected_file_lock_pid{0};
     std::vector<uint32_t> file_lock_pids;

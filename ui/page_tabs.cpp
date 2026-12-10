@@ -204,26 +204,26 @@ namespace {
 
 const char* startup_source_label(ktm::StartupSource s) noexcept {
     switch (s) {
-        case ktm::StartupSource::RegistryCurrentUser:          return "注册表 (当前用户)";
-        case ktm::StartupSource::RegistryLocalMachine:         return "注册表 (系统)";
-        case ktm::StartupSource::RegistryLocalMachineWow64:    return "注册表 (32位)";
-        case ktm::StartupSource::RegistryCurrentUserRunOnce:   return "RunOnce (用户)";
-        case ktm::StartupSource::RegistryLocalMachineRunOnce:  return "RunOnce (系统)";
-        case ktm::StartupSource::RegistryLocalMachineWow64RunOnce: return "RunOnce (32位)";
-        case ktm::StartupSource::PolicyRunCurrentUser:         return "策略启动 (用户)";
-        case ktm::StartupSource::PolicyRunLocalMachine:        return "策略启动 (系统)";
-        case ktm::StartupSource::StartupFolderCurrentUser:     return "用户启动文件夹";
-        case ktm::StartupSource::StartupFolderCommon:          return "公共启动文件夹";
-        case ktm::StartupSource::PackagedApp:                  return "商店应用 (UWP)";
-        case ktm::StartupSource::ScheduledTask:                return "计划任务";
-        case ktm::StartupSource::AutoStartService:             return "自启服务";
-        case ktm::StartupSource::BootDriver:                   return "内核驱动";
+        case ktm::StartupSource::RegistryCurrentUser:          return KTMT("Registry (Current User)");
+        case ktm::StartupSource::RegistryLocalMachine:         return KTMT("Registry (System)");
+        case ktm::StartupSource::RegistryLocalMachineWow64:    return KTMT("Registry (32-bit)");
+        case ktm::StartupSource::RegistryCurrentUserRunOnce:   return KTMT("RunOnce (User)");
+        case ktm::StartupSource::RegistryLocalMachineRunOnce:  return KTMT("RunOnce (System)");
+        case ktm::StartupSource::RegistryLocalMachineWow64RunOnce: return KTMT("RunOnce (32-bit)");
+        case ktm::StartupSource::PolicyRunCurrentUser:         return KTMT("Policy Run (User)");
+        case ktm::StartupSource::PolicyRunLocalMachine:        return KTMT("Policy Run (System)");
+        case ktm::StartupSource::StartupFolderCurrentUser:     return KTMT("User Startup Folder");
+        case ktm::StartupSource::StartupFolderCommon:          return KTMT("Common Startup Folder");
+        case ktm::StartupSource::PackagedApp:                  return KTMT("Store App (UWP)");
+        case ktm::StartupSource::ScheduledTask:                return KTMT("Scheduled Task");
+        case ktm::StartupSource::AutoStartService:             return KTMT("Auto-Start Service");
+        case ktm::StartupSource::BootDriver:                   return KTMT("Kernel Driver");
         case ktm::StartupSource::Winlogon:                     return "Winlogon";
-        case ktm::StartupSource::ImageFileExecution:           return "映像劫持 (IFEO)";
+        case ktm::StartupSource::ImageFileExecution:           return KTMT("Image File Execution (IFEO)");
         case ktm::StartupSource::AppInitDll:                   return "AppInit DLL";
         case ktm::StartupSource::BootExecute:                  return "BootExecute";
     }
-    return "未知";
+    return KTMT("Unknown");
 }
 
 ktm::StartupCategory startup_category_from_pivot(int idx) noexcept {
@@ -241,7 +241,7 @@ ktm::StartupCategory startup_category_from_pivot(int idx) noexcept {
 
 std::string startup_status_text(const ktm::StartupAppInfo& item) {
     if (!item.status_detail.empty()) return item.status_detail;
-    return item.enabled ? "已启用" : "已禁用";
+    return item.enabled ? KTMT("Enabled") : KTMT("Disabled");
 }
 
 std::string startup_location_text(const ktm::StartupAppInfo& item) {
@@ -269,7 +269,7 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
             }
         }
         char buf[64]{};
-        std::snprintf(buf, sizeof(buf), "共 %zu 项 (已启用 %zu)", total, enabled_cnt);
+        std::snprintf(buf, sizeof(buf), KTMT("Total %zu items (%zu enabled)"), total, enabled_cnt);
         return buf;
     };
 
@@ -413,12 +413,12 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                         }, !item.can_delete, true}
                     }),
                     ktui::MenuFlyoutItem::separator(),
-                    ktui::MenuFlyoutItem("复制命令 / 路径")
+                    ktui::MenuFlyoutItem(KTMT("Copy command / path"))
                         .svg(menu_icons::kCopy)
                         .disabled(copy_text.empty())
                         .on_click([copy_text]() {
                             copy_text_to_clipboard(copy_text);
-                            ktui::Toast("已复制到剪贴板").title(KTMT("Startup apps")).severity(ktui::ToastSeverity::Success).show();
+                            ktui::Toast(KTMT("Copied to clipboard")).title(KTMT("Startup apps")).severity(ktui::ToastSeverity::Success).show();
                         }),
                     ktui::MenuFlyoutItem(KTMT("Search online"))
                         .svg(menu_icons::kSearch)
@@ -469,13 +469,13 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
 
             ktui::Expanded {
                 ktui::Pivot {
-                    ktui::PivotItem("全部"),
-                    ktui::PivotItem("登录应用"),
-                    ktui::PivotItem("商店应用"),
-                    ktui::PivotItem("计划任务"),
-                    ktui::PivotItem("自启服务"),
-                    ktui::PivotItem("驱动程序"),
-                    ktui::PivotItem("系统引导")
+                    ktui::PivotItem(KTMT("All")),
+                    ktui::PivotItem(KTMT("Logon apps")),
+                    ktui::PivotItem(KTMT("Store apps")),
+                    ktui::PivotItem(KTMT("Scheduled tasks")),
+                    ktui::PivotItem(KTMT("Auto-start services")),
+                    ktui::PivotItem(KTMT("Drivers")),
+                    ktui::PivotItem(KTMT("System boot"))
                 }
                 .selected_index(state.startup_pivot_idx.get())
                 .font_size(17.0f)
@@ -919,8 +919,8 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
 
         for (uint32_t pid : state.file_lock_pids) {
             const auto* p = state.snapshot ? ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid) : nullptr;
-            std::string pname = p ? p->name : ("进程 #" + std::to_string(pid));
-            std::string pstatus = p ? proc_status_label(p->status) : "运行中";
+            std::string pname = p ? p->name : (std::string(KTMT("Process #")) + std::to_string(pid));
+            std::string pstatus = p ? proc_status_label(p->status) : KTMT("Running");
             std::string puser = p ? p->user_name : "-";
             std::string ppath = p ? p->image_path : "";
 
@@ -944,12 +944,16 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
         grid.set_tree_rows(std::move(rows));
     };
 
+    if (state.file_lock_status.get().empty()) {
+        state.file_lock_status.set(KTMT("Drag a file into this window to inspect immediately, or click \"Browse...\" to select"));
+    }
+
     auto toolbar = ktui::VStack {
         ktui::VStack {
-            ktui::Text("文件锁检查器")
+            ktui::Text(KTMT("File lock inspector"))
                 .font_size(20.0f)
                 .font_weight(ktui::FontWeight::SemiBold),
-            ktui::Text("基于 Windows Restart Manager 快速查找正在占用指定文件的进程，支持直接拖入文件检测或浏览选择（含已被占用文件）")
+            ktui::Text(KTMT("Quickly find processes locking a file via Windows Restart Manager. Supports drag-and-drop or browsing (including in-use files)."))
                 .font_size(12.5f)
                 .role(ktui::TextRole::Secondary)
         }
@@ -959,20 +963,20 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
         ktui::HStack {
             ktui::Expanded {
                 ktui::TextBox()
-                    .placeholder("拖入文件到窗口内直接检测，或输入/粘贴文件路径后按回车")
+                    .placeholder(KTMT("Drag a file here to inspect immediately, or enter/paste a file path and press Enter"))
                     .bind_two_way(state.file_lock_path)
                     .on_submit([&state](const std::string& p) {
                         run_file_lock_check(state, p);
                     })
             },
-            ktui::Button("浏览文件...")
+            ktui::Button(KTMT("Browse..."))
                 .variant(ktui::ButtonVariant::Standard)
                 .svg_path(menu_icons::kFolderOpen)
                 .image_size(14.0f)
                 .on_click([&state]() {
                     ktui::FileDialogOptions opt;
-                    opt.title = "选择要检查占用进程的文件";
-                    opt.filters = {{"所有文件 (*.*)", "*.*"}};
+                    opt.title = KTMT("Select a file to check for locking processes");
+                    opt.filters = {{KTMT("All files (*.*)"), "*.*"}};
                     opt.allow_in_use_files = true;
                     if (state.window && state.window->platform_window()) {
                         opt.owner_window_handle = state.window->platform_window()->get_native_handle();
@@ -985,14 +989,14 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
                         }
                     });
                 }),
-            ktui::Button("立即检查")
+            ktui::Button(KTMT("Check now"))
                 .variant(ktui::ButtonVariant::Accent)
                 .svg_path(menu_icons::kSearch)
                 .image_size(14.0f)
                 .on_click([&state]() {
                     run_file_lock_check(state, state.file_lock_path.get());
                 }),
-            ktui::Button("清空")
+            ktui::Button(KTMT("Clear"))
                 .variant(ktui::ButtonVariant::Subtle)
                 .on_click([&state]() {
                     run_file_lock_check(state, "");
@@ -1010,7 +1014,7 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
                         t.set_text(s);
                     })
             },
-            ktui::Button("进程详情")
+            ktui::Button(KTMT("Process details"))
                 .variant(ktui::ButtonVariant::Subtle)
                 .disabled(state.selected_file_lock_pid.get() == 0)
                 .bind(state.selected_file_lock_pid, [](ktui::RenderButton& b, uint32_t pid) {
@@ -1020,7 +1024,7 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
                     const uint32_t pid = state.selected_file_lock_pid.get();
                     if (pid != 0) show_process_inspector_dialog(state, pid);
                 }),
-            ktui::Button("结束占用进程")
+            ktui::Button(KTMT("End locking process"))
                 .variant(ktui::ButtonVariant::Standard)
                 .disabled(state.selected_file_lock_pid.get() == 0)
                 .bind(state.selected_file_lock_pid, [](ktui::RenderButton& b, uint32_t pid) {
@@ -1030,7 +1034,7 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
                     const uint32_t pid = state.selected_file_lock_pid.get();
                     if (pid == 0) return;
                     auto st = ktm::ProcessController::terminate_process(pid);
-                    notify_status("结束占用进程", st);
+                    notify_status(KTMT("End locking process"), st);
                     if (st.ok() && !state.file_lock_path.get().empty()) {
                         run_file_lock_check(state, state.file_lock_path.get());
                     }
@@ -1046,11 +1050,11 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
         .multi_select(false)
         .reserve_scrollbar_space(true)
         .columns({
-            ktui::DataGridColumn("进程名称").width(220.0f).sortable(true),
+            ktui::DataGridColumn(KTMT("Process name")).width(220.0f).sortable(true),
             ktui::DataGridColumn("PID").width(80.0f).sortable(true).numeric(true),
-            ktui::DataGridColumn("状态").width(90.0f).sortable(true),
-            ktui::DataGridColumn("用户名").width(140.0f).sortable(true),
-            ktui::DataGridColumn("可执行路径").width(380.0f).sortable(true)
+            ktui::DataGridColumn(KTMT("Status")).width(90.0f).sortable(true),
+            ktui::DataGridColumn(KTMT("User name")).width(140.0f).sortable(true),
+            ktui::DataGridColumn(KTMT("Executable path")).width(380.0f).sortable(true)
         })
         .row_height(30.0f)
         .tabular_nums(true)
@@ -1076,10 +1080,10 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
             return {
                 make_action_tile_bar({
                     {
-                        "结束任务", menu_icons::kEndTask,
+                        KTMT("End task"), menu_icons::kEndTask,
                         [&state, pid]() {
                             auto st = ktm::ProcessController::terminate_process(pid);
-                            notify_status("结束占用进程", st);
+                            notify_status(KTMT("End locking process"), st);
                             if (st.ok() && !state.file_lock_path.get().empty()) {
                                 run_file_lock_check(state, state.file_lock_path.get());
                             }
@@ -1087,27 +1091,27 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
                         false, true
                     },
                     {
-                        "打开位置", menu_icons::kFolderOpen,
+                        KTMT("Open file location"), menu_icons::kFolderOpen,
                         [exe_path]() {
-                            notify_status("打开文件所在位置", ktm::ProcessController::open_file_location(exe_path));
+                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(exe_path));
                         },
                         !has_path, false
                     },
                     {
-                        "属性", menu_icons::kInfo,
+                        KTMT("Properties"), menu_icons::kInfo,
                         [exe_path]() {
-                            notify_status("属性", ktm::ProcessController::show_file_properties(exe_path));
+                            notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(exe_path));
                         },
                         !has_path, false
                     }
                 }),
                 ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem("进程检查器 (深度详情)")
+                ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                     .svg(menu_icons::kInspector)
                     .on_click([&state, pid]() {
                         show_process_inspector_dialog(state, pid);
                     }),
-                ktui::MenuFlyoutItem("转到详细信息")
+                ktui::MenuFlyoutItem(KTMT("Go to details"))
                     .svg(menu_icons::kGoTo)
                     .on_click([&state, pid]() {
                         state.selected_detail_pid.set(pid);
@@ -1151,8 +1155,8 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     auto build_appearance_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
         const bool hw_active = state.window && state.window->is_hardware_accelerated();
         const std::string hw_desc = hw_active
-            ? "开启后可提高软件流畅度，但内存使用会升高，启动速度也会变慢一些（当前运行：DirectX 12 硬件加速）"
-            : "开启后可提高软件流畅度，但内存使用会升高，启动速度也会变慢一些（默认关闭；当前运行：CPU 软渲染）";
+            ? KTMT("Improves UI smoothness at the cost of higher memory usage and slightly slower startup (currently running: DirectX 12 hardware acceleration)")
+            : KTMT("Improves UI smoothness at the cost of higher memory usage and slightly slower startup (off by default; currently running: CPU software rendering)");
 
         std::vector<ktui::ComboBoxItem> language_items;
         language_items.reserve(ktm::i18n::kLanguageCount);
@@ -1287,19 +1291,19 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("硬件加速 (DirectX 12)")
+            ktui::SettingsCard(KTMT("Hardware acceleration (DirectX 12)"))
                 .description(hw_desc)
                 .child(
                     ktui::ToggleSwitch()
                         .checked(state.hardware_acceleration.get())
                         .on_change([&state](bool on) {
                             save_ui_config(state);
-                            ktui::ContentDialog("需要重启任务管理器")
+                            ktui::ContentDialog(KTMT("Restart required"))
                                 .content(on
-                                    ? "已开启 DirectX 12 硬件加速，需要重启任务管理器才能生效。是否立即重启？"
-                                    : "已关闭硬件加速（切换为 CPU 软渲染），需要重启任务管理器才能生效。是否立即重启？")
-                                .primary_button("立即重启")
-                                .close_button("稍后重启")
+                                    ? KTMT("DirectX 12 hardware acceleration has been enabled. Restart Task Manager now for it to take effect?")
+                                    : KTMT("Hardware acceleration has been disabled (switched to CPU software rendering). Restart Task Manager now for it to take effect?"))
+                                .primary_button(KTMT("Restart now"))
+                                .close_button(KTMT("Restart later"))
                                 .on_result([&state](ktui::ContentDialogResult res) {
                                     if (res == ktui::ContentDialogResult::Primary) {
                                         relaunch_self(state);
@@ -1311,13 +1315,13 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("界面动画")
-                .description("控制全局过渡与控件动效；关闭动画可显著降低低性能设备 CPU 占用，并强制关闭鼠标光晕")
+            ktui::SettingsCard(KTMT("Interface animations"))
+                .description(KTMT("Control global transitions and control animations; turning off animations lowers CPU usage on low-end devices and disables pointer reveal"))
                 .child(
                     ktui::ComboBox {
-                        ktui::ComboBoxItem("跟随系统"),
-                        ktui::ComboBoxItem("开启"),
-                        ktui::ComboBoxItem("关闭")
+                        ktui::ComboBoxItem(KTMT("Follow system")),
+                        ktui::ComboBoxItem(KTMT("On")),
+                        ktui::ComboBoxItem(KTMT("Off"))
                     }
                     .selected_index(state.animation_mode.get())
                     .width(165.0f)
@@ -1333,8 +1337,8 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("鼠标光晕效果")
-                .description("鼠标悬停按钮、卡片与导航项时的跟随高光（可在开启动画时独立关闭；关闭动画时强制禁用）")
+            ktui::SettingsCard(KTMT("Pointer reveal effect"))
+                .description(KTMT("Hover highlight following the pointer on buttons, cards, and navigation items (can be toggled independently when animations are on; forced off when animations are off)"))
                 .child(
                     ktui::ToggleSwitch()
                         .checked(ktui::MotionSettings::effective_pointer_reveal_enabled())
@@ -1361,19 +1365,19 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     auto build_general_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
         std::vector<ktui::WidgetPtr> cards;
         cards.push_back(
-            ktui::SettingsCard("默认起始页")
-                .description("启动任务管理器时默认打开的页面")
+            ktui::SettingsCard(KTMT("Default start page"))
+                .description(KTMT("Page opened by default when Task Manager starts"))
                 .child(
                     ktui::ComboBox {
-                        ktui::ComboBoxItem("进程"),
-                        ktui::ComboBoxItem("性能"),
-                        ktui::ComboBoxItem("应用历史记录"),
-                        ktui::ComboBoxItem("启动应用"),
-                        ktui::ComboBoxItem("用户"),
-                        ktui::ComboBoxItem("详细信息"),
-                        ktui::ComboBoxItem("服务"),
-                        ktui::ComboBoxItem("连接"),
-                        ktui::ComboBoxItem("文件锁检查器")
+                        ktui::ComboBoxItem(KTMT("Processes")),
+                        ktui::ComboBoxItem(KTMT("Performance")),
+                        ktui::ComboBoxItem(KTMT("App history")),
+                        ktui::ComboBoxItem(KTMT("Startup apps")),
+                        ktui::ComboBoxItem(KTMT("Users")),
+                        ktui::ComboBoxItem(KTMT("Details")),
+                        ktui::ComboBoxItem(KTMT("Services")),
+                        ktui::ComboBoxItem(KTMT("Connections")),
+                        ktui::ComboBoxItem(KTMT("File lock inspector"))
                     }
                     .selected_index(state.default_page_idx.get())
                     .width(165.0f)
@@ -1384,14 +1388,14 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("实时更新速度")
-                .description("控制任务管理器内核采样频率（也可按 Space 键快速暂停/恢复）")
+            ktui::SettingsCard(KTMT("Real-time update speed"))
+                .description(KTMT("Control the kernel sampling rate (press Space to pause/resume quickly)"))
                 .child(
                     ktui::ComboBox {
-                        ktui::ComboBoxItem("高 (0.5 秒)"),
-                        ktui::ComboBoxItem("正常 (1.0 秒)"),
-                        ktui::ComboBoxItem("低 (2.0 秒)"),
-                        ktui::ComboBoxItem("已暂停")
+                        ktui::ComboBoxItem(KTMT("High (0.5 s)")),
+                        ktui::ComboBoxItem(KTMT("Normal (1.0 s)")),
+                        ktui::ComboBoxItem(KTMT("Low (2.0 s)")),
+                        ktui::ComboBoxItem(KTMT("Paused"))
                     }
                     .selected_index(state.update_speed_idx.get())
                     .width(165.0f)
@@ -1403,13 +1407,13 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("字节单位制")
-                .description("切换内存、磁盘、网络等容量数字的单位标准")
+            ktui::SettingsCard(KTMT("Byte unit system"))
+                .description(KTMT("Switch the unit standard for memory, disk, network, and other capacity values"))
                 .child(
                     ktui::ComboBox {
-                        ktui::ComboBoxItem("传统 (KB / MB / GB)"),
-                        ktui::ComboBoxItem("二进制 IEC (KiB / MiB / GiB)"),
-                        ktui::ComboBoxItem("十进制 SI (kB / MB / GB)")
+                        ktui::ComboBoxItem(KTMT("Traditional (KB / MB / GB)")),
+                        ktui::ComboBoxItem(KTMT("Binary IEC (KiB / MiB / GiB)")),
+                        ktui::ComboBoxItem(KTMT("Decimal SI (kB / MB / GB)"))
                     }
                     .selected_index(state.byte_unit_idx.get())
                     .width(210.0f)
@@ -1422,8 +1426,8 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("窗口置顶")
-                .description("始终将任务管理器窗口置于其他窗口最前方")
+            ktui::SettingsCard(KTMT("Always on top"))
+                .description(KTMT("Keep the Task Manager window above other windows"))
                 .child(
                     ktui::ToggleSwitch()
                         .checked(state.always_on_top.get())
@@ -1438,8 +1442,8 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("关闭时最小化到系统托盘")
-                .description("点击关闭按钮时隐藏至通知区域托盘图标，可在托盘菜单彻底退出")
+            ktui::SettingsCard(KTMT("Minimize to tray on close"))
+                .description(KTMT("Hide to the notification area when closing; exit fully from the tray menu"))
                 .child(
                     ktui::ToggleSwitch()
                         .checked(state.minimize_to_tray.get())
@@ -1450,16 +1454,16 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("托盘图标显示")
-                .description("选择系统托盘实时柱状图展示的性能指标（也可右键托盘图标快速切换）")
+            ktui::SettingsCard(KTMT("Tray icon display"))
+                .description(KTMT("Choose the performance metric shown in the live tray bar icon (also switchable from the tray menu)"))
                 .child(
                     ktui::ComboBox {
-                        ktui::ComboBoxItem("CPU 总用量"),
-                        ktui::ComboBoxItem("内存使用率"),
-                        ktui::ComboBoxItem("磁盘活动时间"),
-                        ktui::ComboBoxItem("网络吞吐量"),
-                        ktui::ComboBoxItem("GPU 总用量"),
-                        ktui::ComboBoxItem("固定应用图标")
+                        ktui::ComboBoxItem(KTMT("CPU total usage")),
+                        ktui::ComboBoxItem(KTMT("Memory usage")),
+                        ktui::ComboBoxItem(KTMT("Disk active time")),
+                        ktui::ComboBoxItem(KTMT("Network throughput")),
+                        ktui::ComboBoxItem(KTMT("GPU total usage")),
+                        ktui::ComboBoxItem(KTMT("Static app icon"))
                     }
                     .selected_index(state.tray_metric_mode.get())
                     .width(165.0f)
@@ -1478,11 +1482,11 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     auto build_system_tab = [&state, elevated, wrap_tab]() -> ktui::WidgetPtr {
         std::vector<ktui::WidgetPtr> cards;
         cards.push_back(
-            ktui::SettingsCard("权限状态")
-                .description(elevated ? "当前已以管理员身份运行（ETW 进程网络监控与 SeDebugPrivilege 已启用）"
-                                      : "当前为标准用户权限，提升权限可解锁完整进程命令行、服务控制与 ETW 网络监控")
+            ktui::SettingsCard(KTMT("Privilege status"))
+                .description(elevated ? KTMT("Running as administrator (ETW process network monitoring and SeDebugPrivilege enabled)")
+                                      : KTMT("Running as a standard user; elevating unlocks full process command lines, service control, and ETW network monitoring"))
                 .child(
-                    ktui::Button(elevated ? "已提权 (Admin)" : "以管理员身份重启")
+                    ktui::Button(elevated ? KTMT("Elevated (Admin)") : KTMT("Restart as administrator"))
                         .variant(elevated ? ktui::ButtonVariant::Subtle : ktui::ButtonVariant::Accent)
                         .disabled(elevated)
                         .on_click([&state]() {
@@ -1492,8 +1496,8 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("启动时自动提权运行")
-                .description("若当前为标准用户启动，则自动尝试以管理员身份启动")
+            ktui::SettingsCard(KTMT("Auto-elevate on startup"))
+                .description(KTMT("If started as a standard user, automatically try to start as administrator"))
                 .child(
                     ktui::ToggleSwitch()
                         .checked(state.auto_elevate_on_startup.get())
@@ -1504,15 +1508,15 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard("替换系统任务管理器")
-                .description("启用后，按 Ctrl+Shift+Esc、任务栏右键等系统入口将自动打开本任务管理器（需要管理员权限）")
+            ktui::SettingsCard(KTMT("Replace system Task Manager"))
+                .description(KTMT("When enabled, Ctrl+Shift+Esc, taskbar right-click, and other system entry points open this Task Manager (requires administrator rights)"))
                 .child(
                     ktui::ToggleSwitch()
                         .checked(state.replace_system_taskmgr.get())
                         .on_change([&state](bool enable) {
                             auto st = ktm::SystemController::set_replace_system_task_manager(enable);
                             if (!st.ok()) {
-                                notify_status("替换系统任务管理器", st);
+                                notify_status(KTMT("Replace system Task Manager"), st);
                                 const bool actual = ktm::SystemController::is_replacing_system_task_manager();
                                 if (state.app) {
                                     state.app->dispatcher().post_task([&state, actual]() {
@@ -1531,8 +1535,8 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
 
     auto build_about_tab = [&state, elevated]() -> ktui::WidgetPtr {
         const bool hw_active = state.window && state.window->is_hardware_accelerated();
-        const std::string render_mode_text = hw_active ? "DirectX 12 硬件加速" : "CPU 软渲染（瓦片脏区光栅化）";
-        const std::string priv_text = elevated ? "管理员权限 (Administrator)" : "标准用户权限";
+        const std::string render_mode_text = hw_active ? KTMT("DirectX 12 hardware acceleration") : KTMT("CPU software rendering (dirty-tile rasterization)");
+        const std::string priv_text = elevated ? KTMT("Administrator") : KTMT("Standard user");
 
         auto make_info_row = [](const std::string& label, const std::string& value) -> ktui::WidgetPtr {
             return ktui::HStack {
@@ -1568,7 +1572,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         }
                         .align_items(ktui::AlignItems::Center)
                         .spacing(10.0f),
-                        ktui::TextBlock("面向 Windows 11 打造的轻量级现代任务管理器 — 采用 MSVC C++20 与 KerneTile / KTUI v2.3 构建")
+                        ktui::TextBlock(KTMT("A lightweight modern Task Manager built for Windows 11 — powered by MSVC C++20 and KerneTile / KTUI v2.3"))
                             .font_size(13.5f)
                             .role(ktui::TextRole::Secondary)
                             .overflow(ktui::TextOverflow::Wrap)
@@ -1580,10 +1584,10 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
 
                     // 软件介绍
                     ktui::VStack {
-                        ktui::Text("关于本软件")
+                        ktui::Text(KTMT("About this app"))
                             .font_size(15.5f)
                             .font_weight(ktui::FontWeight::SemiBold),
-                        ktui::TextBlock("KTaskManager 致力于以极低的 CPU 与内存开销还原并增强 Windows 11 任务管理器体验。软件采用纯 C++20 零异常 / 零 RTTI 逻辑内核，内置进程树与应用分组、CPU/内存/磁盘/网络/GPU 实时性能图表、ETW 进程级网络监控、TCP/UDP 连接管理、服务与启动项控制以及基于 Restart Manager 的独立文件锁检查器。")
+                        ktui::TextBlock(KTMT("KTaskManager aims to recreate and enhance the Windows 11 Task Manager experience with minimal CPU and memory overhead. Built on a zero-exception / zero-RTTI C++20 core, it features process trees & app grouping, real-time CPU/Memory/Disk/Network/GPU graphs, ETW per-process network monitoring, TCP/UDP connection management, service & startup control, and a Restart Manager-based File Lock Inspector."))
                             .font_size(13.0f)
                             .role(ktui::TextRole::Secondary)
                             .overflow(ktui::TextOverflow::Wrap)
@@ -1596,13 +1600,13 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
 
                     // 运行环境与技术信息
                     ktui::VStack {
-                        ktui::Text("运行环境与技术栈")
+                        ktui::Text(KTMT("Runtime & Tech Stack"))
                             .font_size(15.5f)
                             .font_weight(ktui::FontWeight::SemiBold),
-                        make_info_row("当前渲染模式", render_mode_text),
-                        make_info_row("当前运行权限", priv_text),
-                        make_info_row("采集内核", "ktm_core (ETW / DXGI / PDH / NT Native API · 零异常零 RTTI)"),
-                        make_info_row("UI 与渲染引擎", "KerneTile & KTUI v2.3 (DirectX 12 / CPU 瓦片双引擎 · Fluent 2 / Mica)")
+                        make_info_row(KTMT("Render mode"), render_mode_text),
+                        make_info_row(KTMT("Privilege level"), priv_text),
+                        make_info_row(KTMT("Collection core"), KTMT("ktm_core (ETW / DXGI / PDH / NT Native API · Zero-exception & Zero-RTTI)")),
+                        make_info_row(KTMT("UI & Renderer"), KTMT("KerneTile & KTUI v2.3 (DirectX 12 / CPU Dual-Tile Engine · Fluent 2 / Mica)"))
                     }
                     .align_items(ktui::AlignItems::Stretch)
                     .spacing(8.0f),
@@ -1611,23 +1615,23 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
 
                     // 开源仓库与问题反馈
                     ktui::VStack {
-                        ktui::Text("开源仓库与问题反馈")
+                        ktui::Text(KTMT("Open Source & Feedback"))
                             .font_size(15.5f)
                             .font_weight(ktui::FontWeight::SemiBold),
-                        ktui::TextBlock("如果您在使用过程中遇到 Bug、界面渲染异常、性能问题，或希望提出新功能建议，欢迎前往 GitHub 仓库提交 Issue 或参与讨论。")
+                        ktui::TextBlock(KTMT("If you encounter bugs, rendering glitches, performance issues, or have feature suggestions, feel free to open an issue or join the discussion on GitHub."))
                             .font_size(13.0f)
                             .role(ktui::TextRole::Secondary)
                             .overflow(ktui::TextOverflow::Wrap),
                         ktui::HStack {
-                            ktui::HyperlinkButton("GitHub 仓库 (KTaskManager)", "https://github.com/Laster-dev/KTaskManager")
+                            ktui::HyperlinkButton(KTMT("GitHub Repository (KTaskManager)"), "https://github.com/Laster-dev/KTaskManager")
                                 .svg_path(menu_icons::kWindowSwitch)
                                 .image_size(14.0f)
                                 .font_size(13.0f),
-                            ktui::HyperlinkButton("反馈问题 / Issues", "https://github.com/Laster-dev/KTaskManager/issues")
+                            ktui::HyperlinkButton(KTMT("Report Issues"), "https://github.com/Laster-dev/KTaskManager/issues")
                                 .svg_path(menu_icons::kInfo)
                                 .image_size(14.0f)
                                 .font_size(13.0f),
-                            ktui::HyperlinkButton("UI 框架 (KerneTile)", "https://github.com/Laster-dev/KerneTile")
+                            ktui::HyperlinkButton(KTMT("UI Framework (KerneTile)"), "https://github.com/Laster-dev/KerneTile")
                                 .svg_path(menu_icons::kInspector)
                                 .image_size(14.0f)
                                 .font_size(13.0f)
@@ -1648,10 +1652,10 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     return ktui::Box {
         ktui::ZStack {
             ktui::Pivot {
-                ktui::PivotItem("外观与性能"),
-                ktui::PivotItem("常规与显示"),
-                ktui::PivotItem("系统与权限"),
-                ktui::PivotItem("关于")
+                ktui::PivotItem(KTMT("Appearance & Performance")),
+                ktui::PivotItem(KTMT("General & Display")),
+                ktui::PivotItem(KTMT("System & Privileges")),
+                ktui::PivotItem(KTMT("About"))
             }
             .selected_index(state.settings_pivot_idx.get())
             .font_size(18.0f)
@@ -1670,7 +1674,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
 
             ktui::Align {
                 ktui::Box {
-                    ktui::HyperlinkButton("原生任务管理器")
+                    ktui::HyperlinkButton(KTMT("Native Task Manager"))
                         .svg_path(menu_icons::kWindowSwitch)
                         .image_size(14.0f)
                         .height(32.0f)
@@ -1679,7 +1683,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .on_click([]() {
                             auto st = ktm::SystemController::open_native_task_manager();
                             if (!st.ok()) {
-                                notify_status("打开原生任务管理器", st);
+                                notify_status(KTMT("Open native Task Manager"), st);
                             }
                         })
                 }

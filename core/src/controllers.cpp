@@ -1,4 +1,5 @@
 #include "ktm/controllers.hpp"
+#include "ktm/i18n.hpp"
 #include "ktm/win_utils.hpp"
 
 #include <cstring>
@@ -662,7 +663,7 @@ Status StartupController::set_startup_enabled(const StartupAppInfo& item, bool e
                                             IID_ITaskService, reinterpret_cast<void**>(&svc));
             if (FAILED(hr) || !svc) {
                 cleanup_co();
-                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), "无法连接到任务计划程序服务");
+                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), KTMT("Unable to connect to Task Scheduler service"));
             }
             VARIANT empty;
             ::VariantInit(&empty);
@@ -670,7 +671,7 @@ Status StartupController::set_startup_enabled(const StartupAppInfo& item, bool e
             if (FAILED(hr)) {
                 svc->Release();
                 cleanup_co();
-                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), "连接任务计划程序失败");
+                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), KTMT("Failed to connect to Task Scheduler"));
             }
 
             std::wstring full_path = win::utf8_to_wide(item.registry_value_name);
@@ -685,7 +686,7 @@ Status StartupController::set_startup_enabled(const StartupAppInfo& item, bool e
             if (FAILED(hr) || !folder) {
                 svc->Release();
                 cleanup_co();
-                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), "未找到计划任务目录");
+                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), KTMT("Scheduled task folder not found"));
             }
 
             IRegisteredTask* task = nullptr;
@@ -696,7 +697,7 @@ Status StartupController::set_startup_enabled(const StartupAppInfo& item, bool e
                 folder->Release();
                 svc->Release();
                 cleanup_co();
-                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), "未找到指定的计划任务");
+                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), KTMT("Scheduled task not found"));
             }
 
             hr = task->put_Enabled(enable ? VARIANT_TRUE : VARIANT_FALSE);
@@ -708,7 +709,7 @@ Status StartupController::set_startup_enabled(const StartupAppInfo& item, bool e
             if (FAILED(hr)) {
                 DWORD werr = (HRESULT_FACILITY(hr) == FACILITY_WIN32) ? HRESULT_CODE(hr) : static_cast<DWORD>(hr);
                 return Status::error(win::map_win32_error(werr), werr,
-                                     "修改计划任务状态失败（可能需要管理员权限）");
+                                     KTMT("Failed to update scheduled task state (administrator privileges may be required)"));
             }
             return Status::success();
         }
@@ -716,14 +717,14 @@ Status StartupController::set_startup_enabled(const StartupAppInfo& item, bool e
         case StartupSource::BootDriver: {
             if (!item.can_toggle) {
                 return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED,
-                                     "核心引导/系统驱动不允许在此禁用");
+                                     KTMT("Core boot / system drivers cannot be disabled here"));
             }
             return ServiceController::set_startup_type(
                 item.registry_value_name,
                 enable ? ServiceStartupType::Automatic : ServiceStartupType::Disabled);
         }
         default:
-            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "该启动项类型不支持切换启用/禁用状态");
+            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, KTMT("This startup item type does not support toggling enabled/disabled state"));
     }
 
     win::UniqueRegKey key;
@@ -953,7 +954,7 @@ Result<DWORD> start_trusted_installer_service() {
     ::CloseServiceHandle(scm);
     if (pid == 0) {
         return Result<DWORD>::error(win::map_win32_error(last_err), last_err,
-                                    "等待 TrustedInstaller 服务启动超时");
+                                    KTMT("Timed out waiting for TrustedInstaller service to start"));
     }
     return Result<DWORD>::success(pid);
 }
@@ -964,7 +965,7 @@ Status launch_system_or_trusted_installer(
     RunPrivilegeLevel level) {
     if (!win::is_process_elevated()) {
         return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
-                             "当前管理器非管理员权限，无法以 SYSTEM / TrustedInstaller 身份创建任务");
+                             KTMT("Task Manager is not running as administrator; cannot create task as SYSTEM / TrustedInstaller"));
     }
 
     if (auto st = enable_current_privilege(SE_DEBUG_NAME); !st.ok()) {
@@ -976,7 +977,7 @@ Status launch_system_or_trusted_installer(
 
     const DWORD winlogon_pid = find_winlogon_pid();
     if (winlogon_pid == 0) {
-        return Status::error(ErrorCode::NotFound, ERROR_NOT_FOUND, "未找到 winlogon.exe 进程");
+        return Status::error(ErrorCode::NotFound, ERROR_NOT_FOUND, KTMT("winlogon.exe process not found"));
     }
 
     win::UniqueHandle h_winlogon(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, winlogon_pid));
@@ -1228,7 +1229,7 @@ Status launch_medium_integrity_process(const std::wstring& wfile, const std::wst
     win::UniqueHandle med_tok;
     if (!acquire_medium_user_token(med_tok)) {
         return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
-                             "无法获取标准用户令牌（请确认 explorer.exe 正在运行）");
+                             KTMT("Unable to obtain standard user token (ensure explorer.exe is running)"));
     }
     return launch_with_primary_token(med_tok.get(), wfile, wargs, false);
 }
@@ -1476,7 +1477,7 @@ Status SystemController::set_replace_system_task_manager(bool enable) {
         if (rc != ERROR_SUCCESS) {
             if (rc == ERROR_ACCESS_DENIED) {
                 return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
-                                     "替换系统任务管理器需要管理员权限，请先以管理员身份运行");
+                                     KTMT("Administrator privileges are required to replace the system Task Manager"));
             }
             return Status::error(win::map_win32_error(static_cast<DWORD>(rc)),
                                  static_cast<DWORD>(rc),
@@ -1504,7 +1505,7 @@ Status SystemController::set_replace_system_task_manager(bool enable) {
     if (rc != ERROR_SUCCESS) {
         if (rc == ERROR_ACCESS_DENIED) {
             return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
-                                 "恢复系统任务管理器需要管理员权限，请先以管理员身份运行");
+                                 KTMT("Administrator privileges are required to restore the system Task Manager"));
         }
         return Status::error(win::map_win32_error(static_cast<DWORD>(rc)),
                              static_cast<DWORD>(rc),
@@ -1823,7 +1824,7 @@ Status StartupController::delete_startup_entry(const StartupAppInfo& item) {
                                             IID_ITaskService, reinterpret_cast<void**>(&svc));
             if (FAILED(hr) || !svc) {
                 cleanup_co();
-                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), "无法连接到任务计划程序服务");
+                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), KTMT("Unable to connect to Task Scheduler service"));
             }
             VARIANT empty;
             ::VariantInit(&empty);
@@ -1831,7 +1832,7 @@ Status StartupController::delete_startup_entry(const StartupAppInfo& item) {
             if (FAILED(hr)) {
                 svc->Release();
                 cleanup_co();
-                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), "连接任务计划程序失败");
+                return Status::error(ErrorCode::SystemError, static_cast<DWORD>(hr), KTMT("Failed to connect to Task Scheduler"));
             }
 
             std::wstring full_path = win::utf8_to_wide(item.registry_value_name);
@@ -1846,7 +1847,7 @@ Status StartupController::delete_startup_entry(const StartupAppInfo& item) {
             if (FAILED(hr) || !folder) {
                 svc->Release();
                 cleanup_co();
-                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), "未找到计划任务目录");
+                return Status::error(ErrorCode::NotFound, static_cast<DWORD>(hr), KTMT("Scheduled task folder not found"));
             }
 
             BSTR btask = ::SysAllocString(task_name.c_str());
@@ -1859,7 +1860,7 @@ Status StartupController::delete_startup_entry(const StartupAppInfo& item) {
             if (FAILED(hr)) {
                 DWORD werr = (HRESULT_FACILITY(hr) == FACILITY_WIN32) ? HRESULT_CODE(hr) : static_cast<DWORD>(hr);
                 return Status::error(win::map_win32_error(werr), werr,
-                                     "删除计划任务失败（可能需要管理员权限）");
+                                     KTMT("Failed to delete scheduled task (administrator privileges may be required)"));
             }
             return Status::success();
         }
@@ -1880,7 +1881,7 @@ Status StartupController::delete_startup_entry(const StartupAppInfo& item) {
             return Status::success();
         }
         default:
-            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "该启动项类型不支持直接删除，请使用禁用或对应管理工具");
+            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, KTMT("This startup item type does not support direct deletion; please disable it or use the corresponding management tool"));
     }
 
     win::UniqueRegKey key;
@@ -1900,11 +1901,11 @@ Status StartupController::delete_startup_entry(const StartupAppInfo& item) {
 
 Result<std::vector<uint32_t>> SystemController::find_file_locking_pids(const std::string& file_path) {
     if (file_path.empty()) {
-        return Result<std::vector<uint32_t>>::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "文件路径为空");
+        return Result<std::vector<uint32_t>>::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, KTMT("File path is empty"));
     }
     HMODULE rm = ::LoadLibraryW(L"rstrtmgr.dll");
     if (!rm) {
-        return Result<std::vector<uint32_t>>::error(ErrorCode::NotSupported, ::GetLastError(), "无法加载 rstrtmgr.dll");
+        return Result<std::vector<uint32_t>>::error(ErrorCode::NotSupported, ::GetLastError(), KTMT("Unable to load rstrtmgr.dll"));
     }
 
     struct KtmRmUniqueProcess {
@@ -1933,7 +1934,7 @@ Result<std::vector<uint32_t>> SystemController::find_file_locking_pids(const std
 
     if (!pStart || !pReg || !pList || !pEnd) {
         ::FreeLibrary(rm);
-        return Result<std::vector<uint32_t>>::error(ErrorCode::NotSupported, ERROR_PROC_NOT_FOUND, "Restart Manager API 不可用");
+        return Result<std::vector<uint32_t>>::error(ErrorCode::NotSupported, ERROR_PROC_NOT_FOUND, KTMT("Restart Manager API is unavailable"));
     }
 
     DWORD session = 0;
