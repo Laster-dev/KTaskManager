@@ -266,6 +266,20 @@ CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path) {
     return out;
 }
 
+CachedRowIcon resolve_row_icon_async(ktm::IconCache& cache, const std::string& path) {
+    CachedRowIcon out;
+    out.image = cache.try_get_icon_for_path(path, false);
+    if (out.image) {
+        out.cache_key = hash_icon_key(path.empty() ? "__default_app__" : path);
+    } else {
+        // Not extracted yet: draw the generic app icon under its own texture key so the real
+        // icon (keyed by path) is uploaded fresh once the background worker finishes.
+        out.cache_key = hash_icon_key("__default_app__");
+        out.image = cache.default_app_icon(false);
+    }
+    return out;
+}
+
 ktui::DataGridCellMeta efficiency_status_cell_meta(bool is_efficiency_mode) {
     if (!is_efficiency_mode) {
         return ktui::DataGridCellMeta{};

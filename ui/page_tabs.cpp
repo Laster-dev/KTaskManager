@@ -85,7 +85,9 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
         for (const auto* e : list) {
             visible_app_names->push_back(e->app_name);
             std::string aid = "apph:" + e->package_family_name;
-            (*state.app_history_row_icons)[aid] = resolve_row_icon(state.engine.icon_cache(), e->icon_path);
+            // Async: SRUM brings in hundreds of cold, rarely-run executables; extracting their icons
+            // synchronously here (UI thread) froze the page for seconds on first open.
+            (*state.app_history_row_icons)[aid] = resolve_row_icon_async(state.engine.icon_cache(), e->icon_path);
             ktui::DataGridRow r({
                 e->app_name,
                 fmt_cpu_time(e->cpu_time_ms * 10000ULL),

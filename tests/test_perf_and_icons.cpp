@@ -3,8 +3,10 @@
 #include "ktm/engine.hpp"
 #include "ktm/icon_cache.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <Windows.h>
@@ -155,8 +157,54 @@ static void test_sampling_performance_and_handle_leak() {
     KTM_EXPECT_LE(handle_delta, 4);
 }
 
+static void test_icon_cache_async_extraction() {
+    IconCache cache;
+    std::atomic<int> ready_calls{0};
+    cache.set_async_ready_callback([&ready_calls]() { ready_calls.fetch_add(1); });
+
+    const std::string paths[] = {
+        "C:\\Windows\\notepad.exe",
+        "C:\\Windows\\regedit.exe",
+        "C:\\Windows\\System32\\calc.exe",
+        "C:\\NonExistent\\AsyncFake.exe",
+    };
+
+    // First call must not block on extraction: it only queues work (cache miss -> nullptr)
+    for (const auto& p : paths) {
+        KTM_EXPECT_TRUE(cache.try_get_icon_for_path(p, false) == nullptr);
+    }
+    // Duplicate requests while in flight are coalesced (non-blocking, no second queue entry)
+    (void)cache.try_get_icon_for_path(paths[0], false);
+    // Empty path resolves to the default icon immediately
+    auto def = cache.try_get_icon_for_path("", false);
+    KTM_EXPECT_TRUE(def != nullptr && def->valid());
+
+    bool all_ready = false;
+    for (int i = 0; i < 200 && !all_ready; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        all_ready = true;
+        for (const auto& p : paths) {
+            auto img = cache.try_get_icon_for_path(p, false);
+            if (!img) { all_ready = false; break; }
+            KTM_EXPECT_TRUE(img->valid());
+        }
+    }
+    KTM_EXPECT_TRUE(all_ready);
+    KTM_EXPECT_TRUE(ready_calls.load() >= 1);
+    // Async results land in the same cache as the synchronous API
+    auto sync_hit = cache.get_icon_for_path("c:\\windows\\NOTEPAD.EXE", false);
+    KTM_EXPECT_EQ(sync_hit.get(), cache.try_get_icon_for_path(paths[0], false).get());
+
+    // Destruction with queued work must join cleanly
+    IconCache tmp;
+    for (int i = 0; i < 32; ++i) {
+        (void)tmp.try_get_icon_for_path("C:\\NonExistent\\Burst" + std::to_string(i) + ".exe", false);
+    }
+}
+
 int main() {
     ktm::test::run_test("IconCacheExtractionAndGdiLeak", test_icon_cache_extraction_and_gdi_leak);
+    ktm::test::run_test("IconCacheAsyncExtraction", test_icon_cache_async_extraction);
     ktm::test::run_test("AdminPrivilegedFeatures", test_admin_privileged_features);
     ktm::test::run_test("SamplingPerformanceAndHandleLeak", test_sampling_performance_and_handle_leak);
     return ktm::test::summarize_tests();

@@ -30,6 +30,8 @@ struct ProcessInfo {
     std::string user_name;         // DOMAIN\User or SYSTEM
     std::string package_full_name; // Non-empty for UWP / packaged apps
     std::string aumid;             // ApplicationUserModelId for packaged apps
+    std::string work_unit_title;   // Live WorkUnit title from PerfCounter (Edge / WebView2 / Copilot)
+    uint32_t work_unit_kind = 0;   // 1..11 WorkUnit kind (maps to Taskmgr.exe icon resources 0x781E..0x7827)
 
     ProcessCategory category = ProcessCategory::Background;
     ProcessStatus status = ProcessStatus::Running;
@@ -43,6 +45,7 @@ struct ProcessInfo {
     bool is_uac_virtualized = false;
     bool is_efficiency_mode = false;
     bool is_immersive = false;
+    bool is_immersive_broker = false;
     bool is_critical_system = false;
     bool is_windows_os_binary = false;
     bool dep_enabled = false;
@@ -103,6 +106,7 @@ struct ProcessGroup {
     bool any_suspended = false;
     bool any_not_responding = false;
     bool any_efficiency_mode = false;
+    bool all_efficiency_mode = false;
 
     std::vector<uint32_t> child_pids;
 };

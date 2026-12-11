@@ -47,3 +47,6 @@
 {"End owning process", {"结束所属进程", "結束所屬處理程序", "所有プロセスを終了", "소유 프로세스 끝내기", "Terminer le processus propriétaire", "Besitzenden Prozess beenden", "Finalizar proceso propietario"}},
 {"Minimize window", {"最小化窗口", "最小化視窗", "ウィンドウを最小化", "창 최소화", "Réduire la fenêtre", "Fenster minimieren", "Minimizar ventana"}},
 {"Maximize window", {"最大化窗口", "最大化視窗", "ウィンドウを最大化", "창 최대화", "Agrandir la fenêtre", "Fenster maximieren", "Maximizar ventana"}},
+{"GPU Process", {"GPU 进程", "GPU 處理程序", "GPU プロセス", "GPU 프로세스", "Processus GPU", "GPU-Prozess", "Proceso de GPU"}},
+{"Renderer", {"呈现器", "轉譯器", "レンダラー", "렌더러", "Rendu", "Renderer", "Representador"}},
+{"Utility", {"实用工具", "公用程式", "ユーティリティ", "유틸리티", "Utilitaire", "Hilfsprogramm", "Utilidad"}},

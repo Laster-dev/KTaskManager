@@ -50,6 +50,12 @@ static void test_cpu_percent_formula() {
     KTM_EXPECT_NEAR(ProcessCollector::compute_cpu_percent(10'000'000ULL, 10'000'000ULL, 8), 12.5, 1e-5);
     // Over-100% clamped to 100.0
     KTM_EXPECT_NEAR(ProcessCollector::compute_cpu_percent(100'000'000ULL, 10'000'000ULL, 4), 100.0, 1e-5);
+
+    // CycleTime proportion formula
+    KTM_EXPECT_NEAR(ProcessCollector::compute_cycle_cpu_percent(500, 0), 0.0, 1e-6);
+    KTM_EXPECT_NEAR(ProcessCollector::compute_cycle_cpu_percent(0, 1000), 0.0, 1e-6);
+    KTM_EXPECT_NEAR(ProcessCollector::compute_cycle_cpu_percent(250, 1000), 25.0, 1e-5);
+    KTM_EXPECT_NEAR(ProcessCollector::compute_cycle_cpu_percent(1500, 1000), 100.0, 1e-5);
 }
 
 static void test_process_grouping() {
@@ -123,6 +129,221 @@ static void test_process_grouping() {
     if (worker_grp) {
         KTM_EXPECT_EQ(worker_grp->category, ProcessCategory::Background);
         KTM_EXPECT_EQ(worker_grp->child_pids.size(), 1u);
+    }
+
+    // 1. Single-app UWP package merges companion RuntimeBroker + backgroundTaskHost (e.g. Microsoft Store Server (3)),
+    //    and non-packaged desktop child (powershell.exe) is NOT absorbed into a packaged parent (WindowsTerminal.exe).
+    std::vector<ProcessInfo> pkg_procs;
+    ProcessInfo broker;
+    broker.pid = 303;
+    broker.name = "RuntimeBroker.exe";
+    broker.display_name = "Runtime Broker";
+    broker.package_full_name = "Microsoft.WindowsStore_2261.0_x64__8wekyb3d8bbwe";
+    broker.aumid = "Microsoft.WindowsStore_8wekyb3d8bbwe!RuntimeBroker";
+    broker.category = ProcessCategory::Background;
+    broker.cpu_percent = 0.5;
+    pkg_procs.push_back(broker);
+
+    ProcessInfo bg_host;
+    bg_host.pid = 302;
+    bg_host.name = "backgroundTaskHost.exe";
+    bg_host.display_name = "Microsoft Store";
+    bg_host.package_full_name = "Microsoft.WindowsStore_2261.0_x64__8wekyb3d8bbwe";
+    bg_host.aumid = "Microsoft.WindowsStore_8wekyb3d8bbwe!App";
+    bg_host.category = ProcessCategory::Background;
+    bg_host.cpu_percent = 1.0;
+    pkg_procs.push_back(bg_host);
+
+    ProcessInfo store_srv;
+    store_srv.pid = 301;
+    store_srv.name = "StoreDesktopExtension.exe";
+    store_srv.display_name = "Microsoft Store Server";
+    store_srv.package_full_name = "Microsoft.WindowsStore_2261.0_x64__8wekyb3d8bbwe";
+    store_srv.aumid = "Microsoft.WindowsStore_8wekyb3d8bbwe!App";
+    store_srv.category = ProcessCategory::Background;
+    store_srv.cpu_percent = 2.0;
+    store_srv.private_working_set_bytes = 50 * 1024 * 1024ULL;
+    pkg_procs.push_back(store_srv);
+
+    ProcessInfo wt;
+    wt.pid = 401;
+    wt.name = "WindowsTerminal.exe";
+    wt.display_name = "终端";
+    wt.package_full_name = "Microsoft.WindowsTerminal_1.22_x64__8wekyb3d8bbwe";
+    wt.aumid = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+    wt.category = ProcessCategory::App;
+    wt.has_visible_window = true;
+    pkg_procs.push_back(wt);
+
+    ProcessInfo ps;
+    ps.pid = 402;
+    ps.parent_pid = 401; // Spawned by WindowsTerminal, but NOT packaged
+    ps.name = "powershell.exe";
+    ps.display_name = "Windows PowerShell 5.1";
+    ps.category = ProcessCategory::Background;
+    pkg_procs.push_back(ps);
+
+    // 2. Session 0 OS service tree (SearchIndexer + SearchFilterHost) merges into 1 group.
+    ProcessInfo indexer;
+    indexer.pid = 501;
+    indexer.parent_pid = 10; // services.exe (not in list)
+    indexer.session_id = 0;
+    indexer.name = "SearchIndexer.exe";
+    indexer.display_name = "Microsoft Windows Search 索引器";
+    indexer.is_windows_os_binary = true;
+    indexer.category = ProcessCategory::Background;
+    pkg_procs.push_back(indexer);
+
+    ProcessInfo filter_host;
+    filter_host.pid = 502;
+    filter_host.parent_pid = 501;
+    filter_host.session_id = 0;
+    filter_host.name = "SearchFilterHost.exe";
+    filter_host.display_name = "Microsoft Windows Search Filter Host";
+    filter_host.is_windows_os_binary = true;
+    filter_host.category = ProcessCategory::Background;
+    pkg_procs.push_back(filter_host);
+
+    // 3. Desktop parent (Code.exe, visible window):
+    //    - same-exe child (Code.exe) merges;
+    //    - different-exe windowless child (node.exe) merges (0x180042E1B checks child windows);
+    //    - different-exe GUI child with visible window (calc_gui.exe) does NOT merge.
+    ProcessInfo code_main;
+    code_main.pid = 601;
+    code_main.create_time_100ns = 1000;
+    code_main.name = "Code.exe";
+    code_main.display_name = "Visual Studio Code";
+    code_main.has_visible_window = true;
+    code_main.category = ProcessCategory::App;
+    pkg_procs.push_back(code_main);
+
+    ProcessInfo code_worker;
+    code_worker.pid = 602;
+    code_worker.parent_pid = 601;
+    code_worker.create_time_100ns = 2000;
+    code_worker.name = "Code.exe";
+    code_worker.display_name = "Visual Studio Code";
+    code_worker.status = ProcessStatus::Suspended; // Only 1 child suspended -> group must NOT be Suspended
+    code_worker.category = ProcessCategory::Background;
+    pkg_procs.push_back(code_worker);
+
+    ProcessInfo node_child;
+    node_child.pid = 603;
+    node_child.parent_pid = 601;
+    node_child.create_time_100ns = 3000;
+    node_child.name = "node.exe";
+    node_child.display_name = "Node.js";
+    node_child.category = ProcessCategory::Background;
+    pkg_procs.push_back(node_child);
+
+    ProcessInfo packaged_child;
+    packaged_child.pid = 605;
+    packaged_child.parent_pid = 603; // Spawned by desktop child, but packaged (Type 3) -> stays in own package group
+    packaged_child.create_time_100ns = 3500;
+    packaged_child.name = "extension-host.exe";
+    packaged_child.display_name = "ChatGPT";
+    packaged_child.package_full_name = "OpenAI.Codex_1.0_x64__2p2nqsd0c76g0";
+    packaged_child.category = ProcessCategory::Background;
+    pkg_procs.push_back(packaged_child);
+
+    ProcessInfo gui_child;
+    gui_child.pid = 604;
+    gui_child.parent_pid = 601;
+    gui_child.create_time_100ns = 4000;
+    gui_child.name = "other_gui.exe";
+    gui_child.display_name = "Other GUI";
+    gui_child.has_visible_window = true;
+    gui_child.category = ProcessCategory::App;
+    pkg_procs.push_back(gui_child);
+
+    // 4. Notepad.exe is explicitly excluded from packaged grouping (sub_1800436E4).
+    ProcessInfo np1;
+    np1.pid = 701;
+    np1.name = "Notepad.exe";
+    np1.package_full_name = "Microsoft.WindowsNotepad_11.0_x64__8wekyb3d8bbwe";
+    np1.category = ProcessCategory::App;
+    np1.has_visible_window = true;
+    pkg_procs.push_back(np1);
+
+    ProcessInfo np2;
+    np2.pid = 702;
+    np2.name = "Notepad.exe";
+    np2.package_full_name = "Microsoft.WindowsNotepad_11.0_x64__8wekyb3d8bbwe";
+    np2.category = ProcessCategory::App;
+    np2.has_visible_window = true;
+    pkg_procs.push_back(np2);
+
+    auto pkg_groups = ProcessCollector::build_process_groups(pkg_procs);
+    // Expected: Store (3), WindowsTerminal (1), powershell (1), SearchIndexer (2),
+    //           Code (3: main+worker+node), Codex pkg (1), other_gui (1), Notepad 701 (1), Notepad 702 (1) = 9 groups
+    KTM_EXPECT_EQ(pkg_groups.size(), 9u);
+    ProcessCollector::append_system_pseudo_groups(pkg_groups, 1.25);
+    KTM_EXPECT_EQ(pkg_groups.size(), 11u);
+
+    const ProcessGroup* store_grp = nullptr;
+    const ProcessGroup* wt_grp = nullptr;
+    const ProcessGroup* ps_grp = nullptr;
+    const ProcessGroup* search_grp = nullptr;
+    const ProcessGroup* code_grp = nullptr;
+    const ProcessGroup* codex_grp = nullptr;
+    const ProcessGroup* gui_grp = nullptr;
+    const ProcessGroup* irq_grp = nullptr;
+    const ProcessGroup* tmp_grp = nullptr;
+    for (const auto& g : pkg_groups) {
+        if (g.group_key == "pfn:microsoft.windowsstore_8wekyb3d8bbwe") store_grp = &g;
+        if (g.group_key == "pfn:microsoft.windowsterminal_8wekyb3d8bbwe") wt_grp = &g;
+        if (g.group_key == "tree:402") ps_grp = &g;
+        if (g.group_key == "tree:501") search_grp = &g;
+        if (g.group_key == "tree:601") code_grp = &g;
+        if (g.group_key == "pfn:openai.codex_2p2nqsd0c76g0") codex_grp = &g;
+        if (g.group_key == "tree:604") gui_grp = &g;
+        if (g.group_key == "fake:1") irq_grp = &g;
+        if (g.group_key == "fake:-2") tmp_grp = &g;
+    }
+    KTM_EXPECT_TRUE(code_grp != nullptr);
+    if (code_grp) {
+        KTM_EXPECT_EQ(code_grp->child_pids.size(), 3u);
+        KTM_EXPECT_EQ(code_grp->category, ProcessCategory::App);
+        KTM_EXPECT_FALSE(code_grp->any_suspended);
+    }
+    KTM_EXPECT_TRUE(codex_grp != nullptr);
+    if (codex_grp) {
+        KTM_EXPECT_EQ(codex_grp->child_pids.size(), 1u);
+        KTM_EXPECT_EQ(codex_grp->primary_pid, 605u);
+    }
+    KTM_EXPECT_TRUE(gui_grp != nullptr);
+    if (gui_grp) {
+        KTM_EXPECT_EQ(gui_grp->child_pids.size(), 1u);
+        KTM_EXPECT_EQ(gui_grp->category, ProcessCategory::App);
+    }
+    KTM_EXPECT_TRUE(store_grp != nullptr);
+    if (store_grp) {
+        KTM_EXPECT_EQ(store_grp->child_pids.size(), 3u);
+        KTM_EXPECT_EQ(store_grp->primary_pid, 301u); // StoreDesktopExtension promoted over RuntimeBroker/bgHost
+        KTM_EXPECT_EQ(store_grp->name, "Microsoft Store Server");
+        KTM_EXPECT_NEAR(store_grp->cpu_percent, 3.5, 1e-5);
+    }
+    KTM_EXPECT_TRUE(wt_grp != nullptr);
+    if (wt_grp) {
+        KTM_EXPECT_EQ(wt_grp->child_pids.size(), 1u); // powershell NOT absorbed
+    }
+    KTM_EXPECT_TRUE(ps_grp != nullptr);
+    if (ps_grp) {
+        KTM_EXPECT_EQ(ps_grp->category, ProcessCategory::Background);
+        KTM_EXPECT_EQ(ps_grp->child_pids.size(), 1u);
+    }
+    KTM_EXPECT_TRUE(search_grp != nullptr);
+    if (search_grp) {
+        KTM_EXPECT_EQ(search_grp->child_pids.size(), 2u);
+        KTM_EXPECT_EQ(search_grp->primary_pid, 501u);
+    }
+    KTM_EXPECT_TRUE(irq_grp != nullptr);
+    if (irq_grp) {
+        KTM_EXPECT_NEAR(irq_grp->cpu_percent, 1.25, 1e-5);
+    }
+    KTM_EXPECT_TRUE(tmp_grp != nullptr);
+    if (tmp_grp) {
+        KTM_EXPECT_NEAR(tmp_grp->cpu_percent, 0.0, 1e-6);
     }
 }
 

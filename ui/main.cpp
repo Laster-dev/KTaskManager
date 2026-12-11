@@ -219,6 +219,16 @@ int main(int argc, char** argv) {
         });
     });
 
+    // Background icon extraction finished (App History cold paths): bump rev so the page re-resolves
+    // rows and swaps placeholder icons for real ones, even when sampling is paused.
+    state->engine.icon_cache().set_async_ready_callback([state, &app]() {
+        app.dispatcher().post_task([state]() {
+            if (!state->in_tray_background) {
+                state->rev.set(state->rev.get() + 1);
+            }
+        });
+    });
+
     const std::string start_page = state->nav_selected.get();
     on_perf_page->store(start_page == "performance", std::memory_order_relaxed);
     state->engine.set_active_mask(mask_for_page(start_page));
@@ -764,6 +774,7 @@ int main(int argc, char** argv) {
         smoke_thread.join();
     }
     state->engine.unsubscribe(sub_token);
+    state->engine.icon_cache().set_async_ready_callback(nullptr);
     state->engine.stop();
     ktm::win32_tray::release_single_instance_mutex();
     if (SUCCEEDED(com_hr)) {

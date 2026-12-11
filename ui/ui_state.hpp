@@ -212,6 +212,9 @@ const char* media_type_label(ktm::DiskMediaType t) noexcept;
 const char* user_state_label(ktm::UserSessionState s) noexcept;
 float heat_from_percent(double pct) noexcept;
 CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path);
+// Non-blocking: returns the cached icon, or the generic app icon while the real one is extracted
+// on IconCache's background worker (for large cold path sets such as App History / SRUM).
+CachedRowIcon resolve_row_icon_async(ktm::IconCache& cache, const std::string& path);
 ktui::DataGridCellMeta efficiency_status_cell_meta(bool is_efficiency_mode);
 
 // Pluggable KTUI v2.3 DataGrid style that draws pre-resolved Windows EXE/App RGBA icons (zero lock/Win32 during paint)

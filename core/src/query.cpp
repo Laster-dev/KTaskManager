@@ -33,6 +33,7 @@ bool matches_process(const ProcessInfo& p, const std::string& needle_lower) {
     }
     if (contains_ci(p.name, needle_lower) ||
         contains_ci(p.display_name, needle_lower) ||
+        contains_ci(p.work_unit_title, needle_lower) ||
         contains_ci(p.publisher, needle_lower) ||
         contains_ci(p.image_path, needle_lower) ||
         contains_ci(p.command_line, needle_lower) ||
@@ -170,6 +171,13 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
         }
     }
 
+    std::unordered_map<uint32_t, size_t> running_svc_count_by_pid;
+    for (const auto& svc : snapshot.services) {
+        if (svc.pid > 4 && svc.state == ServiceState::Running) {
+            ++running_svc_count_by_pid[svc.pid];
+        }
+    }
+
     auto group_display_count = [&](const ProcessGroup* g) -> size_t {
         if (g->child_pids.size() > 1) {
             return g->child_pids.size();
@@ -182,12 +190,17 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
             } else {
                 for (const auto& p : snapshot.processes) {
                     if (p.pid == g->primary_pid) {
-                        return (p.windows.size() > 1) ? p.windows.size() : 1;
+                        return (p.windows.size() > 1) ? p.windows.size() : 0;
                     }
                 }
             }
         }
-        return 1;
+        if (g->primary_pid > 4) {
+            if (auto sit = running_svc_count_by_pid.find(g->primary_pid); sit != running_svc_count_by_pid.end()) {
+                return sit->second;
+            }
+        }
+        return 0;
     };
 
     auto cmp = [&](const ProcessGroup* a, const ProcessGroup* b) -> bool {
@@ -235,7 +248,7 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
             }
         }
         if (order == 0) {
-            return a->primary_pid < b->primary_pid;
+            return false; // Exact Win11 TmListSorter::CompareWorker: preserve stable insertion order on tie
         }
         return options.descending ? (order > 0) : (order < 0);
     };

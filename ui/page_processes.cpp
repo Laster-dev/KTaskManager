@@ -198,57 +198,36 @@ std::string format_child_process_name(
     bool& out_use_host_icon) {
     out_use_host_icon = false;
     if (!cp) return {};
+    if (!cp->work_unit_title.empty()) {
+        return cp->work_unit_title;
+    }
     const std::string low_exe = lower_copy(cp->name);
     if (low_exe == "msedgewebview2.exe") {
+        // Exact WebView2WorkUnitSubMonitor::UpdateProcessDetailsFromCommandLine (sub_1400D56B0) 5-entry table:
+        // Used when msedgewebview2.exe does not publish a Perflib v2 WorkUnit (e.g. SearchHost / 搜索 (7),
+        // or crashpad-handler under workbuddy-switch / 网易UU远程).
+        // Crashpad does NOT inherit the host app icon (keeps msedgewebview2.exe's own icon).
         const std::string ptype = lower_copy(extract_cmdline_flag(cp->command_line, "--type="));
         if (ptype == "crashpad-handler") {
-            out_use_host_icon = false; // Crashpad keeps Edge/WebView2 icon just like Win11 TaskMgr
             return "Crashpad";
         }
         out_use_host_icon = true;
         if (ptype == "gpu-process") {
-            return KTMT("WebView2 GPU Process");
+            return KTMT("GPU Process");
         }
         if (ptype == "renderer") {
-            const std::string host = (g && !g->name.empty()) ? g->name : "WebView2";
-            return "WebView2: " + host;
+            return KTMT("Renderer");
         }
-        if (ptype == "utility") {
-            const std::string sub = extract_cmdline_flag(cp->command_line, "--utility-sub-type=");
-            const std::string pretty = prettify_mojom_service(sub);
-            if (!pretty.empty()) {
-                return std::string(KTMT("WebView2 Utility")) + ": " + pretty;
-            }
-            return KTMT("WebView2 Utility");
+        if (ptype == "utility" ||
+            lower_copy(cp->command_line).find("--embedded-browser-webview=1") != std::string::npos) {
+            return KTMT("Utility");
         }
-        if (ptype == "ppapi" || ptype == "plugin") {
-            return KTMT("WebView2 Plugin");
-        }
-        return KTMT("WebView2 Manager");
-    }
-    if (low_exe == "crashpad_handler.exe" || low_exe == "chrome_crashpad_handler.exe") {
-        return "Crashpad";
+        return KTMT("Utility");
     }
     if (!cp->display_name.empty()) {
         return cp->display_name;
     }
     return cp->name;
-}
-
-int child_sort_rank(const ktm::ProcessInfo* cp) noexcept {
-    if (!cp) return 99;
-    const std::string low_exe = lower_copy(cp->name);
-    if (low_exe == "msedgewebview2.exe") {
-        const std::string ptype = lower_copy(extract_cmdline_flag(cp->command_line, "--type="));
-        if (ptype == "renderer") return 1;
-        if (ptype == "utility") return 2;
-        if (ptype.empty()) return 3;
-        if (ptype == "gpu-process") return 4;
-        if (ptype == "crashpad-handler") return 5;
-        return 6;
-    }
-    if (low_exe == "crashpad_handler.exe" || low_exe == "chrome_crashpad_handler.exe") return 5;
-    return 7;
 }
 
 bool has_svchost_s_flag(const std::string& low_cmd) noexcept {
@@ -389,10 +368,37 @@ void build_group_cells(
     } else if (g->category == ktm::ProcessCategory::App && primary && primary->windows.size() > 1) {
         title += " (" + std::to_string(primary->windows.size()) + ")";
     }
+    const bool is_fake_pid = (g->primary_pid <= 1 || g->primary_pid == 0xFFFFFFFEu);
+    const bool is_pkg_agg =
+        (g->group_key.rfind("pfn:", 0) == 0 || g->group_key.rfind("aumid:", 0) == 0);
+    const bool is_aggregator = (g->child_pids.size() > 1 || is_pkg_agg);
+
+    // Exact Win11 Taskmgr AtmViewItem::SetStatusColumnTextAndIcon (0x140038288):
+    // When *(int*)(r15 + 0x598) != 0 (aggregator parent row, including multi-process groups
+    // and single-process UWP package aggregators like Settings), Status text is empty ""
+    // and only the status icon (green leaf or yellow pause) is shown.
     std::string status_str;
-    if (g->any_not_responding) status_str = KTMT("Not responding");
-    else if (g->any_efficiency_mode) status_str = KTMT("Efficiency mode");
-    else if (g->any_suspended) status_str = KTMT("Suspended");
+    if (g->any_not_responding) {
+        status_str = KTMT("Not responding");
+    } else if (!is_aggregator) {
+        if (g->all_efficiency_mode) status_str = KTMT("Efficiency mode");
+        else if (g->any_suspended) status_str = KTMT("Suspended");
+    }
+
+    auto group_status_meta = [&]() -> ktui::DataGridCellMeta {
+        if (g->any_efficiency_mode) {
+            return efficiency_status_cell_meta(true);
+        }
+        if (is_aggregator && g->any_suspended) {
+            // Win11 TaskMgr Suspended aggregator yellow pause-circle icon (#FCE100).
+            return ktui::DataGridCellMeta{
+                .heat = 0.0f,
+                .icon_svg = "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z",
+                .icon_tint = ktui::Color{0.99f, 0.88f, 0.0f, 1.0f}
+            };
+        }
+        return ktui::DataGridCellMeta{};
+    };
 
     const double mem_pct = (snap.performance.memory.total_physical_bytes > 0)
                                ? (static_cast<double>(g->memory_bytes) * 100.0 /
@@ -408,8 +414,7 @@ void build_group_cells(
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
             case ProcColId::Pid: {
-                const bool is_fake_pid = (g->primary_pid <= 1 || g->primary_pid == 0xFFFFFFFEu);
-                out_cells.push_back(is_fake_pid ? "" : std::to_string(g->primary_pid));
+                out_cells.push_back((is_fake_pid || is_aggregator) ? "" : std::to_string(g->primary_pid));
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
             }
@@ -419,7 +424,7 @@ void build_group_cells(
                 break;
             case ProcColId::Status:
                 out_cells.push_back(status_str);
-                out_meta.push_back(efficiency_status_cell_meta(g->any_efficiency_mode));
+                out_meta.push_back(group_status_meta());
                 break;
             case ProcColId::Publisher:
                 out_cells.push_back(primary ? primary->publisher : "");
@@ -617,7 +622,7 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         };
         std::stable_sort(win_procs.begin(), win_procs.end(), [&](const ktm::ProcessGroup* a, const ktm::ProcessGroup* b) {
             const int ord = ktm::win::compare_strings_native(win_sort_title(a), win_sort_title(b));
-            if (ord == 0) return a->primary_pid < b->primary_pid;
+            if (ord == 0) return false; // Preserve stable insertion order (TmListSorter::CompareWorker)
             return descending ? (ord > 0) : (ord < 0);
         });
     }
@@ -639,20 +644,12 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         std::string grp_id = "grp:" + g->group_key;
         row.id(grp_id);
         row.icon_svg("M0 0");
-        const bool use_win_icon = (primary && primary->has_visible_window &&
-                                   primary->is_windows_os_binary &&
-                                   primary->windows.size() == 1 &&
-                                   !primary->windows.front().title.empty() &&
-                                   primary->windows.front().title.find(" - ") == std::string::npos);
-        if (use_win_icon) {
-            CachedRowIcon wico;
-            wico.cache_key = 0x9000000000000000ULL ^ primary->windows.front().hwnd;
-            wico.image = state.engine.icon_cache().get_icon_for_window(primary->windows.front().hwnd, g->primary_image_path);
-            (*state.proc_row_icons)[grp_id] = std::move(wico);
-        } else if (primary && !primary->package_full_name.empty()) {
+        if (primary && !primary->is_immersive_broker && !primary->package_full_name.empty()) {
             CachedRowIcon pico;
-            pico.cache_key = 0xA000000000000000ULL ^ std::hash<std::string>{}(primary->package_full_name);
-            pico.image = state.engine.icon_cache().get_icon_for_package(primary->package_full_name, g->primary_image_path);
+            const std::string pkey = primary->package_full_name + "|" + primary->aumid;
+            pico.cache_key = 0xA000000000000000ULL ^ std::hash<std::string>{}(pkey);
+            pico.image = state.engine.icon_cache().get_icon_for_package(
+                primary->package_full_name, g->primary_image_path, primary->aumid);
             (*state.proc_row_icons)[grp_id] = std::move(pico);
         } else if (primary && lower_copy(primary->name) == "svchost.exe") {
             CachedRowIcon shico;
@@ -668,68 +665,140 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
             state.proc_row_pids.push_back(g->primary_pid);
         }
 
-        if (g->child_pids.size() > 1) {
+        const bool is_packaged_aggregator =
+            (g->group_key.rfind("pfn:", 0) == 0 || g->group_key.rfind("aumid:", 0) == 0);
+        if (g->child_pids.size() > 1 || (is_packaged_aggregator && !g->child_pids.empty())) {
             const bool is_exp = state.expanded_groups.count(g->group_key) > 0;
             row.is_expanded(is_exp);
-            std::vector<const ktm::ProcessInfo*> child_procs;
-            child_procs.reserve(g->child_pids.size());
+            struct ChildEntry {
+                const ktm::ProcessInfo* proc = nullptr;
+                std::string display_name;
+                std::string status_str;
+                bool use_host_icon = false;
+            };
+            std::vector<ChildEntry> child_entries;
+            child_entries.reserve(g->child_pids.size());
             for (uint32_t cpid : g->child_pids) {
                 auto it = pid_map.find(cpid);
-                if (it != pid_map.end()) child_procs.push_back(it->second);
+                if (it == pid_map.end()) continue;
+                ChildEntry ce;
+                ce.proc = it->second;
+                ce.display_name = format_child_process_name(ce.proc, g, ce.use_host_icon);
+                ce.status_str = ce.proc->is_efficiency_mode
+                                    ? KTMT("Efficiency mode")
+                                    : (ce.proc->status == ktm::ProcessStatus::Running ? "" : proc_status_label(ce.proc->status));
+                child_entries.push_back(std::move(ce));
             }
-            // Order WebView2 children cleanly like Win11 TaskMgr (WebView2 renderer -> utility -> manager -> GPU -> Crashpad -> host)
-            std::stable_sort(child_procs.begin(), child_procs.end(), [](const ktm::ProcessInfo* a, const ktm::ProcessInfo* b) {
-                return child_sort_rank(a) < child_sort_rank(b);
+
+            // Exact Win11 Taskmgr _AtmUpdateApplicationsChildProcesses (0x14005345A..0x1400534B3) child sort:
+            // - When Name Ascending (or default): Status Ascending (empty first, then Efficiency/Suspended), then Name Ascending.
+            // - Otherwise: sort children by the active primary column & direction.
+            auto cmp_status_str = [](const std::string& a, const std::string& b) -> int {
+                if (a.empty() != b.empty()) return a.empty() ? -1 : 1;
+                return ktm::win::compare_strings_native(a, b);
+            };
+            const bool name_asc_default = (!has_sort || (sort_id == ProcColId::Name && !descending));
+            std::stable_sort(child_entries.begin(), child_entries.end(), [&](const ChildEntry& a, const ChildEntry& b) {
+                if (name_asc_default) {
+                    const int st_ord = cmp_status_str(a.status_str, b.status_str);
+                    if (st_ord != 0) return st_ord < 0;
+                    const int nm_ord = ktm::win::compare_strings_native(a.display_name, b.display_name);
+                    if (nm_ord != 0) return nm_ord < 0;
+                    return false; // Preserve stable insertion order (TmListSorter::CompareWorker)
+                }
+                int ord = 0;
+                switch (sort_id) {
+                    case ProcColId::Name:
+                        ord = ktm::win::compare_strings_native(a.display_name, b.display_name);
+                        break;
+                    case ProcColId::Pid:
+                        ord = (a.proc->pid < b.proc->pid) ? -1 : ((a.proc->pid > b.proc->pid) ? 1 : 0);
+                        break;
+                    case ProcColId::Status:
+                        ord = cmp_status_str(a.status_str, b.status_str);
+                        break;
+                    case ProcColId::Cpu:
+                        ord = (a.proc->cpu_percent < b.proc->cpu_percent) ? -1 : ((a.proc->cpu_percent > b.proc->cpu_percent) ? 1 : 0);
+                        break;
+                    case ProcColId::Memory:
+                        ord = (a.proc->private_working_set_bytes < b.proc->private_working_set_bytes)
+                                  ? -1
+                                  : ((a.proc->private_working_set_bytes > b.proc->private_working_set_bytes) ? 1 : 0);
+                        break;
+                    case ProcColId::Disk:
+                        ord = (a.proc->disk_total_bytes_per_sec < b.proc->disk_total_bytes_per_sec)
+                                  ? -1
+                                  : ((a.proc->disk_total_bytes_per_sec > b.proc->disk_total_bytes_per_sec) ? 1 : 0);
+                        break;
+                    case ProcColId::Network:
+                        ord = (a.proc->network_bytes_per_sec < b.proc->network_bytes_per_sec)
+                                  ? -1
+                                  : ((a.proc->network_bytes_per_sec > b.proc->network_bytes_per_sec) ? 1 : 0);
+                        break;
+                    case ProcColId::Gpu:
+                        ord = (a.proc->gpu_percent < b.proc->gpu_percent) ? -1 : ((a.proc->gpu_percent > b.proc->gpu_percent) ? 1 : 0);
+                        break;
+                    default:
+                        ord = cmp_proc_info_extra(a.proc, b.proc, sort_id);
+                        break;
+                }
+                if (ord == 0) {
+                    const int nm_ord = ktm::win::compare_strings_native(a.display_name, b.display_name);
+                    if (nm_ord != 0) return nm_ord < 0;
+                    return false; // Preserve stable insertion order (TmListSorter::CompareWorker)
+                }
+                return descending ? (ord > 0) : (ord < 0);
             });
 
             std::vector<ktui::DataGridRow> children;
-            children.reserve(child_procs.size());
-            for (const auto* cp : child_procs) {
-                bool use_host_icon = false;
-                std::string cname = format_child_process_name(cp, g, use_host_icon);
+            children.reserve(child_entries.size());
+            for (const auto& ce : child_entries) {
+                const auto* cp = ce.proc;
                 std::vector<std::string> ccells;
                 std::vector<ktui::DataGridCellMeta> cmetas;
-                build_process_cells(cp, cname, snap, active_cols, false, ccells, cmetas);
+                build_process_cells(cp, ce.display_name, snap, active_cols, false, ccells, cmetas);
 
                 ktui::DataGridRow crow(std::move(ccells));
                 std::string cid = "pid:" + std::to_string(cp->pid);
                 crow.id(cid);
                 crow.icon_svg("M0 0");
-                const std::string& icon_path = (use_host_icon && !g->primary_image_path.empty())
-                                                     ? g->primary_image_path
-                                                     : cp->image_path;
-                (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), icon_path);
+                if (cp->work_unit_kind != 0) {
+                    // Exact Win11 TaskMgr WebView2WorkUnitSubMonitor::AssignIconsToProcesses (0x14002E620):
+                    // For msedgewebview2.exe hosted under a desktop app (e.g. workbuddy-switch, 网易UU远程,
+                    // Clash Verge), Taskmgr overwrites the WorkUnit icon with CopyIcon(host_icon).
+                    // Only msedge.exe (EdgeChromiumWorkUnitSubMonitor) keeps Taskmgr.exe's built-in WorkUnit icons.
+                    if (lower_copy(cp->name) == "msedgewebview2.exe" &&
+                        cp->package_full_name.empty() && !g->primary_image_path.empty()) {
+                        (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), g->primary_image_path);
+                    } else {
+                        const bool dark = state.is_dark.get();
+                        CachedRowIcon wuico;
+                        wuico.cache_key = 0xC000000000000000ULL ^ (static_cast<uint64_t>(cp->work_unit_kind) << 1) ^ (dark ? 1ULL : 0ULL);
+                        wuico.image = state.engine.icon_cache().get_icon_for_work_unit(cp->work_unit_kind, cp->image_path, dark);
+                        (*state.proc_row_icons)[cid] = std::move(wuico);
+                    }
+                } else if (cp->is_immersive && !cp->package_full_name.empty()) {
+                    // Exact Win11 TaskMgr TmCheckImmersiveProcess (0x14005581C) + ResolveImageIcon:
+                    // is_immersive is TRUE strictly for PROCESS_UICONTEXT_IMMERSIVE (uiContext == 1),
+                    // naturally excluding desktop (0) and immersive broker (2, e.g. RuntimeBroker) processes
+                    // with zero filename whitelisting.
+                    CachedRowIcon pico;
+                    const std::string pkey = cp->package_full_name + "|" + cp->aumid;
+                    pico.cache_key = 0xA000000000000000ULL ^ std::hash<std::string>{}(pkey);
+                    pico.image = state.engine.icon_cache().get_icon_for_package(
+                        cp->package_full_name, cp->image_path, cp->aumid);
+                    (*state.proc_row_icons)[cid] = std::move(pico);
+                } else {
+                    const std::string& icon_path =
+                        (ce.use_host_icon && cp->package_full_name.empty() && !g->primary_image_path.empty())
+                            ? g->primary_image_path
+                            : cp->image_path;
+                    (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), icon_path);
+                }
                 crow.cell_meta(std::move(cmetas));
                 children.push_back(std::move(crow));
                 if (parent_expanded && is_exp) {
                     state.proc_row_pids.push_back(cp->pid);
-                }
-            }
-            for (const auto* cp : child_procs) {
-                auto sit = services_by_pid.find(cp->pid);
-                if (sit != services_by_pid.end()) {
-                    for (const auto* svc : sit->second) {
-                        std::vector<std::string> scells(active_cols.size(), "");
-                        std::vector<ktui::DataGridCellMeta> smetas(active_cols.size());
-                        for (size_t ci = 0; ci < active_cols.size(); ++ci) {
-                            if (kProcCols[active_cols[ci]].id == ProcColId::Name) {
-                                scells[ci] = !svc->display_name.empty() ? svc->display_name : svc->name;
-                            }
-                        }
-                        ktui::DataGridRow srow(std::move(scells));
-                        std::string sid = "svc:" + std::to_string(cp->pid) + ":" + svc->name;
-                        srow.id(sid);
-                        srow.icon_svg("M0 0");
-                        CachedRowIcon sico;
-                        sico.cache_key = 0xB000000000000002ULL;
-                        sico.image = state.engine.icon_cache().service_icon(false);
-                        (*state.proc_row_icons)[sid] = std::move(sico);
-                        srow.cell_meta(std::move(smetas));
-                        children.push_back(std::move(srow));
-                        if (parent_expanded && is_exp) {
-                            state.proc_row_pids.push_back(cp->pid);
-                        }
-                    }
                 }
             }
             row.children(std::move(children));
@@ -767,15 +836,27 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
             }
             row.children(std::move(children));
         } else if (primary) {
-            // Single-process background/system host carrying running Windows services (e.g., Argus, DCHUService,
-            // Everything, Hyper-V, svchost): expandable to show hosted Windows services with gear icon!
+            // Exact Win11 TaskMgr behavior: any single-process host carrying >= 1 running Windows service
+            // (svchost, lsass, AMD Crash Defender Service, Hyper-V, Everything service, MyClashHelperService,
+            // Microsoft Office Click-to-Run, WPBT_with_NoLanDriver, etc.) expands to show its running services.
             auto sit = services_by_pid.find(primary->pid);
             if (sit != services_by_pid.end() && !sit->second.empty()) {
                 const bool is_exp = state.expanded_groups.count(g->group_key) > 0;
                 row.is_expanded(is_exp);
+                // Exact Win11 Taskmgr _AtmUpdateApplicationsChildServices (0x140053C00):
+                // When a process hosts multiple services, sort child services ascending by display name.
+                auto sorted_svcs = sit->second;
+                if (sorted_svcs.size() > 1) {
+                    std::stable_sort(sorted_svcs.begin(), sorted_svcs.end(),
+                        [](const ktm::ServiceInfo* a, const ktm::ServiceInfo* b) {
+                            const std::string& na = !a->display_name.empty() ? a->display_name : a->name;
+                            const std::string& nb = !b->display_name.empty() ? b->display_name : b->name;
+                            return ktm::win::compare_strings_native(na, nb) < 0;
+                        });
+                }
                 std::vector<ktui::DataGridRow> children;
-                children.reserve(sit->second.size());
-                for (const auto* svc : sit->second) {
+                children.reserve(sorted_svcs.size());
+                for (const auto* svc : sorted_svcs) {
                     std::vector<std::string> scells(active_cols.size(), "");
                     std::vector<ktui::DataGridCellMeta> smetas(active_cols.size());
                     for (size_t ci = 0; ci < active_cols.size(); ++ci) {
@@ -798,31 +879,6 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                     }
                 }
                 row.children(std::move(children));
-            } else if (primary->is_immersive || !primary->package_full_name.empty()) {
-                // Packaged / UWP single-process host (e.g., Settings, StartMenuExperienceHost, FnKey, HRContextMenu):
-                // matches Win11 TaskMgr _ShouldRenderAsChildRow where UWP package aggregators always expand to show
-                // their hosted process row.
-                const bool is_exp = state.expanded_groups.count(g->group_key) > 0;
-                row.is_expanded(is_exp);
-                bool use_host_icon = false;
-                std::string cname = format_child_process_name(primary, g, use_host_icon);
-                std::vector<std::string> ccells;
-                std::vector<ktui::DataGridCellMeta> cmetas;
-                build_process_cells(primary, cname, snap, active_cols, false, ccells, cmetas);
-
-                ktui::DataGridRow crow(std::move(ccells));
-                std::string cid = "pid:" + std::to_string(primary->pid);
-                crow.id(cid);
-                crow.icon_svg("M0 0");
-                (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), primary->image_path);
-                crow.cell_meta(std::move(cmetas));
-
-                std::vector<ktui::DataGridRow> children;
-                children.push_back(std::move(crow));
-                row.children(std::move(children));
-                if (parent_expanded && is_exp) {
-                    state.proc_row_pids.push_back(primary->pid);
-                }
             }
         }
 

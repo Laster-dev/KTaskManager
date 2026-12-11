@@ -1,12 +1,19 @@
 #include "ktm/icon_cache.hpp"
 #include "ktm/win_utils.hpp"
 
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <Windows.h>
+#include <knownfolders.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <wincodec.h>
 
 namespace ktm {
@@ -254,7 +261,7 @@ std::wstring find_best_scaled_logo(const std::wstring& full_base_path) {
     return best;
 }
 
-std::wstring resolve_package_logo_path(const std::string& package_full_name) {
+std::wstring resolve_package_logo_path(const std::string& package_full_name, const std::string& aumid = {}) {
     if (package_full_name.empty()) {
         return {};
     }
@@ -304,13 +311,13 @@ std::wstring resolve_package_logo_path(const std::string& package_full_name) {
     }
 
     const std::string low = win::to_lower_ascii(xml);
-    auto extract_attr = [&](const char* attr_low) -> std::string {
-        const std::size_t p = low.find(attr_low);
-        if (p == std::string::npos) return {};
+    auto extract_attr_in = [&](std::size_t start, std::size_t end, const char* attr_low) -> std::string {
+        const std::size_t p = low.find(attr_low, start);
+        if (p == std::string::npos || p >= end) return {};
         const std::size_t q1 = xml.find('"', p + std::strlen(attr_low));
-        if (q1 == std::string::npos) return {};
+        if (q1 == std::string::npos || q1 >= end) return {};
         const std::size_t q2 = xml.find('"', q1 + 1);
-        if (q2 == std::string::npos || q2 <= q1 + 1) return {};
+        if (q2 == std::string::npos || q2 > end || q2 <= q1 + 1) return {};
         return xml.substr(q1 + 1, q2 - q1 - 1);
     };
     auto extract_tag = [&](const char* open_low, const char* close_low) -> std::string {
@@ -322,11 +329,44 @@ std::wstring resolve_package_logo_path(const std::string& package_full_name) {
         return xml.substr(start, end - start);
     };
 
-    const std::string candidates[] = {
-        extract_attr("square44x44logo="),
-        extract_attr("square150x150logo="),
-        extract_tag("<logo>", "</logo>"),
-    };
+    std::vector<std::string> candidates;
+    candidates.reserve(5);
+
+    // If AUMID is provided (e.g. "MicrosoftWindows.Client.CBS_cw5n1h2txyewy!CortanaUI"),
+    // locate the matching <Application Id="..."> block first so multi-app packages
+    // (Client.CBS: SearchHost / CrossDeviceResume / TextInputHost) get their exact app icon.
+    if (!aumid.empty()) {
+        const std::size_t bang = aumid.rfind('!');
+        if (bang != std::string::npos && bang + 1 < aumid.size()) {
+            const std::string app_id_low = win::to_lower_ascii(aumid.substr(bang + 1));
+            std::size_t pos = 0;
+            while ((pos = low.find("<application ", pos)) != std::string::npos) {
+                std::size_t end_tag = low.find("</application>", pos);
+                if (end_tag == std::string::npos) {
+                    end_tag = low.find("/>", pos);
+                }
+                if (end_tag == std::string::npos) {
+                    break;
+                }
+                const std::size_t gt = low.find('>', pos);
+                const std::size_t hdr_end = (gt != std::string::npos && gt < end_tag) ? gt : end_tag;
+                const std::string id_val = win::to_lower_ascii(extract_attr_in(pos, hdr_end, "id="));
+                if (id_val == app_id_low) {
+                    std::string s44 = extract_attr_in(pos, end_tag, "square44x44logo=");
+                    std::string s150 = extract_attr_in(pos, end_tag, "square150x150logo=");
+                    if (!s44.empty()) candidates.push_back(std::move(s44));
+                    if (!s150.empty()) candidates.push_back(std::move(s150));
+                    break;
+                }
+                pos = end_tag + 2;
+            }
+        }
+    }
+
+    candidates.push_back(extract_attr_in(0, xml.size(), "square44x44logo="));
+    candidates.push_back(extract_attr_in(0, xml.size(), "square150x150logo="));
+    candidates.push_back(extract_tag("<logo>", "</logo>"));
+
     for (const auto& rel : candidates) {
         if (rel.empty()) continue;
         std::wstring wrel = win::utf8_to_wide(rel);
@@ -380,6 +420,15 @@ struct IconCache::Impl {
     RgbaImagePtr service_host_large;
     RgbaImagePtr service_small;
     RgbaImagePtr service_large;
+
+    // Background icon extraction queue (guarded by async_mutex, independent of the cache mutex)
+    std::mutex async_mutex;
+    std::condition_variable async_cv;
+    std::deque<std::pair<std::string, bool>> async_queue;   // (original path, large_icon)
+    std::unordered_set<std::string> async_pending;          // cache keys queued or in flight
+    std::function<void()> async_ready_cb;
+    std::thread async_worker;
+    bool async_stop = false;
 
     RgbaImagePtr get_default_locked(bool large_icon) {
         auto& slot = large_icon ? default_large : default_small;
@@ -435,7 +484,89 @@ struct IconCache::Impl {
 };
 
 IconCache::IconCache() : impl_(std::make_unique<Impl>()) {}
-IconCache::~IconCache() = default;
+
+IconCache::~IconCache() {
+    {
+        std::lock_guard<std::mutex> lock(impl_->async_mutex);
+        impl_->async_stop = true;
+        impl_->async_ready_cb = nullptr;
+    }
+    impl_->async_cv.notify_all();
+    if (impl_->async_worker.joinable()) {
+        impl_->async_worker.join();
+    }
+}
+
+void IconCache::set_async_ready_callback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(impl_->async_mutex);
+    impl_->async_ready_cb = std::move(cb);
+}
+
+RgbaImagePtr IconCache::try_get_icon_for_path(const std::string& file_path, bool large_icon) {
+    if (file_path.empty()) {
+        return default_app_icon(large_icon);
+    }
+
+    std::string key = (large_icon ? "L:" : "S:") + win::to_lower_ascii(file_path);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        auto it = impl_->cache.find(key);
+        if (it != impl_->cache.end()) {
+            return it->second;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(impl_->async_mutex);
+    if (impl_->async_stop || !impl_->async_pending.insert(std::move(key)).second) {
+        return nullptr; // already queued / in flight
+    }
+    impl_->async_queue.emplace_back(file_path, large_icon);
+
+    if (!impl_->async_worker.joinable()) {
+        impl_->async_worker = std::thread([this]() {
+            ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            using clock = std::chrono::steady_clock;
+            auto last_notify = clock::now();
+            bool dirty = false;
+            for (;;) {
+                std::pair<std::string, bool> job;
+                std::function<void()> cb;
+                {
+                    std::unique_lock<std::mutex> lk(impl_->async_mutex);
+                    impl_->async_cv.wait(lk, [this]() {
+                        return impl_->async_stop || !impl_->async_queue.empty();
+                    });
+                    if (impl_->async_stop) {
+                        return;
+                    }
+                    job = std::move(impl_->async_queue.front());
+                    impl_->async_queue.pop_front();
+                }
+
+                get_icon_for_path(job.first, job.second); // extracts + inserts into cache
+                dirty = true;
+
+                bool drained = false;
+                {
+                    std::lock_guard<std::mutex> lk(impl_->async_mutex);
+                    impl_->async_pending.erase((job.second ? "L:" : "S:") + win::to_lower_ascii(job.first));
+                    drained = impl_->async_queue.empty();
+                    const auto now = clock::now();
+                    if (dirty && (drained || now - last_notify >= std::chrono::milliseconds(250))) {
+                        cb = impl_->async_ready_cb;
+                        last_notify = now;
+                        dirty = false;
+                    }
+                }
+                if (cb) {
+                    cb();
+                }
+            }
+        });
+    }
+    impl_->async_cv.notify_one();
+    return nullptr;
+}
 
 RgbaImagePtr IconCache::get_icon_for_path(const std::string& file_path, bool large_icon) {
     if (file_path.empty()) {
@@ -486,11 +617,123 @@ RgbaImagePtr IconCache::get_icon_for_window(uint64_t hwnd_value, const std::stri
     return get_icon_for_path(fallback_path, false);
 }
 
-RgbaImagePtr IconCache::get_icon_for_package(const std::string& package_full_name, const std::string& fallback_path) {
+RgbaImagePtr hbitmap_to_rgba(HBITMAP hbm) {
+    if (!hbm) {
+        return nullptr;
+    }
+    BITMAP bm{};
+    if (::GetObjectW(hbm, sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 ||
+        bm.bmWidth > 256 || bm.bmHeight > 256) {
+        return nullptr;
+    }
+    const int width = bm.bmWidth;
+    const int height = bm.bmHeight;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    auto img = std::make_shared<RgbaImage>();
+    img->width = static_cast<uint32_t>(width);
+    img->height = static_cast<uint32_t>(height);
+    img->pixels.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u);
+
+    HDC screen_dc = ::GetDC(nullptr);
+    const int lines = ::GetDIBits(screen_dc, hbm, 0, static_cast<UINT>(height), img->pixels.data(), &bmi, DIB_RGB_COLORS);
+    ::ReleaseDC(nullptr, screen_dc);
+    if (lines == 0) {
+        return nullptr;
+    }
+
+    bool any_alpha = false;
+    for (std::size_t i = 0; i < img->pixels.size(); i += 4) {
+        std::swap(img->pixels[i + 0], img->pixels[i + 2]); // BGRA -> RGBA
+        if (img->pixels[i + 3] != 0) {
+            any_alpha = true;
+        }
+    }
+    if (!any_alpha) {
+        for (std::size_t i = 0; i < img->pixels.size(); i += 4) {
+            if (img->pixels[i + 0] != 0 || img->pixels[i + 1] != 0 || img->pixels[i + 2] != 0) {
+                img->pixels[i + 3] = 255;
+            }
+        }
+    }
+    return img;
+}
+
+RgbaImagePtr load_appsfolder_icon(const std::string& aumid, int dim) {
+    if (aumid.empty() || dim <= 0) {
+        return nullptr;
+    }
+    const std::wstring waumid = win::utf8_to_wide(aumid);
+    if (waumid.empty()) {
+        return nullptr;
+    }
+    const HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool need_uninit = SUCCEEDED(co_hr);
+
+    RgbaImagePtr out;
+    IShellItemImageFactory* factory = nullptr;
+    if (SUCCEEDED(::SHCreateItemInKnownFolder(
+            FOLDERID_AppsFolder, 0, waumid.c_str(), IID_PPV_ARGS(&factory))) && factory) {
+        SIZE sz{dim, dim};
+        HBITMAP hbm = nullptr;
+        if (SUCCEEDED(factory->GetImage(sz, SIIGBF_ICONONLY, &hbm)) && hbm) {
+            out = hbitmap_to_rgba(hbm);
+            ::DeleteObject(hbm);
+        }
+        factory->Release();
+    }
+
+    if (need_uninit) {
+        ::CoUninitialize();
+    }
+    return out;
+}
+
+bool package_has_mrt_resources_pri(const std::string& package_full_name) {
+    if (package_full_name.empty()) {
+        return false;
+    }
+    using GetPkgPathFn = LONG(WINAPI*)(PCWSTR, UINT32*, PWSTR);
+    static GetPkgPathFn s_fn = []() -> GetPkgPathFn {
+        HMODULE hm = ::GetModuleHandleW(L"kernelbase.dll");
+        if (!hm) hm = ::GetModuleHandleW(L"kernel32.dll");
+        return hm ? reinterpret_cast<GetPkgPathFn>(::GetProcAddress(hm, "GetPackagePathByFullName")) : nullptr;
+    }();
+    if (!s_fn) {
+        return true;
+    }
+    const std::wstring wpkg = win::utf8_to_wide(package_full_name);
+    UINT32 len = 0;
+    if (s_fn(wpkg.c_str(), &len, nullptr) != ERROR_INSUFFICIENT_BUFFER || len <= 1 || len >= 4096) {
+        return false;
+    }
+    std::wstring dir(len, L'\0');
+    if (s_fn(wpkg.c_str(), &len, dir.data()) != ERROR_SUCCESS) {
+        return false;
+    }
+    while (!dir.empty() && dir.back() == L'\0') {
+        dir.pop_back();
+    }
+    const std::wstring pri = dir + L"\\resources.pri";
+    const DWORD attrs = ::GetFileAttributesW(pri.c_str());
+    return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0);
+}
+
+RgbaImagePtr IconCache::get_icon_for_package(
+    const std::string& package_full_name,
+    const std::string& fallback_path,
+    const std::string& aumid) {
     if (package_full_name.empty()) {
         return get_icon_for_path(fallback_path, false);
     }
-    std::string key = "PKG:" + win::to_lower_ascii(package_full_name);
+    std::string key = "PKG:" + win::to_lower_ascii(package_full_name) + "|" + win::to_lower_ascii(aumid);
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         auto it = impl_->cache.find(key);
@@ -501,9 +744,18 @@ RgbaImagePtr IconCache::get_icon_for_package(const std::string& package_full_nam
 
     const int sm_dim = std::max(16, ::GetSystemMetrics(SM_CXSMICON));
     RgbaImagePtr img;
-    const std::wstring logo_path = resolve_package_logo_path(package_full_name);
-    if (!logo_path.empty()) {
-        img = decode_image_wic(logo_path, sm_dim);
+    // Exact Win11 Taskmgr TmGetLocalizedLogoPath (0x140031BF0) behavior:
+    // Taskmgr initializes MRT ResourceManager (resources.pri) to resolve PKEY_Tile_SmallLogoPath.
+    // Packages without resources.pri (e.g. sparse shell-extension packages QQExtension / HRContextMenu)
+    // fail MRT resolution and fall back to the host .exe icon.
+    if (package_has_mrt_resources_pri(package_full_name)) {
+        img = load_appsfolder_icon(aumid, sm_dim);
+        if (!img) {
+            const std::wstring logo_path = resolve_package_logo_path(package_full_name, aumid);
+            if (!logo_path.empty()) {
+                img = decode_image_wic(logo_path, sm_dim);
+            }
+        }
     }
     if (!img) {
         img = get_icon_for_path(fallback_path, false);
@@ -511,6 +763,56 @@ RgbaImagePtr IconCache::get_icon_for_package(const std::string& package_full_nam
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->cache.emplace(std::move(key), img);
+    return img;
+}
+
+RgbaImagePtr IconCache::get_icon_for_work_unit(
+    uint32_t work_unit_kind,
+    const std::string& fallback_path,
+    bool is_dark) {
+    // Exact mapping from EdgeChromiumWorkUnitSubMonitor::AssignIconResourceId @ 0x1400F22B0
+    // and WebView2WorkUnitSubMonitor::AssignIconResourceId @ 0x14002FEEC.
+    // Light theme icons: 0x781E..0x7827; Dark theme icons: 0x7828..0x7831 (+0x0A).
+    UINT res_id = 0;
+    switch (work_unit_kind) {
+        case 1:   res_id = 0x781E; break; // Browser / Manager
+        case 2:   res_id = 0x7826; break; // Tab / Page
+        case 3:   res_id = 0x7822; break; // Addon / Omnibox / Copilot
+        case 4:   res_id = 0x7820; break; // Extension
+        case 5:   res_id = 0x7823; break; // Prerender / Spare Renderer
+        case 6:   res_id = 0x7824; break; // Plugin
+        case 7:   res_id = 0x7825; break; // Subframe
+        case 8:   res_id = 0x7826; break; // Worker
+        case 9:   res_id = 0x7821; break; // GPU Process
+        case 10:  res_id = 0x7826; break; // Service Worker
+        case 11:  res_id = 0x7827; break; // Utility
+        case 100: res_id = 0x781F; break; // Crashpad (sub_1400C9870+17B)
+        default: break;
+    }
+    if (res_id == 0) {
+        return get_icon_for_path(fallback_path, false);
+    }
+    if (is_dark) {
+        res_id += 0x0A;
+    }
+
+    const std::string key = "WU:" + std::to_string(res_id);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        auto it = impl_->cache.find(key);
+        if (it != impl_->cache.end()) {
+            return it->second;
+        }
+    }
+
+    const int sm_dim = std::max(16, ::GetSystemMetrics(SM_CXSMICON));
+    RgbaImagePtr img = load_system_dll_icon(L"Taskmgr.exe", res_id, sm_dim);
+    if (!img) {
+        return get_icon_for_path(fallback_path, false);
+    }
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->cache.emplace(key, img);
     return img;
 }
 

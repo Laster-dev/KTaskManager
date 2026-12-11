@@ -230,7 +230,8 @@ struct TaskManagerEngine::Impl {
                 }
             }
             cached_groups = ProcessCollector::build_process_groups(cached_procs);
-            ProcessCollector::append_system_pseudo_groups(cached_groups);
+            ProcessCollector::append_system_pseudo_groups(
+                cached_groups, process_collector.last_dpc_isr_cpu_percent());
         }
 
         if (has_flag(mask, SampleMask::AppHistory)) {

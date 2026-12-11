@@ -67,10 +67,11 @@ void ServiceCollector::collect(std::vector<ServiceInfo>& out_services) {
     DWORD bytes_needed = 0;
     DWORD services_returned = 0;
     DWORD resume_handle = 0;
+    constexpr DWORD kServiceTypeMask = SERVICE_WIN32 | 0x00000080u; // Exact Taskmgr _EnumerateServices: 0xB0 (SERVICE_WIN32 | SERVICE_USERSERVICE_INSTANCE)
     ::EnumServicesStatusExW(
         scm.get(),
         SC_ENUM_PROCESS_INFO,
-        SERVICE_WIN32,
+        kServiceTypeMask,
         SERVICE_STATE_ALL,
         nullptr,
         0,
@@ -87,7 +88,7 @@ void ServiceCollector::collect(std::vector<ServiceInfo>& out_services) {
     if (!::EnumServicesStatusExW(
             scm.get(),
             SC_ENUM_PROCESS_INFO,
-            SERVICE_WIN32,
+            kServiceTypeMask,
             SERVICE_STATE_ALL,
             buf.data(),
             bytes_needed,

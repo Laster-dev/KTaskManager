@@ -36,12 +36,20 @@ public:
 
     // Pure logic helpers (directly unit-testable)
     static std::vector<ProcessGroup> build_process_groups(const std::vector<ProcessInfo>& processes);
-    static void append_system_pseudo_groups(std::vector<ProcessGroup>& groups);
+    static void append_system_pseudo_groups(
+        std::vector<ProcessGroup>& groups,
+        double dpc_isr_cpu_percent = 0.0);
+
+    [[nodiscard]] double last_dpc_isr_cpu_percent() const noexcept { return last_dpc_isr_cpu_percent_; }
 
     static double compute_cpu_percent(
         uint64_t delta_proc_100ns,
         uint64_t delta_wall_100ns,
         uint32_t logical_processors) noexcept;
+
+    static double compute_cycle_cpu_percent(
+        uint64_t delta_proc_cycles,
+        uint64_t total_system_cycles) noexcept;
 
     static PowerUsageLevel estimate_power_usage(
         double cpu_percent,
@@ -78,12 +86,14 @@ private:
         bool is_elevated = false;
         bool is_uac_virtualized = false;
         bool is_immersive = false;
+        bool is_immersive_broker = false;
         bool is_critical_system = false;
         bool is_windows_os_binary = false;
         bool dep_enabled = false;
     };
 
     struct PrevProcessSample {
+        uint64_t cycle_time = 0;
         uint64_t cpu_time_100ns = 0;
         uint64_t io_read_bytes = 0;
         uint64_t io_write_bytes = 0;
@@ -96,8 +106,15 @@ private:
     };
 
     uint32_t logical_processors_ = 1;
+    uint32_t own_pid_ = 0;
+    uint32_t own_session_id_ = 0;
     uint64_t last_sample_time_100ns_ = 0;
-    std::vector<uint8_t> sys_info_buf_; // Reused across ticks to avoid 512KB+ heap churn
+    uint64_t prev_dpc_isr_cycle_time_ = 0;
+    bool has_prev_dpc_isr_ = false;
+    double last_dpc_isr_cpu_percent_ = 0.0;
+    void* work_unit_query_ = nullptr;   // HANDLE from PerfOpenQueryHandle for {dd36a036-c923-4794-b696-70577630b5cf}
+    std::vector<uint8_t> work_unit_buf_; // Reused buffer for PerfQueryCounterData
+    std::vector<uint8_t> sys_info_buf_; // Reused across ticks; 4KB-aligned growth per WdcQueryProcessInformation
     std::unordered_map<ProcessKey, StaticProcessCache, ProcessKeyHash> static_cache_;
     std::unordered_map<std::string, CachedVersionInfo> version_cache_; // Keyed by lowercased image_path
     std::unordered_map<ProcessKey, PrevProcessSample, ProcessKeyHash> prev_samples_;

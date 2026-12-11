@@ -11,6 +11,7 @@
 #include <Psapi.h>
 #include <appmodel.h>
 #include <dwmapi.h>
+#include <perflib.h>
 #include <propkey.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -23,6 +24,19 @@ namespace ktm {
 namespace {
 
 constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
+
+// Taskmgr.exe WdcApplicationsMonitor process item flags (+0x4C8)
+constexpr uint64_t kFlagWindowFrame   = 0x4ULL;       // bit 2: visible unowned window frame (band 1/8)
+constexpr uint64_t kFlagHostedWindow  = 0x8ULL;       // bit 3: owned / hosted window (band 0x0D or owned)
+constexpr uint64_t kFlagExplorer      = 0x10ULL;      // bit 4: explorer.exe
+constexpr uint64_t kFlagSidebar       = 0x10000ULL;   // bit 16: sidebar.exe in own session
+constexpr uint64_t kFlagImmersive1    = 0x100000ULL;  // bit 20: packaged / immersive type 1
+constexpr uint64_t kFlagImmersive2    = 0x200000ULL;  // bit 21: immersive type 2
+constexpr uint64_t kFlagBandSpecial   = 0x400000ULL;  // bit 22: band 0x10 or 2
+constexpr uint64_t kFlagTaskMgr       = 0x800000ULL;  // bit 23: Taskmgr.exe itself
+constexpr uint64_t kFlagSpecialKernel = 0x2000000ULL; // bit 25: special kernel process (1..4)
+constexpr uint64_t kFlagPickerHost    = 0x4000000ULL; // bit 26: PickerHost.exe
+constexpr uint64_t kFlagDesktopWindow = 0x8000000ULL; // bit 27: default desktop window mask
 
 struct KtmClientId {
     HANDLE UniqueProcess;
@@ -97,6 +111,13 @@ using NtQueryInformationProcessFn = NTSTATUS(NTAPI*)(
     PULONG ReturnLength);
 
 using GetPackageFullNameFn = LONG(WINAPI*)(HANDLE, UINT32*, PWSTR);
+using GetAumidFn = LONG(WINAPI*)(HANDLE, UINT32*, PWSTR);
+using GetActiveProcessorGroupCountFn = WORD(WINAPI*)();
+using GetProcessorSystemCycleTimeFn = BOOL(WINAPI*)(
+    USHORT Group,
+    PSYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION Buffer,
+    PDWORD ReturnedLength);
+using GetWindowBandFn = BOOL(WINAPI*)(HWND, PDWORD);
 
 NtQuerySystemInformationFn get_nt_query_sys_info() noexcept {
     static auto fn = reinterpret_cast<NtQuerySystemInformationFn>(
@@ -116,6 +137,269 @@ GetPackageFullNameFn get_package_full_name_fn() noexcept {
     return fn;
 }
 
+GetAumidFn get_aumid_fn() noexcept {
+    static auto fn = reinterpret_cast<GetAumidFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "GetApplicationUserModelId"));
+    return fn;
+}
+
+// Matches Taskmgr.exe WdcGetDpcIsrCycleTime @ 0x1400B0F90:
+// Queries GetProcessorSystemCycleTime for every active processor group and sums all entries.
+bool query_dpc_isr_cycle_time(uint64_t& out_cycles) noexcept {
+    out_cycles = 0;
+    static auto get_group_count = reinterpret_cast<GetActiveProcessorGroupCountFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "GetActiveProcessorGroupCount"));
+    static auto get_sys_cycle = reinterpret_cast<GetProcessorSystemCycleTimeFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "GetProcessorSystemCycleTime"));
+    if (!get_sys_cycle) {
+        return false;
+    }
+
+    const WORD group_count = get_group_count ? get_group_count() : 1;
+    if (group_count == 0) {
+        return false;
+    }
+
+    std::vector<uint8_t> buf;
+    bool any_ok = false;
+    uint64_t total = 0;
+
+    for (WORD g = 0; g < group_count; ++g) {
+        DWORD needed = 0;
+        if (!get_sys_cycle(g, nullptr, &needed) && ::GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            continue;
+        }
+        if (needed == 0 || needed > 1024 * 1024) {
+            continue;
+        }
+        if (buf.size() < needed) {
+            buf.resize(needed);
+        }
+        DWORD ret_len = static_cast<DWORD>(buf.size());
+        if (!get_sys_cycle(g, reinterpret_cast<PSYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION>(buf.data()), &ret_len)) {
+            continue;
+        }
+        const std::size_t count = ret_len / sizeof(SYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION);
+        const auto* entries = reinterpret_cast<const SYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION*>(buf.data());
+        for (std::size_t i = 0; i < count; ++i) {
+            total += entries[i].CycleTime;
+        }
+        any_ok = true;
+    }
+
+    out_cycles = total;
+    return any_ok;
+}
+
+// Matches Microsoft::ProjectReunion::PerfCounterConsumer + WorkUnitConsumer::GetUpdatedWorkUnits:
+// CounterSet GUID {dd36a036-c923-4794-b696-70577630b5cf} published by Edge, WebView2, Copilot.
+// Instance name format (TokenizeString @ 0x14002B33C, delimiter '|'):
+//   <prefix>|<id>|<pid>|<kind>|<title>
+struct WorkUnitInfo {
+    uint32_t kind = 0;
+    std::string title;
+};
+
+constexpr GUID kWorkUnitCounterSetGuid = {
+    0xdd36a036, 0xc923, 0x4794, {0xb6, 0x96, 0x70, 0x57, 0x76, 0x30, 0xb5, 0xcf}
+};
+
+HANDLE open_work_unit_query() noexcept {
+    HANDLE q = nullptr;
+    if (::PerfOpenQueryHandle(nullptr, &q) != ERROR_SUCCESS || !q) {
+        return nullptr;
+    }
+    // PERF_COUNTER_IDENTIFIER (0x28 bytes) + L"*\0" (4 bytes) padded to 8-byte boundary = 0x30 bytes.
+    struct alignas(8) WildcardCounterId {
+        PERF_COUNTER_IDENTIFIER id;
+        wchar_t instance_name[4];
+    } req{};
+    req.id.CounterSetGuid = kWorkUnitCounterSetGuid;
+    req.id.Status = 0;
+    req.id.Size = sizeof(WildcardCounterId);
+    req.id.CounterId = PERF_WILDCARD_COUNTER;
+    req.id.InstanceId = 0xFFFFFFFFu;
+    req.id.Index = 0;
+    req.id.Reserved = 0;
+    req.instance_name[0] = L'*';
+    req.instance_name[1] = L'\0';
+
+    if (::PerfAddCounters(q, &req.id, sizeof(req)) != ERROR_SUCCESS || req.id.Status != ERROR_SUCCESS) {
+        ::PerfCloseQueryHandle(q);
+        return nullptr;
+    }
+    return q;
+}
+
+void close_work_unit_query(HANDLE& q) noexcept {
+    if (q) {
+        ::PerfCloseQueryHandle(q);
+        q = nullptr;
+    }
+}
+
+bool parse_work_unit_instance_name(std::wstring_view inst, uint32_t& out_pid, uint32_t& out_kind, std::string& out_title) {
+    // Format: <prefix>|<id>|<pid>|<kind>|<title>
+    std::size_t sep[4]{};
+    std::size_t pos = 0;
+    for (int i = 0; i < 4; ++i) {
+        std::size_t f = inst.find(L'|', pos);
+        if (f == std::wstring_view::npos) {
+            return false;
+        }
+        sep[i] = f;
+        pos = f + 1;
+    }
+    auto parse_u32 = [](std::wstring_view sv, uint32_t& val) -> bool {
+        if (sv.empty() || sv.size() > 10) return false;
+        uint64_t acc = 0;
+        for (wchar_t ch : sv) {
+            if (ch < L'0' || ch > L'9') return false;
+            acc = acc * 10 + static_cast<uint64_t>(ch - L'0');
+            if (acc > 0xFFFFFFFFULL) return false;
+        }
+        val = static_cast<uint32_t>(acc);
+        return true;
+    };
+
+    const std::wstring_view pid_sv = inst.substr(sep[1] + 1, sep[2] - (sep[1] + 1));
+    const std::wstring_view kind_sv = inst.substr(sep[2] + 1, sep[3] - (sep[2] + 1));
+    const std::wstring_view title_sv = inst.substr(sep[3] + 1);
+    if (title_sv.empty()) {
+        return false;
+    }
+    if (!parse_u32(pid_sv, out_pid) || out_pid == 0) {
+        return false;
+    }
+    uint32_t raw_kind = 0;
+    if (!parse_u32(kind_sv, raw_kind) || raw_kind == 0) {
+        return false;
+    }
+    // Exact TaskManager::DataSources::internal::GetTranslatedUnitKind @ 0x14002A0D0 (table @ RVA 0x2A1BC):
+    // Translates PerfCounter WorkUnitKind (1000..1024, 2000..2002, 3000..3002) -> WorkerDataUnitKind (1..13).
+    if (raw_kind == 2000 || raw_kind == 3000) {
+        out_kind = 12;
+    } else if (raw_kind == 2001 || raw_kind == 2002 || raw_kind == 3001 || raw_kind == 3002) {
+        out_kind = 13;
+    } else if (raw_kind >= 1000 && raw_kind <= 1024) {
+        static constexpr uint32_t kTranslatedKind[25] = {
+            1, 4, 4, 4, 4, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6, 8, 8, 10, 4, 11, 3, 9, 2, 7, 7
+        };
+        out_kind = kTranslatedKind[raw_kind - 1000];
+    } else if (raw_kind >= 1 && raw_kind <= 11) {
+        out_kind = raw_kind;
+    } else {
+        out_kind = 3;
+    }
+    out_title = win::wide_to_utf8(title_sv.data(), static_cast<int>(title_sv.size()));
+    return !out_title.empty();
+}
+
+std::unordered_map<uint32_t, WorkUnitInfo> collect_work_units(HANDLE query, std::vector<uint8_t>& buf) {
+    std::unordered_map<uint32_t, WorkUnitInfo> out;
+    if (!query) {
+        return out;
+    }
+    if (buf.size() < 64 * 1024) {
+        buf.resize(64 * 1024);
+    }
+    DWORD needed = 0;
+    ULONG rc = ::PerfQueryCounterData(query, reinterpret_cast<PPERF_DATA_HEADER>(buf.data()),
+                                      static_cast<DWORD>(buf.size()), &needed);
+    if (rc == ERROR_NOT_ENOUGH_MEMORY && needed > 0 && needed <= 16 * 1024 * 1024) {
+        buf.resize((static_cast<std::size_t>(needed) + 0xFFFULL) & ~0xFFFULL);
+        rc = ::PerfQueryCounterData(query, reinterpret_cast<PPERF_DATA_HEADER>(buf.data()),
+                                    static_cast<DWORD>(buf.size()), &needed);
+    }
+    if (rc != ERROR_SUCCESS || needed < sizeof(PERF_DATA_HEADER)) {
+        return out;
+    }
+
+    const auto* hdr = reinterpret_cast<const PERF_DATA_HEADER*>(buf.data());
+    if (hdr->dwTotalSize < sizeof(PERF_DATA_HEADER) || hdr->dwTotalSize > buf.size()) {
+        return out;
+    }
+    std::size_t off = sizeof(PERF_DATA_HEADER);
+    for (DWORD blk = 0; blk < hdr->dwNumCounters && off + sizeof(PERF_COUNTER_HEADER) <= hdr->dwTotalSize; ++blk) {
+        const auto* ch = reinterpret_cast<const PERF_COUNTER_HEADER*>(buf.data() + off);
+        if (ch->dwSize < sizeof(PERF_COUNTER_HEADER) || off + ch->dwSize > hdr->dwTotalSize) {
+            break;
+        }
+        if (ch->dwStatus == ERROR_SUCCESS &&
+            (ch->dwType == PERF_COUNTERSET || ch->dwType == PERF_MULTIPLE_INSTANCES)) {
+            std::size_t cur = off + sizeof(PERF_COUNTER_HEADER);
+            const std::size_t blk_end = off + ch->dwSize;
+            DWORD num_counters = 1;
+            if (ch->dwType == PERF_COUNTERSET) {
+                if (cur + sizeof(PERF_MULTI_COUNTERS) > blk_end) {
+                    off += ch->dwSize;
+                    continue;
+                }
+                const auto* mc = reinterpret_cast<const PERF_MULTI_COUNTERS*>(buf.data() + cur);
+                if (mc->dwSize < sizeof(PERF_MULTI_COUNTERS) || cur + mc->dwSize > blk_end) {
+                    off += ch->dwSize;
+                    continue;
+                }
+                num_counters = mc->dwCounters;
+                cur += mc->dwSize;
+            }
+            if (cur + sizeof(PERF_MULTI_INSTANCES) <= blk_end) {
+                const auto* mi = reinterpret_cast<const PERF_MULTI_INSTANCES*>(buf.data() + cur);
+                const std::size_t mi_end = std::min(blk_end, cur + static_cast<std::size_t>(mi->dwTotalSize));
+                std::size_t ioff = cur + sizeof(PERF_MULTI_INSTANCES);
+                for (DWORD inst_i = 0; inst_i < mi->dwInstances && ioff + sizeof(PERF_INSTANCE_HEADER) <= mi_end; ++inst_i) {
+                    const auto* ih = reinterpret_cast<const PERF_INSTANCE_HEADER*>(buf.data() + ioff);
+                    if (ih->Size < sizeof(PERF_INSTANCE_HEADER) || ioff + ih->Size > mi_end) {
+                        break;
+                    }
+                    const std::size_t name_bytes = ih->Size - sizeof(PERF_INSTANCE_HEADER);
+                    if (name_bytes >= sizeof(wchar_t)) {
+                        const auto* wname = reinterpret_cast<const wchar_t*>(buf.data() + ioff + sizeof(PERF_INSTANCE_HEADER));
+                        std::size_t wlen = name_bytes / sizeof(wchar_t);
+                        while (wlen > 0 && wname[wlen - 1] == L'\0') {
+                            --wlen;
+                        }
+                        if (wlen > 0) {
+                            uint32_t pid = 0;
+                            uint32_t kind = 0;
+                            std::string title;
+                            if (parse_work_unit_instance_name(std::wstring_view(wname, wlen), pid, kind, title)) {
+                                // Exact WorkUnitDataMonitor::TopologicalSortWorkerList @ 0x140032AB8 +
+                                // WorkerDataUnit::operator< @ 0x14002C330: sort by (pid, translated_kind) ascending
+                                // and select the lowest translated_kind as the process's primary WorkUnit.
+                                auto it = out.find(pid);
+                                if (it == out.end() || kind < it->second.kind) {
+                                    out[pid] = WorkUnitInfo{kind, std::move(title)};
+                                }
+                            }
+                        }
+                    }
+                    ioff += ih->Size;
+                    // Skip all PERF_COUNTER_DATA blocks following this instance header (one per counter in counterset).
+                    bool ok_skip = true;
+                    for (DWORD ci = 0; ci < num_counters; ++ci) {
+                        if (ioff + sizeof(PERF_COUNTER_DATA) > mi_end) {
+                            ok_skip = false;
+                            break;
+                        }
+                        const auto* cd = reinterpret_cast<const PERF_COUNTER_DATA*>(buf.data() + ioff);
+                        if (cd->dwSize < sizeof(PERF_COUNTER_DATA) || ioff + cd->dwSize > mi_end) {
+                            ok_skip = false;
+                            break;
+                        }
+                        ioff += cd->dwSize;
+                    }
+                    if (!ok_skip) {
+                        break;
+                    }
+                }
+            }
+        }
+        off += ch->dwSize;
+    }
+    return out;
+}
+
 ProcessPriority map_priority_class(DWORD cls) noexcept {
     switch (cls) {
         case IDLE_PRIORITY_CLASS: return ProcessPriority::Idle;
@@ -128,11 +412,22 @@ ProcessPriority map_priority_class(DWORD cls) noexcept {
     }
 }
 
-std::unordered_map<uint32_t, std::vector<WindowInfo>> enumerate_visible_windows() {
-    std::unordered_map<uint32_t, std::vector<WindowInfo>> by_pid;
+struct ProcessWindowAggregation {
+    std::vector<WindowInfo> windows;
+    uint64_t subgroup_mask = 0;
+};
+
+// Matches Taskmgr.exe WdcWindowMonitor::ShouldIncludeDesktopWindow @ 0x14001B2A8,
+// EnumWindowsProc @ 0x14008D500, and DetermineProcessSubgroup @ 0x140023780.
+std::unordered_map<uint32_t, ProcessWindowAggregation> enumerate_visible_windows() {
+    std::unordered_map<uint32_t, ProcessWindowAggregation> by_pid;
     struct EnumCtx {
-        std::unordered_map<uint32_t, std::vector<WindowInfo>>* map;
-    } ctx{&by_pid};
+        std::unordered_map<uint32_t, ProcessWindowAggregation>* map;
+        GetWindowBandFn get_window_band;
+    };
+
+    static auto get_window_band_fn = reinterpret_cast<GetWindowBandFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "GetWindowBand"));
 
     using GhostFromHungFn = HWND(WINAPI*)(HWND);
     static GhostFromHungFn ghost_from_hung = []() -> GhostFromHungFn {
@@ -144,21 +439,22 @@ std::unordered_map<uint32_t, std::vector<WindowInfo>> enumerate_visible_windows(
         return h ? reinterpret_cast<GhostFromHungFn>(::GetProcAddress(h, "HungWindowFromGhostWindow")) : nullptr;
     }();
 
+    EnumCtx ctx{&by_pid, get_window_band_fn};
+
     ::EnumWindows(
         [](HWND hwnd, LPARAM lparam) -> BOOL {
             auto* c = reinterpret_cast<EnumCtx*>(lparam);
             if (!::IsWindowVisible(hwnd)) {
                 return TRUE;
             }
-            // Matches Taskmgr.exe ShouldIncludeDesktopWindow:
-            // Skip only when owner exists AND is visible; allow WS_EX_APPWINDOW (0x40000) override.
+            // EnumWindowsProc: skip if owner exists AND owner is visible.
             HWND owner = ::GetWindow(hwnd, GW_OWNER);
             if (owner != nullptr && ::IsWindowVisible(owner)) {
                 return TRUE;
             }
-            LONG_PTR ex_style = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if ((ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0 &&
-                (ex_style & WS_EX_APPWINDOW) == 0) {
+            // ShouldIncludeDesktopWindow: (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) must be 0.
+            const LONG_PTR ex_style = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if ((ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) {
                 return TRUE;
             }
             if (ghost_from_hung) {
@@ -173,40 +469,57 @@ std::unordered_map<uint32_t, std::vector<WindowInfo>> enumerate_visible_windows(
                     hwnd = real_hung;
                 }
             }
+
             wchar_t cls_buf[128]{};
-            int cls_len = ::GetClassNameW(hwnd, cls_buf, 128);
-            std::wstring_view cls(cls_buf, static_cast<size_t>(std::max(0, cls_len)));
+            const int cls_len = ::GetClassNameW(hwnd, cls_buf, 128);
+            const std::wstring_view cls(cls_buf, static_cast<size_t>(std::max(0, cls_len)));
             if (cls == L"Progman" || cls == L"WorkerW" || cls == L"Shell_TrayWnd" ||
                 cls == L"Shell_SecondaryTrayWnd" || cls == L"DummyDWMListenerWindow" ||
                 cls == L"EdgeUiInputWndClass" || cls == L"Windows.UI.Core.CoreWindow" ||
                 cls == L"IME" || cls == L"MSCTFIME UI") {
                 return TRUE;
             }
-            // Skip DWM-cloaked non-UWP/background windows, but keep ApplicationFrameWindow so
-            // suspended UWP apps (e.g., Windows Settings) stay in Apps just like native Task Manager!
-            if (cls != L"ApplicationFrameWindow") {
-                BOOL cloaked = FALSE;
-                if (SUCCEEDED(::DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != FALSE) {
-                    return TRUE;
-                }
+
+            // Exclude DWM-cloaked windows (matches WindowHandleCrawler cache filtering).
+            BOOL cloaked = FALSE;
+            if (SUCCEEDED(::DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != FALSE) {
+                return TRUE;
             }
+
             RECT rc{};
             if (!::GetWindowRect(hwnd, &rc) || (rc.right - rc.left) <= 0 || (rc.bottom - rc.top) <= 0) {
                 return TRUE;
             }
 
             wchar_t title_buf[256]{};
-            int title_len = ::GetWindowTextW(hwnd, title_buf, 256);
+            const int title_len = ::GetWindowTextW(hwnd, title_buf, 256);
             if (title_len <= 0) {
                 return TRUE;
             }
+
             DWORD pid = 0;
             ::GetWindowThreadProcessId(hwnd, &pid);
             if (pid == 0) {
                 return TRUE;
             }
 
-            // Unwrap ApplicationFrameWindow: attribute UWP window to hosted CoreWindow child PID
+            // DetermineProcessSubgroup @ 0x140023780 via GetWindowBand
+            uint64_t mask = kFlagDesktopWindow;
+            DWORD band = 1; // ZBID_DESKTOP default if GetWindowBand unavailable
+            if (c->get_window_band) {
+                if (!c->get_window_band(hwnd, &band)) {
+                    band = 1;
+                }
+            }
+            if (band == 0x10 || band == 2) {
+                mask = kFlagBandSpecial;
+            } else if (band == 0x0D) {
+                mask = kFlagHostedWindow;
+            } else if (band == 1 || band == 8) {
+                mask = (owner == nullptr) ? kFlagWindowFrame : kFlagHostedWindow;
+            }
+
+            // Unwrap ApplicationFrameWindow: attribute UWP frame window to hosted CoreWindow child PID.
             if (cls == L"ApplicationFrameWindow") {
                 struct ChildSearch {
                     DWORD host_pid;
@@ -235,20 +548,19 @@ std::unordered_map<uint32_t, std::vector<WindowInfo>> enumerate_visible_windows(
             wi.hwnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd));
             wi.title = win::wide_to_utf8(title_buf, title_len);
             wi.is_responding = (::IsHungAppWindow(hwnd) == FALSE);
-            (*c->map)[pid].push_back(std::move(wi));
+
+            auto& agg = (*c->map)[pid];
+            agg.subgroup_mask |= mask;
+            agg.windows.push_back(std::move(wi));
             return TRUE;
         },
         reinterpret_cast<LPARAM>(&ctx));
+
     return by_pid;
 }
 
-std::string resolve_aumid_display_name(HANDLE hproc, std::string& out_aumid) {
-    out_aumid.clear();
-    using GetAumidFn = LONG(WINAPI*)(HANDLE, UINT32*, PWSTR);
-    static GetAumidFn fn = []() -> GetAumidFn {
-        HMODULE h = ::GetModuleHandleW(L"kernel32.dll");
-        return h ? reinterpret_cast<GetAumidFn>(::GetProcAddress(h, "GetApplicationUserModelId")) : nullptr;
-    }();
+std::string query_process_aumid(HANDLE hproc) {
+    auto fn = get_aumid_fn();
     if (!fn || !hproc) {
         return {};
     }
@@ -260,11 +572,23 @@ std::string resolve_aumid_display_name(HANDLE hproc, std::string& out_aumid) {
     if (fn(hproc, &len, aumid.data()) != ERROR_SUCCESS) {
         return {};
     }
-    while (!aumid.empty() && aumid.back() == L'\0') aumid.pop_back();
+    while (!aumid.empty() && aumid.back() == L'\0') {
+        aumid.pop_back();
+    }
     if (aumid.empty()) {
         return {};
     }
-    out_aumid = win::wide_to_utf8(aumid);
+    return win::wide_to_utf8(aumid);
+}
+
+std::string resolve_aumid_display_name(const std::string& aumid_utf8) {
+    if (aumid_utf8.empty()) {
+        return {};
+    }
+    const std::wstring aumid = win::utf8_to_wide(aumid_utf8);
+    if (aumid.empty()) {
+        return {};
+    }
 
     static std::mutex s_mu;
     static std::unordered_map<std::wstring, std::string> s_cache;
@@ -283,9 +607,6 @@ std::string resolve_aumid_display_name(HANDLE hproc, std::string& out_aumid) {
     if (SUCCEEDED(::SHCreateItemInKnownFolder(FOLDERID_AppsFolder, 0, aumid.c_str(), IID_PPV_ARGS(&psi2))) && psi2) {
         IPropertyStore* pstore = nullptr;
         if (SUCCEEDED(psi2->GetPropertyStore(GPS_DEFAULT, IID_PPV_ARGS(&pstore))) && pstore) {
-            // Matches Taskmgr.exe GetFriendlyNameFromImmersivePropertyStore (0x14004b8a0):
-            // 1. PKEY_Tile_LongDisplayName ({86D40B4D-9069-443C-B39A-2A53B40DC475}, 11)
-            // 2. Fallback to PKEY_ItemNameDisplay / DEVPKEY_NAME ({B725F130-47EF-101A-A5F1-02608C9EEBAC}, 10)
             static const PROPERTYKEY kPkeyTileLongDisplayName = {
                 {0x86D40B4D, 0x9069, 0x443C, {0xB3, 0x9A, 0x2A, 0x53, 0xB4, 0x0D, 0xC4, 0x75}}, 11
             };
@@ -325,25 +646,15 @@ std::string resolve_aumid_display_name(HANDLE hproc, std::string& out_aumid) {
     return out;
 }
 
-std::string extract_package_family_name(const std::string& package_full_name) {
-    if (package_full_name.empty()) {
-        return {};
-    }
-    // PackageFullName format: <Name>_<Version>_<Arch>_<ResourceId>_<PublisherId>
-    // PackageFamilyName format: <Name>_<PublisherId>
-    const std::size_t first_us = package_full_name.find('_');
-    const std::size_t last_us = package_full_name.rfind('_');
-    if (first_us != std::string::npos && last_us != std::string::npos && last_us > first_us) {
-        return win::to_lower_ascii(package_full_name.substr(0, first_us) + package_full_name.substr(last_us));
-    }
-    return win::to_lower_ascii(package_full_name);
-}
-
 std::string resolve_uwp_display_name(const std::string& package_full_name) {
     if (package_full_name.empty()) return {};
+    static std::mutex s_mu;
     static std::unordered_map<std::string, std::string> cache;
-    if (auto it = cache.find(package_full_name); it != cache.end()) {
-        return it->second;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        if (auto it = cache.find(package_full_name); it != cache.end()) {
+            return it->second;
+        }
     }
     std::string out;
     std::wstring key_path =
@@ -371,7 +682,10 @@ std::string resolve_uwp_display_name(const std::string& package_full_name) {
             }
         }
     }
-    cache.emplace(package_full_name, out);
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        cache.emplace(package_full_name, out);
+    }
     return out;
 }
 
@@ -431,7 +745,6 @@ void query_token_info(
     }
     win::UniqueHandle token(raw_token);
 
-    // User SID -> DOMAIN\Name
     DWORD len = 0;
     ::GetTokenInformation(token.get(), TokenUser, nullptr, 0, &len);
     if (len > 0) {
@@ -479,223 +792,102 @@ void query_token_info(
     }
 }
 
-using GetPackagePathByFullNameFn = LONG(WINAPI*)(PCWSTR, UINT32*, PWSTR);
+// Exact TaskManagerDataLayer.dll ShellAPIs::GetShortcutDisplayName @ 0x180073D10:
+// Uses CLSID_StartMenuCacheAndAppResolver + IApplicationResolver -> SHGetIDListFromObject
+// -> SHGetFileInfoW(SHGFI_PIDL | SHGFI_DISPLAYNAME) to obtain the localized shortcut display name.
+struct IApplicationResolverWin11 : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Reserved0() = 0; // +0x18
+    virtual HRESULT STDMETHODCALLTYPE Reserved1() = 0; // +0x20
+    virtual HRESULT STDMETHODCALLTYPE Reserved2() = 0; // +0x28
+    virtual HRESULT STDMETHODCALLTYPE Reserved3() = 0; // +0x30
+    virtual HRESULT STDMETHODCALLTYPE GetShortcutForProcess(DWORD dwProcessID, IShellItem** ppsi) = 0; // +0x38
+    virtual HRESULT STDMETHODCALLTYPE Reserved5() = 0; // +0x40
+    virtual HRESULT STDMETHODCALLTYPE GetBestShortcutAndAppIDForAppPath(
+        LPCWSTR pszAppPath, IShellItem** ppsi, LPWSTR* ppszAppID) = 0; // +0x48
+};
 
-GetPackagePathByFullNameFn get_package_path_by_full_name_fn() noexcept {
-    static auto fn = reinterpret_cast<GetPackagePathByFullNameFn>(
-        ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "GetPackagePathByFullName"));
-    return fn;
-}
-
-// Query AppxManifest.xml once per (package_full_name, exe_name) pair (cached) to match Windows Task Manager:
-// user-facing UWP apps declare an <Application Executable="...<exe>"> whose opening <VisualElements>
-// does NOT set AppListEntry="none", whereas shell/background hosts set AppListEntry="none".
-bool is_user_facing_uwp_app(const std::string& package_full_name, const std::string& exe_name) {
-    if (package_full_name.empty() || exe_name.empty()) return false;
-    const std::string lower_exe = win::to_lower_ascii(exe_name);
-    const std::string cache_key = package_full_name + "|" + lower_exe;
-    static std::unordered_map<std::string, bool> s_pkg_cache;
-    if (auto it = s_pkg_cache.find(cache_key); it != s_pkg_cache.end()) {
-        return it->second;
-    }
-
-    bool user_facing = false;
-    auto fn = get_package_path_by_full_name_fn();
-    if (fn) {
-        std::wstring wfull = win::utf8_to_wide(package_full_name);
-        UINT32 len = 0;
-        if (fn(wfull.c_str(), &len, nullptr) == ERROR_INSUFFICIENT_BUFFER && len > 1 && len < 4096) {
-            std::wstring path(len, L'\0');
-            if (fn(wfull.c_str(), &len, path.data()) == ERROR_SUCCESS) {
-                while (!path.empty() && path.back() == L'\0') path.pop_back();
-                if (!path.empty()) {
-                    std::wstring manifest_path = path + L"\\AppxManifest.xml";
-                    win::UniqueHandle h(::CreateFileW(
-                        manifest_path.c_str(), GENERIC_READ,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-                    if (h) {
-                        LARGE_INTEGER fsz{};
-                        if (::GetFileSizeEx(h.get(), &fsz) && fsz.QuadPart > 0 && fsz.QuadPart <= 512 * 1024) {
-                            std::string xml(static_cast<size_t>(fsz.QuadPart), '\0');
-                            DWORD read_bytes = 0;
-                            if (::ReadFile(h.get(), xml.data(), static_cast<DWORD>(xml.size()), &read_bytes, nullptr)) {
-                                xml.resize(read_bytes);
-                                std::string low = win::to_lower_ascii(xml);
-                                // Scan each <application ...> ... </application> block matching this process's executable
-                                size_t pos = 0;
-                                while ((pos = low.find("<application", pos)) != std::string::npos) {
-                                    const char next_ch = (pos + 12 < low.size()) ? low[pos + 12] : '\0';
-                                    if (next_ch != ' ' && next_ch != '\t' && next_ch != '\r' && next_ch != '\n' && next_ch != '>') {
-                                        pos += 12;
-                                        continue;
-                                    }
-                                    const size_t open_end = low.find('>', pos);
-                                    const size_t app_end = low.find("</application>", pos);
-                                    if (open_end == std::string::npos || app_end == std::string::npos || app_end < open_end) {
-                                        break;
-                                    }
-                                    std::string_view open_tag(low.data() + pos, open_end - pos);
-                                    bool exe_matches = false;
-                                    size_t ep = open_tag.find("executable=\"");
-                                    if (ep != std::string_view::npos) {
-                                        ep += 12;
-                                        const size_t eq = open_tag.find('"', ep);
-                                        if (eq != std::string_view::npos) {
-                                            std::string_view exec_val = open_tag.substr(ep, eq - ep);
-                                            const size_t slash = exec_val.find_last_of("\\/");
-                                            std::string_view base = (slash != std::string_view::npos) ? exec_val.substr(slash + 1) : exec_val;
-                                            if (base == lower_exe) {
-                                                exe_matches = true;
-                                            }
-                                        }
-                                    }
-                                    if (exe_matches) {
-                                        std::string_view body(low.data() + open_end, app_end - open_end);
-                                        size_t vpos = 0;
-                                        while ((vpos = body.find("visualelements", vpos)) != std::string_view::npos) {
-                                            // Verify it is an OPENING tag (<visualelements or <uap:visualelements), NOT </uap:visualelements>!
-                                            const size_t lt = body.rfind('<', vpos);
-                                            if (lt != std::string_view::npos && lt + 1 < body.size() && body[lt + 1] != '/') {
-                                                const size_t gt = body.find('>', vpos);
-                                                if (gt != std::string_view::npos) {
-                                                    std::string_view vtag = body.substr(lt, gt - lt);
-                                                    const bool is_none = (vtag.find("applistentry=\"none\"") != std::string_view::npos) ||
-                                                                         (vtag.find("applistentry='none'") != std::string_view::npos);
-                                                    if (!is_none) {
-                                                        user_facing = true;
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                            vpos += 14;
-                                        }
-                                    }
-                                    if (user_facing) break;
-                                    pos = app_end + 14;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    s_pkg_cache.emplace(cache_key, user_facing);
-    return user_facing;
-}
-
-bool is_suspended_interactive_uwp_app(const ProcessInfo& p) {
-    if (!p.is_immersive || p.package_full_name.empty() || p.status != ProcessStatus::Suspended) {
-        return false;
-    }
-    return is_user_facing_uwp_app(p.package_full_name, p.name);
-}
-
-std::string resolve_start_menu_app_name(const std::string& image_path) {
+std::string resolve_start_menu_app_name(uint32_t pid, const std::string& image_path) {
     if (image_path.empty()) {
         return {};
     }
     const std::string key = win::to_lower_ascii(image_path);
-    if (key.find("\\windows\\") != std::string::npos) {
+    // Explorer.exe uses Taskmgr's dedicated IsExplorerPath naming path ("File Explorer"),
+    // never a Start Menu shortcut target (which can point to SDK/folder shortcuts).
+    if (key.size() >= 13 && key.compare(key.size() - 13, 13, "\\explorer.exe") == 0) {
         return {};
     }
 
-    static std::once_flag s_once;
-    static std::unordered_map<std::string, std::string> s_map;
-    std::call_once(s_once, []() {
-        const HRESULT hr_co = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        const bool need_uninit = SUCCEEDED(hr_co);
+    static std::mutex s_mu;
+    static std::unordered_map<std::string, std::string> s_cache;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        auto it = s_cache.find(key);
+        if (it != s_cache.end()) {
+            return it->second;
+        }
+    }
 
-        IShellLinkW* psl = nullptr;
-        IPersistFile* ppf = nullptr;
-        if (SUCCEEDED(::CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
-                                         IID_IShellLinkW, reinterpret_cast<void**>(&psl))) &&
-            psl &&
-            SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&ppf))) &&
-            ppf) {
-            auto scan_dir = [&](auto&& self, const std::wstring& dir, int depth) -> void {
-                if (depth > 4) return;
-                WIN32_FIND_DATAW fd{};
-                HANDLE h = ::FindFirstFileW((dir + L"\\*").c_str(), &fd);
-                if (h == INVALID_HANDLE_VALUE) return;
-                do {
-                    if (fd.cFileName[0] == L'.' &&
-                        (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
-                        continue;
-                    }
-                    const std::wstring full = dir + L"\\" + fd.cFileName;
-                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                        self(self, full, depth + 1);
-                    } else {
-                        const std::wstring fname = fd.cFileName;
-                        if (fname.size() > 4 &&
-                            _wcsicmp(fname.c_str() + fname.size() - 4, L".lnk") == 0) {
-                            if (SUCCEEDED(ppf->Load(full.c_str(), STGM_READ))) {
-                                wchar_t args[128]{};
-                                if (SUCCEEDED(psl->GetArguments(args, static_cast<int>(_countof(args)))) &&
-                                    args[0] != L'\0') {
-                                    continue;
-                                }
-                                wchar_t raw_target[MAX_PATH]{};
-                                if (SUCCEEDED(psl->GetPath(raw_target, MAX_PATH, nullptr, SLGP_RAWPATH)) &&
-                                    raw_target[0] != L'\0') {
-                                    wchar_t expanded[MAX_PATH]{};
-                                    const DWORD n = ::ExpandEnvironmentStringsW(raw_target, expanded, MAX_PATH);
-                                    const wchar_t* target_w = (n > 0 && n < MAX_PATH) ? expanded : raw_target;
-                                    std::string target = win::to_lower_ascii(win::wide_to_utf8(target_w));
-                                    if (target.size() > 4 &&
-                                        target.compare(target.size() - 4, 4, ".exe") == 0 &&
-                                        target.find("\\windows\\") == std::string::npos) {
-                                        std::string disp;
-                                        SHFILEINFOW sfi{};
-                                        if (::SHGetFileInfoW(full.c_str(), 0, &sfi, sizeof(sfi), SHGFI_DISPLAYNAME) &&
-                                            sfi.szDisplayName[0] != L'\0') {
-                                            disp = win::wide_to_utf8(sfi.szDisplayName);
-                                        } else {
-                                            disp = win::wide_to_utf8(fname.substr(0, fname.size() - 4));
-                                        }
-                                        // Strip trailing ".lnk" if SHGetFileInfo kept it
-                                        if (disp.size() > 4 &&
-                                            win::to_lower_ascii(disp.substr(disp.size() - 4)) == ".lnk") {
-                                            disp.resize(disp.size() - 4);
-                                        }
-                                        const std::string disp_low = win::to_lower_ascii(disp);
-                                        if (disp.empty() ||
-                                            disp_low.find("uninstall") != std::string::npos ||
-                                            disp.find("卸载") != std::string::npos) {
-                                            continue;
-                                        }
-                                        auto it = s_map.find(target);
-                                        if (it == s_map.end() || disp.size() < it->second.size()) {
-                                            s_map[std::move(target)] = std::move(disp);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } while (::FindNextFileW(h, &fd));
-                ::FindClose(h);
-            };
+    std::string result;
+    const HRESULT hr_co = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool need_uninit = SUCCEEDED(hr_co);
 
-            const KNOWNFOLDERID folders[] = {FOLDERID_CommonPrograms, FOLDERID_Programs};
-            for (const auto& fid : folders) {
-                PWSTR path = nullptr;
-                if (SUCCEEDED(::SHGetKnownFolderPath(fid, 0, nullptr, &path)) && path) {
-                    scan_dir(scan_dir, path, 0);
-                    ::CoTaskMemFree(path);
-                }
+    static constexpr CLSID kClsidAppResolver = {
+        0x660b90c8, 0x73a9, 0x4b58, {0x8c, 0xae, 0x35, 0x5b, 0x7f, 0x55, 0x34, 0x1b}
+    };
+    static constexpr IID kIidAppResolver = {
+        0xde25675a, 0x72de, 0x44b4, {0x93, 0x73, 0x05, 0x17, 0x04, 0x50, 0xc1, 0x40}
+    };
+
+    IApplicationResolverWin11* resolver = nullptr;
+    if (SUCCEEDED(::CoCreateInstance(kClsidAppResolver, nullptr, CLSCTX_INPROC_SERVER,
+                                     kIidAppResolver, reinterpret_cast<void**>(&resolver))) &&
+        resolver) {
+        IShellItem* psi = nullptr;
+        HRESULT hr = E_FAIL;
+        // Exact ShellAPIs::GetShortcutDisplayName @ 0x180073D10 order:
+        // 1) Try GetShortcutForProcess(pid) first;
+        // 2) Fall back to GetBestShortcutAndAppIDForAppPath(image_path).
+        if (pid > 4) {
+            hr = resolver->GetShortcutForProcess(pid, &psi);
+        }
+        if (FAILED(hr) || !psi) {
+            const std::wstring wpath = win::utf8_to_wide(image_path);
+            LPWSTR app_id = nullptr;
+            hr = resolver->GetBestShortcutAndAppIDForAppPath(wpath.c_str(), &psi, &app_id);
+            if (app_id) {
+                ::CoTaskMemFree(app_id);
             }
         }
-        if (ppf) ppf->Release();
-        if (psl) psl->Release();
-        if (need_uninit) ::CoUninitialize();
-    });
+        if (SUCCEEDED(hr) && psi) {
+            PIDLIST_ABSOLUTE pidl = nullptr;
+            if (SUCCEEDED(::SHGetIDListFromObject(psi, &pidl)) && pidl) {
+                SHFILEINFOW sfi{};
+                if (::SHGetFileInfoW(reinterpret_cast<LPCWSTR>(pidl), 0, &sfi, sizeof(sfi),
+                                     SHGFI_PIDL | SHGFI_DISPLAYNAME) &&
+                    sfi.szDisplayName[0] != L'\0') {
+                    std::string disp = win::wide_to_utf8(sfi.szDisplayName);
+                    const std::string disp_low = win::to_lower_ascii(disp);
+                    if (!disp.empty() &&
+                        disp_low.find("uninstall") == std::string::npos &&
+                        disp.find("卸载") == std::string::npos) {
+                        result = std::move(disp);
+                    }
+                }
+                ::CoTaskMemFree(pidl);
+            }
+            psi->Release();
+        }
+        resolver->Release();
+    }
+    if (need_uninit) {
+        ::CoUninitialize();
+    }
 
-    auto it = s_map.find(key);
-    return (it != s_map.end()) ? it->second : std::string{};
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        s_cache.emplace(key, result);
+    }
+    return result;
 }
 
 const std::string& get_windows_dir_lower() {
@@ -724,15 +916,6 @@ bool is_under_windows_dir_non_driverstore(const std::string& lower_path) noexcep
         return false;
     }
     return true;
-}
-
-bool is_dwm_or_umfd_account(const std::string& user_name) noexcept {
-    if (user_name.empty()) {
-        return false;
-    }
-    const std::string low = win::to_lower_ascii(user_name);
-    return low.rfind("window manager\\dwm-", 0) == 0 ||
-           low.rfind("font driver host\\umfd-", 0) == 0;
 }
 
 struct ScmServicePids {
@@ -784,6 +967,7 @@ std::string expand_env_path_lower(const wchar_t* pattern) {
     return win::to_lower_ascii(win::wide_to_utf8(buf, static_cast<int>(n - 1)));
 }
 
+// Exact 14-entry TmSpecialProcesses::CriticalProcessPaths @ 0x140577740
 bool is_critical_process_path(const std::string& image_path) {
     if (image_path.empty()) {
         return false;
@@ -816,14 +1000,241 @@ bool is_critical_process_path(const std::string& image_path) {
     return kPaths.count(win::to_lower_ascii(image_path)) > 0;
 }
 
-bool is_background_broker_path(const std::string& image_path) {
+// Fallback for PPL / access-denied processes where QueryFullProcessImageNameW fails:
+// matches the exact 14 executable names from TmSpecialProcesses::CriticalProcessPaths.
+bool is_critical_process_name_fallback(const std::string& image_name) {
+    if (image_name.empty()) {
+        return false;
+    }
+    static const std::unordered_set<std::string> kNames = {
+        "winlogon.exe",
+        "wininit.exe",
+        "csrss.exe",
+        "lsass.exe",
+        "smss.exe",
+        "services.exe",
+        "taskeng.exe",
+        "taskhost.exe",
+        "dwm.exe",
+        "conhost.exe",
+        "svchost.exe",
+        "sihost.exe",
+        "msmpeng.exe",
+        "nissrv.exe",
+    };
+    return kNames.count(win::to_lower_ascii(image_name)) > 0;
+}
+
+std::string extract_package_family_name(const std::string& package_full_name) {
+    if (package_full_name.empty()) {
+        return {};
+    }
+    // PackageFullName: <Name>_<Version>_<Arch>_<ResourceId>_<PublisherId>
+    // PackageFamilyName: <Name>_<PublisherId>
+    const std::size_t first_us = package_full_name.find('_');
+    const std::size_t last_us = package_full_name.rfind('_');
+    if (first_us != std::string::npos && last_us != std::string::npos && last_us > first_us) {
+        return win::to_lower_ascii(package_full_name.substr(0, first_us) + package_full_name.substr(last_us));
+    }
+    return win::to_lower_ascii(package_full_name);
+}
+
+// Exact TaskManagerDataLayer.dll sub_180004324:
+// Queries WinRT Windows.Internal.StateRepository.Application (IID {07adcc9a-e505-48c2-b471-45af8561f6af})
+// to count visible apps (AppListEntry == 0) in a PackageFamilyName.
+// Returns >= 0 on success, or -1 if StateRepository is unavailable / package not found (e.g. unit tests).
+int query_state_repository_visible_app_count(const std::string& package_family_name) {
+    if (package_family_name.empty()) {
+        return -1;
+    }
+    const std::string key = win::to_lower_ascii(package_family_name);
+    static std::mutex s_mu;
+    static std::unordered_map<std::string, int> s_cache;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        if (auto it = s_cache.find(key); it != s_cache.end()) {
+            return it->second;
+        }
+    }
+
+    using HSTRING_RAW = void*;
+    using WindowsCreateStringFn = HRESULT(WINAPI*)(PCWSTR, UINT32, HSTRING_RAW*);
+    using WindowsDeleteStringFn = HRESULT(WINAPI*)(HSTRING_RAW);
+    using RoGetActivationFactoryFn = HRESULT(WINAPI*)(HSTRING_RAW, REFIID, void**);
+    using RoInitializeFn = HRESULT(WINAPI*)(int);
+
+    struct CombaseApi {
+        WindowsCreateStringFn create_str = nullptr;
+        WindowsDeleteStringFn delete_str = nullptr;
+        RoGetActivationFactoryFn get_factory = nullptr;
+        RoInitializeFn ro_init = nullptr;
+    };
+    static const CombaseApi api = []() -> CombaseApi {
+        CombaseApi a;
+        HMODULE hcb = ::GetModuleHandleW(L"combase.dll");
+        if (!hcb) hcb = ::LoadLibraryW(L"combase.dll");
+        if (hcb) {
+            a.create_str = reinterpret_cast<WindowsCreateStringFn>(::GetProcAddress(hcb, "WindowsCreateString"));
+            a.delete_str = reinterpret_cast<WindowsDeleteStringFn>(::GetProcAddress(hcb, "WindowsDeleteString"));
+            a.get_factory = reinterpret_cast<RoGetActivationFactoryFn>(::GetProcAddress(hcb, "RoGetActivationFactory"));
+            a.ro_init = reinterpret_cast<RoInitializeFn>(::GetProcAddress(hcb, "RoInitialize"));
+        }
+        return a;
+    }();
+
+    int visible_count = -1;
+    if (api.create_str && api.delete_str && api.get_factory) {
+        if (api.ro_init) {
+            (void)api.ro_init(1); // RO_INIT_MULTITHREADED (harmless if already initialized)
+        }
+        static constexpr wchar_t kClassName[] = L"Windows.Internal.StateRepository.Application";
+        static constexpr IID kIidAppStatics = {
+            0x07adcc9a, 0xe505, 0x48c2, {0xb4, 0x71, 0x45, 0xaf, 0x85, 0x61, 0xf6, 0xaf}
+        };
+        const std::wstring wpfn = win::utf8_to_wide(package_family_name);
+        HSTRING_RAW hcls = nullptr;
+        HSTRING_RAW hpfn = nullptr;
+        if (SUCCEEDED(api.create_str(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hcls)) &&
+            SUCCEEDED(api.create_str(wpfn.c_str(), static_cast<UINT32>(wpfn.size()), &hpfn))) {
+            IUnknown* fac = nullptr;
+            if (SUCCEEDED(api.get_factory(hcls, kIidAppStatics, reinterpret_cast<void**>(&fac))) && fac) {
+                using FindFn = HRESULT(STDMETHODCALLTYPE*)(void*, void*, HSTRING_RAW, UINT32, IUnknown**);
+                using GetSizeFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT32*);
+                using GetAtFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT32, IUnknown**);
+                using GetAppListEntryFn = HRESULT(STDMETHODCALLTYPE*)(void*, int*);
+
+                auto** fvt = *reinterpret_cast<void***>(fac);
+                auto find_fn = reinterpret_cast<FindFn>(fvt[0x128 / sizeof(void*)]);
+                IUnknown* vec = nullptr;
+                if (SUCCEEDED(find_fn(fac, nullptr, hpfn, 0x21u, &vec)) && vec) {
+                    auto** vvt = *reinterpret_cast<void***>(vec);
+                    auto size_fn = reinterpret_cast<GetSizeFn>(vvt[0x38 / sizeof(void*)]);
+                    auto at_fn = reinterpret_cast<GetAtFn>(vvt[0x30 / sizeof(void*)]);
+                    UINT32 total = 0;
+                    if (SUCCEEDED(size_fn(vec, &total)) && total > 0) {
+                        int vis = 0;
+                        for (UINT32 i = 0; i < total; ++i) {
+                            IUnknown* app = nullptr;
+                            if (SUCCEEDED(at_fn(vec, i, &app)) && app) {
+                                auto** avt = *reinterpret_cast<void***>(app);
+                                auto entry_fn = reinterpret_cast<GetAppListEntryFn>(avt[0x210 / sizeof(void*)]);
+                                int entry = -1;
+                                if (SUCCEEDED(entry_fn(app, &entry)) && entry == 0) {
+                                    ++vis;
+                                }
+                                app->Release();
+                            }
+                        }
+                        visible_count = vis;
+                    }
+                    vec->Release();
+                }
+                fac->Release();
+            }
+        }
+        if (hpfn) api.delete_str(hpfn);
+        if (hcls) api.delete_str(hcls);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        s_cache.emplace(key, visible_count);
+    }
+    return visible_count;
+}
+
+bool is_runtime_broker_process(const ProcessInfo& p) noexcept {
+    const std::string low_name = win::to_lower_ascii(p.name);
+    if (low_name == "runtimebroker.exe") {
+        return true;
+    }
+    if (!p.aumid.empty()) {
+        const std::string low_aumid = win::to_lower_ascii(p.aumid);
+        const std::size_t bang = low_aumid.rfind('!');
+        if (bang != std::string::npos && low_aumid.compare(bang + 1, 13, "runtimebroker") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// +0x4BD: BackgroundTaskHost.exe / BackgroundTransferHost.exe
+bool is_background_broker_path(const std::string& image_path, const std::string& image_name = {}) {
+    if (!image_path.empty()) {
+        static const std::unordered_set<std::string> kPaths = []() {
+            const wchar_t* raw[] = {
+                L"%windir%\\system32\\backgroundTaskHost.exe",
+                L"%windir%\\system32\\backgroundTransferHost.exe",
+                L"%windir%\\syswow64\\backgroundTaskHost.exe",
+                L"%windir%\\syswow64\\backgroundTransferHost.exe",
+            };
+            std::unordered_set<std::string> out;
+            for (const wchar_t* p : raw) {
+                std::string exp = expand_env_path_lower(p);
+                if (!exp.empty()) out.insert(std::move(exp));
+            }
+            return out;
+        }();
+        if (kPaths.count(win::to_lower_ascii(image_path)) > 0) {
+            return true;
+        }
+    }
+    if (!image_name.empty()) {
+        const std::string low = win::to_lower_ascii(image_name);
+        return low == "backgroundtaskhost.exe" || low == "backgroundtransferhost.exe";
+    }
+    return false;
+}
+
+// Bit 26 (0x4000000): TmSpecialProcesses::IsPickerHostPath
+bool is_picker_host_path(const std::string& image_path) {
     if (image_path.empty()) {
         return false;
     }
     static const std::unordered_set<std::string> kPaths = []() {
         const wchar_t* raw[] = {
-            L"%windir%\\system32\\backgroundTaskHost.exe",
-            L"%windir%\\system32\\backgroundTransferHost.exe",
+            L"%windir%\\system32\\PickerHost.exe",
+            L"%windir%\\syswow64\\PickerHost.exe",
+        };
+        std::unordered_set<std::string> out;
+        for (const wchar_t* p : raw) {
+            std::string exp = expand_env_path_lower(p);
+            if (!exp.empty()) out.insert(std::move(exp));
+        }
+        return out;
+    }();
+    return kPaths.count(win::to_lower_ascii(image_path)) > 0;
+}
+
+// Bit 16 (0x10000): TmSpecialProcesses::IsSidebarPath
+bool is_sidebar_path(const std::string& image_path) {
+    if (image_path.empty()) {
+        return false;
+    }
+    static const std::unordered_set<std::string> kPaths = []() {
+        const wchar_t* raw[] = {
+            L"%programfiles%\\Windows Sidebar\\sidebar.exe",
+            L"%programfiles(x86)%\\Windows Sidebar\\sidebar.exe",
+        };
+        std::unordered_set<std::string> out;
+        for (const wchar_t* p : raw) {
+            std::string exp = expand_env_path_lower(p);
+            if (!exp.empty()) out.insert(std::move(exp));
+        }
+        return out;
+    }();
+    return kPaths.count(win::to_lower_ascii(image_path)) > 0;
+}
+
+// Bit 23 (0x800000): TmSpecialProcesses::IsTMPath
+bool is_tm_path(const std::string& image_path) {
+    if (image_path.empty()) {
+        return false;
+    }
+    static const std::unordered_set<std::string> kPaths = []() {
+        const wchar_t* raw[] = {
+            L"%windir%\\system32\\Taskmgr.exe",
+            L"%windir%\\syswow64\\Taskmgr.exe",
         };
         std::unordered_set<std::string> out;
         for (const wchar_t* p : raw) {
@@ -854,6 +1265,7 @@ bool is_non_aggregatable_path(const std::string& image_path) {
     return kPaths.count(win::to_lower_ascii(image_path)) > 0;
 }
 
+// Bit 4 (0x10): TmSpecialProcesses::IsExplorerPath
 bool is_explorer_path(const std::string& image_path) {
     if (image_path.empty()) {
         return false;
@@ -862,22 +1274,28 @@ bool is_explorer_path(const std::string& image_path) {
     return !kExplorer.empty() && win::to_lower_ascii(image_path) == kExplorer;
 }
 
-bool query_process_break_on_termination(uint32_t pid) noexcept {
+// Matches Taskmgr.exe WdcApplicationsMonitor::IsCriticalProcess @ 0x1400912F4:
+// NtQueryInformationProcess(ProcessBreakOnTermination /*29*/).
+bool query_process_break_on_termination(HANDLE hproc, uint32_t pid) noexcept {
     auto fn = get_nt_query_proc_info();
     if (!fn || pid <= 4) {
-        return false;
-    }
-    // Matches Taskmgr.exe IsCriticalProcess (0x140091363):
-    // ProcessBreakOnTermination (29) requires PROCESS_QUERY_INFORMATION (0x0400),
-    // NOT PROCESS_QUERY_LIMITED_INFORMATION (which returns STATUS_ACCESS_DENIED).
-    win::UniqueHandle hproc(::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
-    if (!hproc) {
         return false;
     }
     constexpr ULONG kProcessBreakOnTermination = 29;
     ULONG break_val = 0;
     ULONG ret_len = 0;
-    const NTSTATUS st = fn(hproc.get(), kProcessBreakOnTermination, &break_val, sizeof(break_val), &ret_len);
+    if (hproc) {
+        const NTSTATUS st = fn(hproc, kProcessBreakOnTermination, &break_val, sizeof(break_val), &ret_len);
+        if (st >= 0) {
+            return break_val != 0;
+        }
+    }
+    // Fallback with PROCESS_QUERY_INFORMATION if limited handle was denied.
+    win::UniqueHandle hfull(::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
+    if (!hfull) {
+        return false;
+    }
+    const NTSTATUS st = fn(hfull.get(), kProcessBreakOnTermination, &break_val, sizeof(break_val), &ret_len);
     return (st >= 0) && (break_val != 0);
 }
 
@@ -890,7 +1308,6 @@ std::string resolve_window_relaunch_display_name(uint64_t hwnd_val) {
     if (FAILED(::SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&pstore))) || !pstore) {
         return {};
     }
-    // PKEY_AppUserModel_RelaunchDisplayNameResource: {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 4
     static const PROPERTYKEY kPkeyRelaunchDisplayName = {
         {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 4
     };
@@ -944,58 +1361,26 @@ bool is_kernel_virtual_process_name(const std::string& name) noexcept {
     return low.size() < 4 || low.compare(low.size() - 4, 4, ".exe") != 0;
 }
 
-bool is_windows_system_process(
-    const ProcessInfo& p,
-    const std::unordered_set<uint32_t>& share_service_pids,
-    uint32_t scm_pid) {
-    if (p.pid == 0 || p.pid == 4 || (scm_pid > 4 && p.pid == scm_pid)) {
-        return true;
-    }
-    // Matches Taskmgr.exe SetProcessItemGroup branch A (flags_4C8 bit4 = IsExplorerPath):
-    // Explorer with 0 visible windows -> Windows processes.
-    if (is_explorer_path(p.image_path) && !p.has_visible_window) {
-        return true;
-    }
-    // BackgroundBrokerProcessPaths (backgroundTaskHost / backgroundTransferHost) -> always Background.
-    if (is_background_broker_path(p.image_path)) {
-        return false;
-    }
-    // Kernel virtual processes (no disk image and not an .exe file, e.g., Registry / Memory Compression / Secure System).
-    if (p.image_path.empty() && !p.has_visible_window) {
-        const std::string low_name = win::to_lower_ascii(p.name);
-        if (low_name.size() < 4 || low_name.compare(low_name.size() - 4, 4, ".exe") != 0) {
-            return true;
-        }
-    }
-    // Taskmgr.exe IsCriticalProcessPath (14 official paths) -> Windows processes.
-    if (is_critical_process_path(p.image_path)) {
-        return true;
-    }
-    // Packaged / UWP hosts (Immersive flag 0x100000) are excluded from critical check.
-    if (p.is_immersive || !p.package_full_name.empty()) {
-        return false;
-    }
-    // NtQueryInformationProcess(ProcessBreakOnTermination = 29) -> Windows processes.
-    if (p.is_critical_system) {
-        return true;
-    }
-    // Non-elevated fallback when OpenProcess cannot read image_path of Session 0 svchost.exe:
-    if (p.image_path.empty() && !p.has_visible_window && share_service_pids.count(p.pid) > 0) {
-        return true;
-    }
-    return false;
-}
-
 } // namespace
 
 ProcessCollector::ProcessCollector() {
     SYSTEM_INFO si{};
     ::GetNativeSystemInfo(&si);
     logical_processors_ = (si.dwNumberOfProcessors > 0) ? si.dwNumberOfProcessors : 1;
+    own_pid_ = ::GetCurrentProcessId();
+    DWORD sess = 0;
+    if (::ProcessIdToSessionId(own_pid_, &sess)) {
+        own_session_id_ = sess;
+    }
     sys_info_buf_.resize(512 * 1024);
+    work_unit_query_ = open_work_unit_query();
 }
 
-ProcessCollector::~ProcessCollector() = default;
+ProcessCollector::~ProcessCollector() {
+    HANDLE q = static_cast<HANDLE>(work_unit_query_);
+    close_work_unit_query(q);
+    work_unit_query_ = nullptr;
+}
 
 double ProcessCollector::compute_cpu_percent(
     uint64_t delta_proc_100ns,
@@ -1006,6 +1391,18 @@ double ProcessCollector::compute_cpu_percent(
     }
     double pct = (static_cast<double>(delta_proc_100ns) /
                   (static_cast<double>(delta_wall_100ns) * static_cast<double>(logical_processors))) * 100.0;
+    if (pct < 0.0) return 0.0;
+    if (pct > 100.0) return 100.0;
+    return pct;
+}
+
+double ProcessCollector::compute_cycle_cpu_percent(
+    uint64_t delta_proc_cycles,
+    uint64_t total_system_cycles) noexcept {
+    if (total_system_cycles == 0 || delta_proc_cycles == 0) {
+        return 0.0;
+    }
+    double pct = (static_cast<double>(delta_proc_cycles) / static_cast<double>(total_system_cycles)) * 100.0;
     if (pct < 0.0) return 0.0;
     if (pct > 100.0) return 100.0;
     return pct;
@@ -1038,6 +1435,9 @@ void ProcessCollector::collect(
         return;
     }
 
+    // Matches WdcQueryProcessInformation @ 0x140099510:
+    // Single NtQuerySystemInformation(SystemProcessInformation /*5*/) call;
+    // on STATUS_INFO_LENGTH_MISMATCH, round needed size up to 4KB alignment.
     if (sys_info_buf_.size() < 512 * 1024) {
         sys_info_buf_.resize(512 * 1024);
     }
@@ -1050,9 +1450,10 @@ void ProcessCollector::collect(
         status = nt_query(kSystemProcessInformation, sys_info_buf_.data(),
                           static_cast<ULONG>(sys_info_buf_.size()), &ret_len);
         if (status == kStatusInfoLengthMismatch) {
-            std::size_t next_sz = (ret_len > sys_info_buf_.size())
-                                      ? (static_cast<std::size_t>(ret_len) + 128 * 1024)
-                                      : (sys_info_buf_.size() * 2);
+            const std::size_t aligned_need = (static_cast<std::size_t>(ret_len) + 0xFFFULL) & ~0xFFFULL;
+            const std::size_t next_sz = (aligned_need > sys_info_buf_.size())
+                                            ? aligned_need
+                                            : (sys_info_buf_.size() * 2);
             sys_info_buf_.resize(next_sz);
         } else {
             break;
@@ -1062,6 +1463,14 @@ void ProcessCollector::collect(
         return;
     }
 
+    // Query DPC/ISR cycle time (PID 1 "System Interrupts") right alongside snapshot.
+    uint64_t cur_dpc_isr_cycles = 0;
+    const bool dpc_isr_ok = query_dpc_isr_cycle_time(cur_dpc_isr_cycles);
+    uint64_t delta_dpc_isr_cycles = 0;
+    if (dpc_isr_ok && has_prev_dpc_isr_ && cur_dpc_isr_cycles >= prev_dpc_isr_cycle_time_) {
+        delta_dpc_isr_cycles = cur_dpc_isr_cycles - prev_dpc_isr_cycle_time_;
+    }
+
     const uint64_t now_100ns = win::now_filetime_100ns();
     const uint64_t delta_wall_100ns = (last_sample_time_100ns_ > 0 && now_100ns > last_sample_time_100ns_)
                                           ? (now_100ns - last_sample_time_100ns_)
@@ -1069,47 +1478,39 @@ void ProcessCollector::collect(
     const double delta_sec = static_cast<double>(delta_wall_100ns) / 1e7;
 
     auto visible_windows = enumerate_visible_windows();
+    if (!fast_initial && !work_unit_query_) {
+        work_unit_query_ = open_work_unit_query();
+    }
+    const auto work_units = (!fast_initial && work_unit_query_)
+                                ? collect_work_units(static_cast<HANDLE>(work_unit_query_), work_unit_buf_)
+                                : std::unordered_map<uint32_t, WorkUnitInfo>{};
     std::unordered_map<ProcessKey, PrevProcessSample, ProcessKeyHash> next_samples;
     next_samples.reserve(prev_samples_.size() + 32);
     std::unordered_set<ProcessKey, ProcessKeyHash> alive_keys;
     alive_keys.reserve(prev_samples_.size() + 32);
 
-    std::size_t offset = 0;
-    while (offset < sys_info_buf_.size()) {
-        const auto* spi = reinterpret_cast<const KtmSystemProcessInfo*>(sys_info_buf_.data() + offset);
+    struct PerProcMeta {
+        uint64_t delta_cycles = 0;
+        uint64_t tm_flags = 0;
+        bool is_special_kernel = false;
+    };
+    std::vector<PerProcMeta> proc_meta;
+    proc_meta.reserve(256);
+    out_processes.reserve(256);
 
-        // Matches Taskmgr.exe UpdateProcess (0x140023d40 & 0x140023eb8):
-        // Read SYSTEM_PROCESS_INFORMATION_EXTENSION.Flags.Classification (bits 1..4) right after Threads[].
-        // 1=System, 2=SecureSystem, 3=MemCompression (skipped before CreateEntry), 4=Registry.
-        uint32_t kernel_classification = 0;
-        {
-            const std::size_t entry_size = (spi->NextEntryOffset != 0)
-                                               ? static_cast<std::size_t>(spi->NextEntryOffset)
-                                               : (sys_info_buf_.size() - offset);
-            const std::size_t ext_off = sizeof(KtmSystemProcessInfo) +
-                                        static_cast<std::size_t>(spi->NumberOfThreads) * sizeof(KtmSystemThreadInfo);
-            if (ext_off + 0x34 <= entry_size && offset + ext_off + 0x34 <= sys_info_buf_.size()) {
-                uint32_t ext_flags = 0;
-                std::memcpy(&ext_flags, reinterpret_cast<const uint8_t*>(spi) + ext_off + 0x30, sizeof(ext_flags));
-                kernel_classification = (ext_flags >> 1) & 0xFu;
-            }
-        }
-        if (kernel_classification == 3) {
-            if (spi->NextEntryOffset == 0) {
-                break;
-            }
-            offset += spi->NextEntryOffset;
-            continue;
-        }
+    uint64_t total_system_cycles = delta_dpc_isr_cycles;
+
+    std::size_t offset = 0;
+    while (offset + sizeof(KtmSystemProcessInfo) <= sys_info_buf_.size()) {
+        const auto* spi = reinterpret_cast<const KtmSystemProcessInfo*>(sys_info_buf_.data() + offset);
 
         ProcessInfo info;
         info.pid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(spi->UniqueProcessId));
         info.parent_pid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(spi->InheritedFromUniqueProcessId));
         info.session_id = spi->SessionId;
         info.create_time_100ns = static_cast<uint64_t>(spi->CreateTime.QuadPart);
-        if (kernel_classification >= 1 && kernel_classification <= 4) {
-            info.is_critical_system = true;
-        }
+
+        PerProcMeta meta{};
 
         if (info.pid == 0) {
             info.name = "System Idle Process";
@@ -1117,18 +1518,51 @@ void ProcessCollector::collect(
             info.user_name = "SYSTEM";
             info.integrity = IntegrityLevel::System;
             info.is_critical_system = true;
+            meta.is_special_kernel = true;
+            meta.tm_flags |= kFlagSpecialKernel;
         } else if (info.pid == 4) {
             info.name = "System";
-            // Matches Taskmgr.exe UpdateProcess (0x140023e13): PID 4 explicitly displays as "ntoskrnl.exe".
+            // Matches Taskmgr.exe UpdateProcess (0x140023e13): PID 4 displays as "ntoskrnl.exe".
             info.display_name = "ntoskrnl.exe";
             info.user_name = "SYSTEM";
             info.integrity = IntegrityLevel::System;
             info.is_critical_system = true;
+            meta.is_special_kernel = true;
+            meta.tm_flags |= kFlagSpecialKernel;
         } else if (spi->ImageName.Buffer && spi->ImageName.Length > 0) {
             info.name = win::wide_to_utf8(spi->ImageName.Buffer,
                                           static_cast<int>(spi->ImageName.Length / sizeof(wchar_t)));
         } else {
             info.name = "Unknown";
+        }
+
+        // Skip Memory Compression kernel pseudo-process (matches Taskmgr classification == 3 skip).
+        // Still include its CycleTime delta in total_system_cycles so CPU percentages stay accurate.
+        const bool is_mem_compression =
+            (info.pid > 4 && win::to_lower_ascii(info.name) == "memory compression");
+
+        ProcessKey key{info.pid, info.create_time_100ns};
+        uint64_t d_cycles = 0;
+        if (auto prev_it = prev_samples_.find(key); prev_it != prev_samples_.end()) {
+            if (spi->CycleTime >= prev_it->second.cycle_time) {
+                d_cycles = spi->CycleTime - prev_it->second.cycle_time;
+            }
+        }
+        total_system_cycles += d_cycles;
+
+        if (is_mem_compression) {
+            alive_keys.insert(key);
+            next_samples[key] = PrevProcessSample{
+                spi->CycleTime,
+                static_cast<uint64_t>(spi->KernelTime.QuadPart) + static_cast<uint64_t>(spi->UserTime.QuadPart),
+                static_cast<uint64_t>(spi->ReadTransferCount.QuadPart),
+                static_cast<uint64_t>(spi->WriteTransferCount.QuadPart)
+            };
+            if (spi->NextEntryOffset == 0) {
+                break;
+            }
+            offset += spi->NextEntryOffset;
+            continue;
         }
 
         info.thread_count = spi->NumberOfThreads;
@@ -1138,10 +1572,11 @@ void ProcessCollector::collect(
         info.page_fault_count = spi->PageFaultCount;
         info.virtual_size_bytes = static_cast<uint64_t>(spi->VirtualSize);
 
+        // Matches WdcProcessMonitor::UpdateProcessMemUsage: strictly WorkingSetPrivateSize.
         info.working_set_bytes = static_cast<uint64_t>(spi->WorkingSetSize);
         info.private_working_set_bytes = (spi->WorkingSetPrivateSize.QuadPart > 0)
                                              ? static_cast<uint64_t>(spi->WorkingSetPrivateSize.QuadPart)
-                                             : static_cast<uint64_t>(spi->PrivatePageCount);
+                                             : 0ULL;
         info.peak_working_set_bytes = static_cast<uint64_t>(spi->PeakWorkingSetSize);
         info.commit_bytes = static_cast<uint64_t>(spi->PagefileUsage);
         info.paged_pool_bytes = static_cast<uint64_t>(spi->QuotaPagedPoolUsage);
@@ -1156,7 +1591,7 @@ void ProcessCollector::collect(
         info.io_write_ops = static_cast<uint64_t>(spi->WriteOperationCount.QuadPart);
         info.io_other_ops = static_cast<uint64_t>(spi->OtherOperationCount.QuadPart);
 
-        // Check if all threads are suspended
+        // Check if all threads are suspended (ThreadState == 5 Waiting && WaitReason == 5 Suspended).
         if (spi->NumberOfThreads > 0 && info.pid > 4) {
             const auto* threads = reinterpret_cast<const KtmSystemThreadInfo*>(
                 reinterpret_cast<const uint8_t*>(spi) + sizeof(KtmSystemProcessInfo));
@@ -1175,31 +1610,23 @@ void ProcessCollector::collect(
             }
         }
 
-        ProcessKey key{info.pid, info.create_time_100ns};
         alive_keys.insert(key);
+        meta.delta_cycles = d_cycles;
 
-        if (delta_wall_100ns > 0) {
-            auto prev_it = prev_samples_.find(key);
-            if (prev_it != prev_samples_.end()) {
-                const uint64_t d_cpu = (info.cpu_time_100ns >= prev_it->second.cpu_time_100ns)
-                                           ? (info.cpu_time_100ns - prev_it->second.cpu_time_100ns)
-                                           : 0;
-                info.cpu_percent = compute_cpu_percent(d_cpu, delta_wall_100ns, logical_processors_);
-
-                if (delta_sec > 0.0) {
-                    const uint64_t d_read = (info.io_read_bytes >= prev_it->second.io_read_bytes)
-                                                ? (info.io_read_bytes - prev_it->second.io_read_bytes)
-                                                : 0;
-                    const uint64_t d_write = (info.io_write_bytes >= prev_it->second.io_write_bytes)
-                                                 ? (info.io_write_bytes - prev_it->second.io_write_bytes)
-                                                 : 0;
-                    info.disk_read_bytes_per_sec = static_cast<double>(d_read) / delta_sec;
-                    info.disk_write_bytes_per_sec = static_cast<double>(d_write) / delta_sec;
-                    info.disk_total_bytes_per_sec = info.disk_read_bytes_per_sec + info.disk_write_bytes_per_sec;
-                }
+        if (delta_sec > 0.0) {
+            if (auto prev_it = prev_samples_.find(key); prev_it != prev_samples_.end()) {
+                const uint64_t d_read = (info.io_read_bytes >= prev_it->second.io_read_bytes)
+                                            ? (info.io_read_bytes - prev_it->second.io_read_bytes)
+                                            : 0;
+                const uint64_t d_write = (info.io_write_bytes >= prev_it->second.io_write_bytes)
+                                             ? (info.io_write_bytes - prev_it->second.io_write_bytes)
+                                             : 0;
+                info.disk_read_bytes_per_sec = static_cast<double>(d_read) / delta_sec;
+                info.disk_write_bytes_per_sec = static_cast<double>(d_write) / delta_sec;
+                info.disk_total_bytes_per_sec = info.disk_read_bytes_per_sec + info.disk_write_bytes_per_sec;
             }
         }
-        next_samples[key] = PrevProcessSample{info.cpu_time_100ns, info.io_read_bytes, info.io_write_bytes};
+        next_samples[key] = PrevProcessSample{info.cycle_time, info.cpu_time_100ns, info.io_read_bytes, info.io_write_bytes};
 
         if (info.pid > 4) {
             HANDLE raw_h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, info.pid);
@@ -1213,16 +1640,17 @@ void ProcessCollector::collect(
                 PROCESS_POWER_THROTTLING_STATE throttle{};
                 throttle.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
                 if (::GetProcessInformation(hproc.get(), ProcessPowerThrottling, &throttle, sizeof(throttle))) {
-                    info.is_efficiency_mode =
+                    // Exact Win11 Taskmgr UpdateEcoMode (0x14002498C):
+                    // Efficiency Mode requires BOTH EcoQoS throttling enabled AND IDLE_PRIORITY_CLASS (0x40).
+                    const bool eco_qos =
                         ((throttle.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0) &&
                         ((throttle.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0);
+                    info.is_efficiency_mode = eco_qos && (::GetPriorityClass(hproc.get()) == IDLE_PRIORITY_CLASS);
                 }
 
                 auto cache_it = static_cache_.find(key);
                 if (cache_it == static_cache_.end()) {
                     if (fast_initial) {
-                        // Ultra-fast Tick 1 path: grab image path only (no disk GetFileVersionInfoW,
-                        // no token/command-line/package queries) so first frame renders in < 20ms.
                         wchar_t path_buf[1024]{};
                         DWORD path_len = 1024;
                         if (::QueryFullProcessImageNameW(hproc.get(), 0, path_buf, &path_len) && path_len > 0) {
@@ -1230,8 +1658,9 @@ void ProcessCollector::collect(
                             info.is_windows_os_binary =
                                 is_under_windows_dir_non_driverstore(win::to_lower_ascii(info.image_path));
                         }
+                        info.aumid = query_process_aumid(hproc.get());
                         if (!info.is_critical_system) {
-                            info.is_critical_system = query_process_break_on_termination(info.pid);
+                            info.is_critical_system = query_process_break_on_termination(hproc.get(), info.pid);
                         }
                         info.display_name = info.name;
                     } else {
@@ -1248,6 +1677,14 @@ void ProcessCollector::collect(
                                 auto ver = win::query_file_version_strings(wpath);
                                 CachedVersionInfo cvi;
                                 cvi.display_name = !ver.file_description.empty() ? ver.file_description : info.name;
+                                // Exact Win11 TaskManagerDataLayer ShellAPIs::GetShortcutDisplayName @ 0x180073D10:
+                                // Tries GetShortcutForProcess(pid) first, then GetBestShortcutAndAppIDForAppPath(path).
+                                {
+                                    const std::string sm = resolve_start_menu_app_name(info.pid, sc.image_path);
+                                    if (!sm.empty()) {
+                                        cvi.display_name = sm;
+                                    }
+                                }
                                 cvi.publisher = ver.company_name;
                                 const std::string pub_low = win::to_lower_ascii(ver.company_name);
                                 const std::string prod_low = win::to_lower_ascii(ver.product_name);
@@ -1265,8 +1702,6 @@ void ProcessCollector::collect(
                                                   ? get_ntoskrnl_file_description()
                                                   : info.name;
                         }
-
-                        sc.is_critical_system = info.is_critical_system;
 
                         sc.command_line = query_command_line(hproc.get());
                         query_token_info(hproc.get(), sc.user_name, sc.is_elevated, sc.is_uac_virtualized, sc.integrity);
@@ -1289,6 +1724,9 @@ void ProcessCollector::collect(
                             }
                         }
 
+                        // Query AUMID independently (TmGetAppIDForProcess)
+                        sc.aumid = query_process_aumid(hproc.get());
+
                         if (auto pkg_fn = get_package_full_name_fn()) {
                             UINT32 pkg_len = 0;
                             LONG pkg_rc = pkg_fn(hproc.get(), &pkg_len, nullptr);
@@ -1299,25 +1737,59 @@ void ProcessCollector::collect(
                                         pkg_buf.pop_back();
                                     }
                                     sc.package_full_name = win::wide_to_utf8(pkg_buf);
-                                    sc.is_immersive = !sc.package_full_name.empty();
-                                    std::string uwp_name = resolve_aumid_display_name(hproc.get(), sc.aumid);
-                                    if (uwp_name.empty()) {
-                                        uwp_name = resolve_uwp_display_name(sc.package_full_name);
-                                    }
-                                    if (!uwp_name.empty()) {
-                                        sc.display_name = std::move(uwp_name);
-                                    }
                                 }
                             }
                         }
+                        // Exact Win11 Taskmgr TmCheckImmersiveProcess (0x14005581C):
+                        // Calls user32.dll ordinal #2521 (GetProcessUIContextInformation):
+                        //   0 = PROCESS_UICONTEXT_DESKTOP
+                        //   1 = PROCESS_UICONTEXT_IMMERSIVE        (0x100000 -> true UWP immersive process)
+                        //   2 = PROCESS_UICONTEXT_IMMERSIVE_BROKER (0x200000 -> RuntimeBroker / ApplicationFrameHost)
+                        using GetProcessUIContextInformationFn = BOOL(WINAPI*)(HANDLE, ULONG64*);
+                        static const auto pGetUiCtx = []() -> GetProcessUIContextInformationFn {
+                            HMODULE huser32 = ::GetModuleHandleW(L"user32.dll");
+                            if (!huser32) huser32 = ::LoadLibraryW(L"user32.dll");
+                            return huser32
+                                ? reinterpret_cast<GetProcessUIContextInformationFn>(
+                                      ::GetProcAddress(huser32, MAKEINTRESOURCEA(2521)))
+                                : nullptr;
+                        }();
+                        ULONG64 ui_ctx = 0;
+                        if (pGetUiCtx && pGetUiCtx(hproc.get(), &ui_ctx)) {
+                            sc.is_immersive = (ui_ctx == 1);
+                            sc.is_immersive_broker = (ui_ctx == 2);
+                        } else {
+                            sc.is_immersive = (::IsImmersiveProcess(hproc.get()) != FALSE);
+                            sc.is_immersive_broker = false;
+                        }
 
-                        if (!sc.is_critical_system && !sc.is_immersive && sc.package_full_name.empty()) {
-                            sc.is_critical_system = query_process_break_on_termination(info.pid);
+                        if (!sc.is_immersive_broker && (!sc.aumid.empty() || !sc.package_full_name.empty())) {
+                            std::string uwp_name = resolve_aumid_display_name(sc.aumid);
+                            if (uwp_name.empty() && !sc.package_full_name.empty()) {
+                                uwp_name = resolve_uwp_display_name(sc.package_full_name);
+                            }
+                            if (!uwp_name.empty()) {
+                                sc.display_name = std::move(uwp_name);
+                            }
+                        }
+
+                        if (!sc.is_immersive && sc.package_full_name.empty()) {
+                            sc.is_critical_system = query_process_break_on_termination(hproc.get(), info.pid);
                         }
 
                         if (sc.arch == ProcessArchitecture::X86 && is_64bit_windows() && !sc.display_name.empty()) {
+                            // Exact Win11 24H2 Taskmgr.exe UpdateApplicationSpecificDetails (0x14002D8BB):
+                            // Before calling AppendWowSuffixToFriendlyName, Taskmgr compares the resolved
+                            // friendly name against the default exe stem (PathRemoveExtensionW(exe_name));
+                            // when they are equal (e.g. Everything.exe -> "Everything"), it skips appending "(32-bit)".
+                            std::string exe_stem = info.name;
+                            if (exe_stem.size() > 4 &&
+                                win::to_lower_ascii(exe_stem.substr(exe_stem.size() - 4)) == ".exe") {
+                                exe_stem.resize(exe_stem.size() - 4);
+                            }
                             const std::string tag = KTMT("(32-bit)");
-                            if (sc.display_name.find(tag) == std::string::npos) {
+                            if (win::to_lower_ascii(sc.display_name) != win::to_lower_ascii(exe_stem) &&
+                                sc.display_name.find(tag) == std::string::npos) {
                                 sc.display_name += " " + tag;
                             }
                         }
@@ -1340,6 +1812,7 @@ void ProcessCollector::collect(
                     info.is_elevated = sc.is_elevated;
                     info.is_uac_virtualized = sc.is_uac_virtualized;
                     info.is_immersive = sc.is_immersive;
+                    info.is_immersive_broker = sc.is_immersive_broker;
                     info.is_critical_system = sc.is_critical_system;
                     info.is_windows_os_binary = sc.is_windows_os_binary;
                     info.dep_enabled = sc.dep_enabled;
@@ -1347,15 +1820,16 @@ void ProcessCollector::collect(
             }
         }
 
-        if (info.display_name.empty()) {
-            // Matches Taskmgr.exe ProcessFriendlyNamePlatformDataSource fallback:
-            // Kernel pseudo-processes (e.g. Registry, Secure System) have no user-mode image
-            // and resolve their FileDescription from %SystemRoot%\System32\ntoskrnl.exe ("NT Kernel & System").
-            if (info.pid > 4 && info.image_path.empty() && is_kernel_virtual_process_name(info.name)) {
+        // Kernel pseudo-processes (e.g. Registry, Secure System): no user-mode .exe image.
+        if (info.pid > 4 && info.image_path.empty() && is_kernel_virtual_process_name(info.name)) {
+            meta.is_special_kernel = true;
+            meta.tm_flags |= kFlagSpecialKernel;
+            info.is_critical_system = true;
+            if (info.display_name.empty()) {
                 info.display_name = get_ntoskrnl_file_description();
-            } else {
-                info.display_name = info.name;
             }
+        } else if (info.display_name.empty()) {
+            info.display_name = info.name;
         }
 
         if (gpu_usage_by_pid) {
@@ -1377,10 +1851,24 @@ void ProcessCollector::collect(
             }
         }
 
-        auto win_it = visible_windows.find(info.pid);
-        if (win_it != visible_windows.end() && !win_it->second.empty()) {
+        if (auto wuit = work_units.find(info.pid); wuit != work_units.end()) {
+            info.work_unit_kind = wuit->second.kind;
+            info.work_unit_title = wuit->second.title;
+        } else {
+            const std::string low_name = win::to_lower_ascii(info.name);
+            if (low_name == "msedge.exe" && !info.command_line.empty()) {
+                const std::string low_cmd = win::to_lower_ascii(info.command_line);
+                if (low_cmd.find("--type=crashpad-handler") != std::string::npos) {
+                    info.work_unit_kind = 100; // Crashpad (Taskmgr.exe sub_1400C9870 -> icon 0x781F / 0x7829)
+                    info.work_unit_title = "Crashpad";
+                }
+            }
+        }
+
+        if (auto win_it = visible_windows.find(info.pid); win_it != visible_windows.end() && !win_it->second.windows.empty()) {
             info.has_visible_window = true;
-            info.windows = std::move(win_it->second);
+            meta.tm_flags |= win_it->second.subgroup_mask;
+            info.windows = std::move(win_it->second.windows);
             for (const auto& w : info.windows) {
                 if (!w.is_responding) {
                     info.status = ProcessStatus::NotResponding;
@@ -1389,9 +1877,8 @@ void ProcessCollector::collect(
             }
         }
 
-        info.power_usage = estimate_power_usage(info.cpu_percent, info.gpu_percent, info.disk_total_bytes_per_sec);
-
         out_processes.push_back(std::move(info));
+        proc_meta.push_back(meta);
 
         if (spi->NextEntryOffset == 0) {
             break;
@@ -1399,9 +1886,27 @@ void ProcessCollector::collect(
         offset += spi->NextEntryOffset;
     }
 
-    // Second pass: classify every process using pure OS attributes & SCM service info (zero hardcoded names).
+    // Pass 2: compute CycleTime-based CPU% for all processes + DPC/ISR ("System Interrupts"),
+    // and build the AUMID -> visible window count map (monitor +0x3888).
+    last_dpc_isr_cpu_percent_ = compute_cycle_cpu_percent(delta_dpc_isr_cycles, total_system_cycles);
+    if (dpc_isr_ok) {
+        prev_dpc_isr_cycle_time_ = cur_dpc_isr_cycles;
+        has_prev_dpc_isr_ = true;
+    }
+
+    std::unordered_map<std::string, uint32_t> aumid_window_count;
+    for (std::size_t i = 0; i < out_processes.size(); ++i) {
+        auto& info = out_processes[i];
+        info.cpu_percent = compute_cycle_cpu_percent(proc_meta[i].delta_cycles, total_system_cycles);
+        info.power_usage = estimate_power_usage(info.cpu_percent, info.gpu_percent, info.disk_total_bytes_per_sec);
+
+        if (!info.aumid.empty() && !info.windows.empty()) {
+            aumid_window_count[win::to_lower_ascii(info.aumid)] += static_cast<uint32_t>(info.windows.size());
+        }
+    }
+
+    // Pass 3: classify every process via Taskmgr.exe SetProcessItemGroup @ 0x14004D11C.
     const auto scm_pids = fast_initial ? ScmServicePids{} : query_active_scm_pids();
-    // Dynamically identify the Service Control Manager PID (the common parent of all active Windows services).
     uint32_t scm_pid = 0;
     if (!scm_pids.all_service_pids.empty()) {
         std::unordered_map<uint32_t, uint32_t> parent_votes;
@@ -1416,11 +1921,60 @@ void ProcessCollector::collect(
             }
         }
     }
-    for (auto& info : out_processes) {
-        if ((info.has_visible_window || is_suspended_interactive_uwp_app(info)) && info.pid > 4) {
+
+    for (std::size_t i = 0; i < out_processes.size(); ++i) {
+        auto& info = out_processes[i];
+        uint64_t f = proc_meta[i].tm_flags;
+
+        // Populate ResolveImagePath_Desktop flags (+0x4C8)
+        if (is_tm_path(info.image_path)) {
+            f |= kFlagTaskMgr;
+        } else if (is_explorer_path(info.image_path)) {
+            f |= kFlagExplorer;
+        } else if (info.session_id == own_session_id_ && is_sidebar_path(info.image_path)) {
+            f |= kFlagSidebar;
+        }
+        if (is_picker_host_path(info.image_path)) {
+            f |= kFlagPickerHost;
+        }
+        if (info.is_immersive || !info.package_full_name.empty()) {
+            f |= kFlagImmersive1;
+        }
+
+        const bool is_bg_broker = is_background_broker_path(info.image_path, info.name);
+        const bool is_critical =
+            proc_meta[i].is_special_kernel ||
+            info.pid == 0 || info.pid == 4 ||
+            (scm_pid > 4 && info.pid == scm_pid) ||
+            is_critical_process_path(info.image_path) ||
+            (info.image_path.empty() && is_critical_process_name_fallback(info.name)) ||
+            info.is_critical_system ||
+            (info.image_path.empty() && !info.has_visible_window && scm_pids.share_service_pids.count(info.pid) > 0);
+
+        // Exact SetProcessItemGroup decision chain (§6):
+        if (f & kFlagExplorer) {
+            // explorer.exe: visible window (File Explorer) or hosted service -> Apps; otherwise -> Windows processes.
+            const bool has_explorer_items = info.has_visible_window || (scm_pids.all_service_pids.count(info.pid) > 0);
+            info.category = has_explorer_items ? ProcessCategory::App : ProcessCategory::Windows;
+        } else if (info.pid == own_pid_) {
+            // Task Manager itself is unconditionally in Apps.
             info.category = ProcessCategory::App;
-        } else if (is_windows_system_process(info, scm_pids.share_service_pids, scm_pid)) {
+        } else if (f & kFlagWindowFrame) {
+            // Qualifying visible unowned desktop/immersive window frame -> Apps.
+            info.category = ProcessCategory::App;
+        } else if (f & kFlagPickerHost) {
+            info.category = ProcessCategory::Background;
+        } else if (f & kFlagSidebar) {
+            info.category = ProcessCategory::App;
+        } else if (is_critical) {
             info.category = ProcessCategory::Windows;
+        } else if (is_bg_broker) {
+            info.category = ProcessCategory::Background;
+        } else if (!info.aumid.empty()) {
+            auto ait = aumid_window_count.find(win::to_lower_ascii(info.aumid));
+            info.category = (ait != aumid_window_count.end() && ait->second > 0)
+                                ? ProcessCategory::App
+                                : ProcessCategory::Background;
         } else {
             info.category = ProcessCategory::Background;
         }
@@ -1438,19 +1992,23 @@ void ProcessCollector::collect(
     last_sample_time_100ns_ = now_100ns;
 
     out_groups = build_process_groups(out_processes);
-    append_system_pseudo_groups(out_groups);
+    append_system_pseudo_groups(out_groups, last_dpc_isr_cpu_percent_);
 }
 
-void ProcessCollector::append_system_pseudo_groups(std::vector<ProcessGroup>& groups) {
+void ProcessCollector::append_system_pseudo_groups(
+    std::vector<ProcessGroup>& groups,
+    double dpc_isr_cpu_percent) {
     // Matches Taskmgr.exe IS_FAKE_PID / HasDisabledOperations (Feature 59416109 ON):
-    // Synthesize "System Interrupts" (PID 1) and "Temporary Process" (PID -2 / 0xFFFFFFFE)
-    // in the Windows processes group.
+    // - PID 1: "System Interrupts" with CPU% from WdcGetDpcIsrCycleTime (GetProcessorSystemCycleTime).
+    // - PID -2 (0xFFFFFFFE): "Temporary Process" zero-data placeholder.
     {
         ProcessGroup sys_irq;
         sys_irq.group_key = "fake:1";
         sys_irq.name = KTMT("System Interrupts");
         sys_irq.category = ProcessCategory::Windows;
         sys_irq.primary_pid = 1;
+        sys_irq.cpu_percent = dpc_isr_cpu_percent;
+        sys_irq.power_usage = estimate_power_usage(dpc_isr_cpu_percent, 0.0, 0.0);
         sys_irq.child_pids.push_back(1);
         groups.push_back(std::move(sys_irq));
     }
@@ -1467,9 +2025,10 @@ void ProcessCollector::append_system_pseudo_groups(std::vector<ProcessGroup>& gr
 
 std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vector<ProcessInfo>& processes) {
     std::vector<ProcessGroup> groups;
+    const std::size_t n = processes.size();
     std::unordered_map<uint32_t, std::size_t> pid_to_proc_idx;
-    pid_to_proc_idx.reserve(processes.size());
-    for (std::size_t i = 0; i < processes.size(); ++i) {
+    pid_to_proc_idx.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
         pid_to_proc_idx.emplace(processes[i].pid, i);
     }
 
@@ -1478,118 +2037,187 @@ std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vect
         ::GetWindowThreadProcessId(h_shell, &shell_pid);
     }
 
-    // Pure OS-attribute grouping boundary (zero hardcoded process names):
-    // 1. Kernel / critical / Windows processes and desktop Shell process (GetShellWindow).
-    // 2. Protected / inaccessible processes (image_path empty) must never absorb child trees.
-    // 3. OS shells/brokers (visible OS windows, Session 0 OS binaries, or OS binaries spawned by Session 0)
-    //    do not absorb unrelated different-exe child processes; whereas user-spawned OS helpers like
-    //    cmd.exe/conhost.exe inside an IDE or terminal pass through to their host app.
-    auto is_system_boundary = [&](const ProcessInfo& proc) noexcept -> bool {
+    // Matches TaskManagerDataLayer.dll sub_18004322C (AggregatorType == 2: Non-Aggregatable)
+    // and sub_180045AA4 (CanBeParentInAggregation returns false when AggregatorType == 2):
+    // 14 critical paths, Explorer.exe, WerFault.exe, kernel/Windows processes, and desktop Shell.
+    auto is_non_aggregatable = [&](const ProcessInfo& proc) noexcept -> bool {
         if (proc.pid <= 4 ||
             proc.pid == shell_pid ||
             proc.category == ProcessCategory::Windows ||
             proc.is_critical_system ||
-            is_non_aggregatable_path(proc.image_path) ||
-            is_background_broker_path(proc.image_path)) {
+            is_critical_process_path(proc.image_path) ||
+            (proc.image_path.empty() && is_critical_process_name_fallback(proc.name)) ||
+            is_non_aggregatable_path(proc.image_path)) {
             return true;
-        }
-        if (proc.is_windows_os_binary) {
-            if (proc.has_visible_window || proc.session_id == 0) {
-                return true;
-            }
-            if (auto pit = pid_to_proc_idx.find(proc.parent_pid); pit != pid_to_proc_idx.end()) {
-                if (processes[pit->second].session_id == 0) {
-                    return true;
-                }
-            }
         }
         return false;
     };
 
-    auto find_group_root_pid = [&](const ProcessInfo& start) -> uint32_t {
-        if (is_system_boundary(start)) {
-            return start.pid;
-        }
-
-        // Unified native process-tree grouping:
-        // Walk up parent_pid until hitting a system boundary or a dead parent,
-        // stopping at any independently launched GUI app (has visible window AND different exe from its parent).
-        const ProcessInfo* cur = &start;
-        for (int depth = 0; depth < 24 && cur->parent_pid > 4 && cur->parent_pid != cur->pid; ++depth) {
-            auto pit = pid_to_proc_idx.find(cur->parent_pid);
-            if (pit == pid_to_proc_idx.end()) {
-                break;
-            }
-            const auto& parent = processes[pit->second];
-            if (is_system_boundary(parent)) {
-                break;
-            }
-            const bool same_exe = (win::to_lower_ascii(cur->name) == win::to_lower_ascii(parent.name));
-            if (cur->has_visible_window && !same_exe) {
-                break;
-            }
-            cur = &parent;
-        }
-        return cur->pid;
+    auto is_auxiliary_host = [](const ProcessInfo& p) noexcept -> bool {
+        return is_runtime_broker_process(p) || is_background_broker_path(p.image_path, p.name);
     };
 
-    // Pre-scan PackageFamilyName -> distinct non-empty app AUMIDs (excluding RuntimeBroker's
-    // "!runtimebroker..." synthetic AUMID suffix).
-    // Standard single-app UWP packages (<=1 app AUMID) aggregate strictly by PFN so companion
-    // RuntimeBroker/backgroundTaskHost processes stay merged with their app.
-    // Multi-app host packages (>=2 distinct app AUMIDs, e.g. MicrosoftWindows.Client.CBS
-    // hosting Search + Continue + TextInputHost) split by AUMID.
-    auto is_runtime_broker_aumid = [](const std::string& low_aumid) noexcept -> bool {
-        const std::size_t bang = low_aumid.rfind('!');
-        return (bang != std::string::npos) &&
-               (low_aumid.compare(bang + 1, 13, "runtimebroker") == 0);
+    // Matches sub_180045B30: prefer non-RuntimeBroker/non-auxiliary host, then earliest create_time.
+    auto is_better_pkg_root = [&](const ProcessInfo& a, const ProcessInfo& b) noexcept -> bool {
+        const bool a_aux = is_auxiliary_host(a);
+        const bool b_aux = is_auxiliary_host(b);
+        if (a_aux != b_aux) {
+            return !a_aux;
+        }
+        if (a.has_visible_window != b.has_visible_window) {
+            return a.has_visible_window;
+        }
+        if (a.create_time_100ns != b.create_time_100ns) {
+            return a.create_time_100ns < b.create_time_100ns;
+        }
+        return a.pid < b.pid;
     };
-    std::unordered_map<std::string, std::unordered_set<std::string>> pfn_aumids;
+
+    // Stage 3 (sub_1800436E4 + sub_180004324 StateRepository visible-app count):
+    // Excludes Notepad.exe explicitly (matches sub_1800436E4 @ 0x18004372A).
+    // Exact TaskManagerDataLayer.dll sub_180004324:
+    // Query WinRT Windows.Internal.StateRepository.Application for visible app count (AppListEntry == 0):
+    // - Single-app packages (visible_apps <= 1, e.g. Microsoft.WindowsStore, OpenAI.Codex/ChatGPT)
+    //   group by PackageFamilyName.
+    // - Multi-app packages (visible_apps > 1, e.g. MicrosoftWindows.Client.CBS) split by AUMID.
+    // Falls back to distinct non-auxiliary AUMID count if StateRepository has no entry (e.g. unit tests).
+    std::unordered_map<std::string, std::unordered_set<std::string>> pkg_aumids;
     for (const auto& p : processes) {
-        if (!p.package_full_name.empty() && !p.aumid.empty()) {
-            const std::string low_aumid = win::to_lower_ascii(p.aumid);
-            if (!is_runtime_broker_aumid(low_aumid)) {
-                pfn_aumids[extract_package_family_name(p.package_full_name)].insert(low_aumid);
-            }
+        if (!p.package_full_name.empty() && !p.aumid.empty() && !is_auxiliary_host(p)) {
+            pkg_aumids[win::to_lower_ascii(p.package_full_name)].insert(win::to_lower_ascii(p.aumid));
         }
     }
 
-    std::unordered_map<std::string, std::size_t> key_to_idx;
-    key_to_idx.reserve(processes.size());
+    auto compute_package_key = [&](const ProcessInfo& p) -> std::string {
+        if (p.package_full_name.empty() || is_non_aggregatable(p)) {
+            return {};
+        }
+        // Matches sub_1800436E4: Notepad.exe is excluded from package aggregation.
+        if (win::to_lower_ascii(p.name) == "notepad.exe") {
+            return {};
+        }
+        const std::string pfn = extract_package_family_name(p.package_full_name);
+        const int vis_apps = query_state_repository_visible_app_count(pfn);
+        bool multi_app_pkg = false;
+        if (vis_apps >= 0) {
+            multi_app_pkg = (vis_apps > 1);
+        } else {
+            const std::string low_pkg = win::to_lower_ascii(p.package_full_name);
+            auto ait = pkg_aumids.find(low_pkg);
+            multi_app_pkg = (ait != pkg_aumids.end() && ait->second.size() > 1);
+        }
+        if (multi_app_pkg && !p.aumid.empty()) {
+            return "aumid:" + win::to_lower_ascii(p.aumid);
+        }
+        return "pfn:" + pfn;
+    };
 
-    for (const auto& p : processes) {
+    // Map each packaged key to its chosen root process index (sub_180045B30).
+    std::unordered_map<std::string, std::size_t> pkg_root_idx;
+    std::vector<std::string> proc_pkg_key(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (processes[i].pid == 0) continue;
+        std::string pk = compute_package_key(processes[i]);
+        if (!pk.empty()) {
+            auto it = pkg_root_idx.find(pk);
+            if (it == pkg_root_idx.end() || is_better_pkg_root(processes[i], processes[it->second])) {
+                pkg_root_idx[pk] = i;
+            }
+            proc_pkg_key[i] = std::move(pk);
+        }
+    }
+
+    // Stage 4 (sub_180042C78 + sub_18003F8BC + sub_180051114): Ancestry aggregation.
+    // For each process, determine its direct aggregation parent index (or self if root).
+    std::vector<std::size_t> agg_parent(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        agg_parent[i] = i;
+    }
+
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& child = processes[i];
+        if (child.pid == 0 || is_non_aggregatable(child)) {
+            continue;
+        }
+        // Packaged (Type 3) processes attach to their package root and NEVER fall through
+        // into Ancestry aggregation (Type 0) — matches sub_180045A6C(proc, 0) in sub_180042C78.
+        if (!proc_pkg_key[i].empty()) {
+            const std::size_t root_i = pkg_root_idx[proc_pkg_key[i]];
+            if (root_i != i) {
+                agg_parent[i] = root_i;
+            }
+            continue;
+        }
+        // Check direct OS parent (sub_180042C78).
+        if (child.parent_pid <= 4 || child.parent_pid == child.pid) {
+            continue;
+        }
+        auto pit = pid_to_proc_idx.find(child.parent_pid);
+        if (pit == pid_to_proc_idx.end()) {
+            continue;
+        }
+        const std::size_t p_idx = pit->second;
+        const auto& parent = processes[p_idx];
+
+        // sub_180045AA4: Type 2 (non-aggregatable) processes cannot be aggregation parents.
+        if (is_non_aggregatable(parent)) {
+            continue;
+        }
+        // sub_180042C78: parent.create_time < child.create_time prevents PID-reuse mis-attachment.
+        // (Allow 0 == 0 for synthetic unit tests that don't populate create_time_100ns.)
+        if (parent.create_time_100ns != 0 && child.create_time_100ns != 0 &&
+            !(parent.create_time_100ns < child.create_time_100ns)) {
+            continue;
+        }
+        // Packaged parent apps (e.g. WindowsTerminal.exe) do not absorb non-packaged desktop children (e.g. powershell.exe).
+        if (child.package_full_name.empty() && !parent.package_full_name.empty()) {
+            continue;
+        }
+        // sub_18003F8BC + sub_180051114 (0x180042E1B passes [rsi+0x10] = child PID):
+        // - Same executable name -> always attach to parent.
+        // - Different executable name -> attach ONLY if CHILD has NO visible windows!
+        const bool same_exe = (win::to_lower_ascii(parent.name) == win::to_lower_ascii(child.name));
+        if (!same_exe && child.has_visible_window) {
+            continue;
+        }
+        agg_parent[i] = p_idx;
+    }
+
+    auto resolve_root_idx = [&](std::size_t idx) noexcept -> std::size_t {
+        std::size_t cur = idx;
+        for (int depth = 0; depth < 32 && agg_parent[cur] != cur; ++depth) {
+            cur = agg_parent[cur];
+        }
+        return cur;
+    };
+
+    std::unordered_map<std::string, std::size_t> key_to_idx;
+    key_to_idx.reserve(n);
+
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& p = processes[i];
         if (p.pid == 0) {
             continue;
         }
 
-        const uint32_t root_pid = find_group_root_pid(p);
-        const ProcessInfo* root_proc = &p;
-        if (auto rit = pid_to_proc_idx.find(root_pid); rit != pid_to_proc_idx.end()) {
-            root_proc = &processes[rit->second];
-        }
+        const std::size_t root_i = resolve_root_idx(i);
+        const auto& root_proc = processes[root_i];
 
         std::string base_key;
-        if (!root_proc->package_full_name.empty()) {
-            const std::string pfn = extract_package_family_name(root_proc->package_full_name);
-            auto ait = pfn_aumids.find(pfn);
-            const bool multi_app_pkg = (ait != pfn_aumids.end() && ait->second.size() > 1);
-            if (multi_app_pkg && !root_proc->aumid.empty()) {
-                const std::string low_aumid = win::to_lower_ascii(root_proc->aumid);
-                base_key = is_runtime_broker_aumid(low_aumid) ? ("pfn:" + pfn) : ("aumid:" + low_aumid);
-            } else {
-                base_key = "pfn:" + pfn;
-            }
+        if (!proc_pkg_key[root_i].empty()) {
+            base_key = proc_pkg_key[root_i];
         } else {
-            base_key = "tree:" + std::to_string(root_pid);
+            base_key = "tree:" + std::to_string(root_proc.pid);
         }
+
         auto it = key_to_idx.find(base_key);
         if (it == key_to_idx.end()) {
             ProcessGroup g;
             g.group_key = base_key;
-            g.name = !root_proc->display_name.empty() ? root_proc->display_name : root_proc->name;
-            g.primary_image_path = root_proc->image_path;
-            g.category = root_proc->category;
-            g.primary_pid = root_proc->pid;
+            g.name = !root_proc.display_name.empty() ? root_proc.display_name : root_proc.name;
+            g.primary_image_path = root_proc.image_path;
+            g.category = p.category;
+            g.primary_pid = root_proc.pid;
             g.cpu_percent = p.cpu_percent;
             g.memory_bytes = p.private_working_set_bytes;
             g.disk_bytes_per_sec = p.disk_total_bytes_per_sec;
@@ -1598,43 +2226,79 @@ std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vect
             g.any_suspended = (p.status == ProcessStatus::Suspended);
             g.any_not_responding = (p.status == ProcessStatus::NotResponding);
             g.any_efficiency_mode = p.is_efficiency_mode;
+            g.all_efficiency_mode = p.is_efficiency_mode;
             g.child_pids.push_back(p.pid);
 
             key_to_idx.emplace(std::move(base_key), groups.size());
             groups.push_back(std::move(g));
         } else {
             auto& g = groups[it->second];
-            if (p.category == ProcessCategory::App) {
-                g.category = ProcessCategory::App;
-                // Only promote primary_pid if current primary is not already an App with a window
-                const ProcessInfo* cur_primary = nullptr;
-                if (auto cpit = pid_to_proc_idx.find(g.primary_pid); cpit != pid_to_proc_idx.end()) {
-                    cur_primary = &processes[cpit->second];
+
+            // Matches _SetAggregatorItemGroup @ 0x14008D87C:
+            // Aggregator category is the minimum of all member categories (App=0 < Background=1 < Windows=2).
+            if (static_cast<uint8_t>(p.category) < static_cast<uint8_t>(g.category)) {
+                g.category = p.category;
+            }
+
+            const ProcessInfo* cur_primary = nullptr;
+            if (auto cpit = pid_to_proc_idx.find(g.primary_pid); cpit != pid_to_proc_idx.end()) {
+                cur_primary = &processes[cpit->second];
+            }
+            const bool cur_is_aux = cur_primary && is_auxiliary_host(*cur_primary);
+            const bool cand_is_aux = is_auxiliary_host(p);
+            const bool should_promote =
+                !cur_primary ||
+                (!cur_primary->has_visible_window && p.has_visible_window) ||
+                (cur_is_aux && !cand_is_aux && !cur_primary->has_visible_window) ||
+                (static_cast<uint8_t>(p.category) < static_cast<uint8_t>(cur_primary->category) &&
+                 !cur_primary->has_visible_window);
+            if (should_promote) {
+                g.primary_pid = p.pid;
+                if (!p.image_path.empty()) {
+                    g.primary_image_path = p.image_path;
                 }
-                if (!cur_primary || (!cur_primary->has_visible_window && p.has_visible_window)) {
-                    g.primary_pid = p.pid;
-                    if (!p.image_path.empty()) {
-                        g.primary_image_path = p.image_path;
-                    }
-                    if (!p.display_name.empty()) {
-                        g.name = p.display_name;
-                    }
+                if (!p.display_name.empty()) {
+                    g.name = p.display_name;
                 }
             }
+
             g.cpu_percent += p.cpu_percent;
             g.memory_bytes += p.private_working_set_bytes;
             g.disk_bytes_per_sec += p.disk_total_bytes_per_sec;
             g.network_bytes_per_sec += p.network_bytes_per_sec;
             g.gpu_percent += p.gpu_percent;
-            g.any_suspended = g.any_suspended || (p.status == ProcessStatus::Suspended);
+            // Native Task Manager only marks an aggregator row as "Suspended" when ALL
+            // member processes in the group are suspended (not just 1 helper child).
+            g.any_suspended = g.any_suspended && (p.status == ProcessStatus::Suspended);
             g.any_not_responding = g.any_not_responding || (p.status == ProcessStatus::NotResponding);
             g.any_efficiency_mode = g.any_efficiency_mode || p.is_efficiency_mode;
+            g.all_efficiency_mode = g.all_efficiency_mode && p.is_efficiency_mode;
             g.child_pids.push_back(p.pid);
         }
     }
 
-    // Apply friendly group names matching Win11 TaskMgr (Explorer / single-window OS host / Start Menu shortcut)
+    // Apply friendly group names (Explorer / window relaunch display name / Start Menu shortcut),
+    // and finalize aggregator suspended state using native uiContext (ignoring PROCESS_UICONTEXT_IMMERSIVE_BROKER
+    // processes which are outside PLM suspension).
     for (auto& g : groups) {
+        if (g.child_pids.size() > 1) {
+            bool has_non_broker = false;
+            bool all_non_broker_suspended = true;
+            for (uint32_t cpid : g.child_pids) {
+                auto cpit = pid_to_proc_idx.find(cpid);
+                if (cpit == pid_to_proc_idx.end()) continue;
+                const auto& cp = processes[cpit->second];
+                if (!cp.is_immersive_broker) {
+                    has_non_broker = true;
+                    if (cp.status != ProcessStatus::Suspended) {
+                        all_non_broker_suspended = false;
+                    }
+                }
+            }
+            if (has_non_broker) {
+                g.any_suspended = all_non_broker_suspended;
+            }
+        }
         if (auto pit = pid_to_proc_idx.find(g.primary_pid); pit != pid_to_proc_idx.end()) {
             const auto& prim = processes[pit->second];
             if (g.category == ProcessCategory::App && prim.package_full_name.empty()) {
@@ -1647,12 +2311,8 @@ std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vect
                     }
                     if (!relaunch_name.empty()) {
                         g.name = std::move(relaunch_name);
-                    } else if (prim.is_windows_os_binary && prim.has_visible_window && prim.windows.size() == 1 &&
-                               !prim.windows.front().title.empty() &&
-                               prim.windows.front().title.find(" - ") == std::string::npos) {
-                        g.name = prim.windows.front().title;
                     } else {
-                        const std::string sm_name = resolve_start_menu_app_name(g.primary_image_path);
+                        const std::string sm_name = resolve_start_menu_app_name(g.primary_pid, g.primary_image_path);
                         if (!sm_name.empty()) {
                             g.name = sm_name;
                         }
