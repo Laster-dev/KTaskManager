@@ -32,6 +32,10 @@ public:
     // Thread-safe. Falls back to the default Windows application icon if path is empty or invalid.
     RgbaImagePtr get_icon_for_path(const std::string& file_path, bool large_icon = false);
 
+    // Extracts and caches an RGBA icon at the requested square pixel size (e.g. 32, 64, 96)
+    // using PrivateExtractIconsW for sharp high-DPI display in headers/cards.
+    RgbaImagePtr get_icon_for_path_sized(const std::string& file_path, int pixel_size = 64);
+
     // Non-blocking variant for UI threads: returns the cached icon immediately, or nullptr after
     // queueing the path for extraction on a low-priority background worker. Use this for large,
     // cold path sets (e.g. App History / SRUM entries) where synchronous Shell/WIC extraction of

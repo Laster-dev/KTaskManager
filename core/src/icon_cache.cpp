@@ -290,13 +290,11 @@ RgbaImagePtr decode_image_wic(const std::wstring& wpath, int target_dim) {
     return out;
 }
 
-RgbaImagePtr extract_file_icon_rgba(const std::wstring& wpath, bool large_icon) {
+RgbaImagePtr extract_file_icon_rgba_sized(const std::wstring& wpath, int pixel_size) {
     if (wpath.empty()) {
         return nullptr;
     }
-    const int target_dim = large_icon
-        ? std::max(32, ::GetSystemMetrics(SM_CXICON))
-        : std::max(16, ::GetSystemMetrics(SM_CXSMICON));
+    const int target_dim = std::clamp(pixel_size, 16, 256);
 
     if (wpath.size() >= 4) {
         std::wstring ext = wpath.substr(wpath.size() - 4);
@@ -311,9 +309,15 @@ RgbaImagePtr extract_file_icon_rgba(const std::wstring& wpath, bool large_icon) 
     }
 
     HICON hicon = nullptr;
-    UINT extracted = large_icon
-                         ? ::ExtractIconExW(wpath.c_str(), 0, &hicon, nullptr, 1)
-                         : ::ExtractIconExW(wpath.c_str(), 0, nullptr, &hicon, 1);
+    UINT icon_id = 0;
+    UINT extracted = ::PrivateExtractIconsW(
+        wpath.c_str(), 0, target_dim, target_dim, &hicon, &icon_id, 1, LR_DEFAULTCOLOR);
+    if (extracted == 0 || extracted == UINT_MAX || !hicon) {
+        hicon = nullptr;
+        extracted = (target_dim > 20)
+                        ? ::ExtractIconExW(wpath.c_str(), 0, &hicon, nullptr, 1)
+                        : ::ExtractIconExW(wpath.c_str(), 0, nullptr, &hicon, 1);
+    }
     if (extracted > 0 && hicon) {
         auto img = hicon_to_rgba(hicon, target_dim);
         ::DestroyIcon(hicon);
@@ -322,6 +326,13 @@ RgbaImagePtr extract_file_icon_rgba(const std::wstring& wpath, bool large_icon) 
         }
     }
     return nullptr;
+}
+
+RgbaImagePtr extract_file_icon_rgba(const std::wstring& wpath, bool large_icon) {
+    const int target_dim = large_icon
+        ? std::max(32, ::GetSystemMetrics(SM_CXICON))
+        : std::max(16, ::GetSystemMetrics(SM_CXSMICON));
+    return extract_file_icon_rgba_sized(wpath, target_dim);
 }
 
 std::wstring find_best_scaled_logo(const std::wstring& full_base_path) {
@@ -698,6 +709,31 @@ RgbaImagePtr IconCache::get_icon_for_path(const std::string& file_path, bool lar
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!img) {
         img = impl_->get_default_locked(large_icon);
+    }
+    impl_->cache.emplace(std::move(key), img);
+    return img;
+}
+
+RgbaImagePtr IconCache::get_icon_for_path_sized(const std::string& file_path, int pixel_size) {
+    const int dim = std::clamp(pixel_size, 16, 256);
+    if (file_path.empty()) {
+        return default_app_icon(dim > 20);
+    }
+
+    std::string key = "Z" + std::to_string(dim) + ":" + win::to_lower_ascii(file_path);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        auto it = impl_->cache.find(key);
+        if (it != impl_->cache.end()) {
+            return it->second;
+        }
+    }
+
+    RgbaImagePtr img = extract_file_icon_rgba_sized(win::utf8_to_wide(file_path), dim);
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!img) {
+        img = impl_->get_default_locked(dim > 20);
     }
     impl_->cache.emplace(std::move(key), img);
     return img;

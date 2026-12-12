@@ -332,6 +332,7 @@ int main(int argc, char** argv) {
 
     // Handle tab switches cleanly (action items use NavigationViewItem::selects_on_invoked(false) + on_click)
     state->nav_selected.subscribe([state, on_perf_page](const std::string& page_id) {
+        ktm::ui::clear_chart_inspect(*state);
         state->last_real_nav_id = page_id;
         on_perf_page->store(!state->in_tray_background && is_chart_page(page_id), std::memory_order_relaxed);
         ktm::ui::release_inactive_page_caches(*state, page_id);

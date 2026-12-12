@@ -151,12 +151,74 @@ std::string chart_top_right_label(const MonitoredProcessState& mp, int tab) {
     }
 }
 
+void populate_monitor_inspect(const MonitoredProcessState& mp, int tab, ChartInspectState& out) {
+    out.accent_rgb = tab_accent(tab);
+    out.grid_cols = 10;
+    out.grid_rows = 10;
+    auto pct_fmt = [](float v) { return fmt_percent(static_cast<double>(v)); };
+    auto mb_fmt  = [](float mb) { return fmt_bytes(static_cast<uint64_t>(std::max(0.0f, mb) * 1024.0f * 1024.0f)); };
+    auto io_fmt  = [](float kbps) { return fmt_rate_mb(static_cast<double>(kbps) * 1024.0); };
+    auto net_fmt = [](float kbps) { return fmt_net_mbps(static_cast<double>(kbps) * 1024.0 * 8.0); };
+
+    switch (tab) {
+        case 0:
+            out.max_val = 100.0f;
+            out.frozen_series.push_back({KTMT("CPU"), pad_60(mp.cpu_history), kPerfCpuColor, 1.5f, true, false, pct_fmt});
+            break;
+        case 1: {
+            auto priv = pad_60(mp.mem_priv_history);
+            auto ws   = pad_60(mp.mem_ws_history);
+            out.max_val = compute_peak(priv, ws, 64.0f);
+            out.frozen_series.push_back({KTMT("Memory"), std::move(priv), kPerfMemColor, 1.5f, true, false, mb_fmt});
+            out.frozen_series.push_back({KTMT("Working set (memory)"), std::move(ws), 0xB85DD4, 1.25f, false, true, mb_fmt});
+            break;
+        }
+        case 2: {
+            auto rd = pad_60(mp.io_read_history);
+            auto wr = pad_60(mp.io_write_history);
+            out.max_val = compute_peak(rd, wr, 100.0f);
+            out.frozen_series.push_back({KTMT("Read speed"), std::move(rd), kPerfDiskColor, 1.5f, true, false, io_fmt});
+            out.frozen_series.push_back({KTMT("Write speed"), std::move(wr), 0x9BC53D, 1.25f, false, true, io_fmt});
+            break;
+        }
+        case 3: {
+            auto rx = pad_60(mp.net_recv_history);
+            auto tx = pad_60(mp.net_send_history);
+            out.max_val = compute_peak(rx, tx, 100.0f);
+            out.frozen_series.push_back({KTMT("Receive"), std::move(rx), kPerfNetColor, 1.5f, true, false, net_fmt});
+            out.frozen_series.push_back({KTMT("Send"), std::move(tx), 0xE89B3C, 1.25f, false, true, net_fmt});
+            break;
+        }
+        case 4:
+            out.max_val = 100.0f;
+            out.frozen_series.push_back({KTMT("GPU"), pad_60(mp.gpu_history), kPerfGpuColor, 1.5f, true, false, pct_fmt});
+            break;
+        default:
+            break;
+    }
+}
+
 void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& mp,
                          ktui::PaintContext& ctx, ktui::Vec2 sz) {
     if (sz.x < 8.0f || sz.y < 8.0f) return;
     const auto& theme = ktui::ThemeContext::current();
     const ktui::Rect box = ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
     const int tab = mp.active_tab.get();
+    const std::string cid = mp.page_id + ":" + std::to_string(tab);
+
+    if (state.chart_inspect.active && state.chart_inspect.chart_id == cid) {
+        std::vector<WaveformSeries> frozen;
+        frozen.reserve(state.chart_inspect.frozen_series.size());
+        for (const auto& fs : state.chart_inspect.frozen_series) {
+            frozen.push_back(WaveformSeries{fs.vals, fs.rgb, fs.stroke_w, fs.fill_area, fs.dashed});
+        }
+        draw_win11_waveform(ctx, box, frozen, state.chart_inspect.max_val,
+                            state.chart_inspect.accent_rgb, theme.is_dark, 10, 10,
+                            state.chart_inspect.frozen_phase);
+        draw_chart_inspect_overlay(ctx, box, state.chart_inspect, theme.is_dark);
+        return;
+    }
+
     const uint32_t accent = tab_accent(tab);
     const float phase = state.chart_scroll_phase.get();
 
@@ -317,12 +379,23 @@ void start_monitoring_process(UiAppState& state, uint32_t pid) {
         if (const auto* proc = ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid)) {
             mp->display_name = !proc->display_name.empty() ? proc->display_name : proc->name;
             mp->image_path = proc->image_path;
-            mp->icon = resolve_row_icon(state.engine.icon_cache(), proc->image_path);
+            if (!proc->package_full_name.empty()) {
+                auto pkg_img = state.engine.icon_cache().get_icon_for_package(
+                    proc->package_full_name, proc->image_path, proc->aumid);
+                if (pkg_img && pkg_img->valid()) {
+                    const uint64_t pkg_hash = std::hash<std::string>{}(proc->package_full_name + "|" + proc->aumid);
+                    mp->icon = CachedRowIcon{pkg_hash ? pkg_hash : 1ULL, pkg_img};
+                    mp->header_icon = mp->icon;
+                }
+            }
             record_sample(*mp, *proc);
         }
     }
     if (!mp->icon.image) {
-        mp->icon = resolve_row_icon(state.engine.icon_cache(), mp->image_path);
+        mp->icon = resolve_row_icon_sized(state.engine.icon_cache(), mp->image_path, 32);
+    }
+    if (!mp->header_icon.image) {
+        mp->header_icon = resolve_row_icon_sized(state.engine.icon_cache(), mp->image_path, 64);
     }
 
     state.monitored_procs.push_back(mp);
@@ -341,6 +414,9 @@ void stop_monitoring_process(UiAppState& state, uint32_t pid) {
         list.end());
 
     if (list.size() != old_size) {
+        if (state.chart_inspect.active && state.chart_inspect.chart_id.rfind(target_id + ":", 0) == 0) {
+            clear_chart_inspect(state);
+        }
         if (state.nav_selected.get() == target_id) {
             state.nav_selected.set("processes");
         }
@@ -442,7 +518,8 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
                     b.set_border_color(card_border);
                 }
             })
-            .on_click([mp, tab_idx]() {
+            .on_click([&state, mp, tab_idx]() {
+                clear_chart_inspect(state);
                 mp->active_tab.set(tab_idx);
             });
         return ktui::Expanded(std::move(card));
@@ -455,7 +532,7 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
     }
 
     auto header = ktui::HStack {
-        ktui::Canvas([icon = mp->icon](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+        ktui::Canvas([icon = mp->header_icon.image ? mp->header_icon : mp->icon](ktui::PaintContext& ctx, ktui::Vec2 sz) {
             if (icon.image && icon.image->valid()) {
                 const float dim = std::min(sz.x, sz.y);
                 ctx.draw_image(icon.cache_key, ktui::Rect::from_xywh(0.0f, 0.0f, dim, dim),
@@ -523,6 +600,21 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
                 .bind(state.chart_scroll_phase, [](ktui::RenderCanvas& c, float) { c.mark_needs_paint(); })
                 .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
                 .bind(mp->active_tab, [](ktui::RenderCanvas& c, int) { c.mark_needs_paint(); })
+                .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
+                .on_pointer_down([&state, mp](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
+                    state.last_chart_pointer_ts = std::chrono::steady_clock::now();
+                    if (ev.button == ktui::PointerButton::Secondary) {
+                        clear_chart_inspect(state);
+                        return;
+                    }
+                    if (ev.button == ktui::PointerButton::Primary) {
+                        const int tab = mp->active_tab.get();
+                        const std::string cid = mp->page_id + ":" + std::to_string(tab);
+                        begin_or_update_chart_inspect(
+                            state, cid, ev.local_position, sz,
+                            [mp, tab](ChartInspectState& out) { populate_monitor_inspect(*mp, tab, out); });
+                    }
+                })
             },
             ktui::HStack {
                 ktui::Text(KTMT("60 seconds")).font_size(11.0f).color(muted_lbl),
@@ -555,15 +647,26 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
     .padding(8.0f, 0.0f)
     .align_items(ktui::AlignItems::Stretch);
 
-    return ktui::VStack {
-        std::move(header),
-        std::move(tabs_row),
-        std::move(chart_section),
-        std::move(detail_section)
+    return ktui::Box {
+        ktui::VStack {
+            std::move(header),
+            std::move(tabs_row),
+            std::move(chart_section),
+            std::move(detail_section)
+        }
+        .spacing(14.0f)
+        .padding(18.0f, 22.0f)
+        .align_items(ktui::AlignItems::Stretch)
     }
-    .spacing(14.0f)
-    .padding(18.0f, 22.0f)
-    .align_items(ktui::AlignItems::Stretch);
+    .background_color(ktui::Color::transparent())
+    .on_click([&state]() {
+        const auto now = std::chrono::steady_clock::now();
+        const auto chart_dt = std::chrono::duration_cast<std::chrono::milliseconds>(now - state.last_chart_pointer_ts).count();
+        if (chart_dt >= 0 && chart_dt <= 80) return;
+        if (state.chart_inspect.active) {
+            clear_chart_inspect(state);
+        }
+    });
 }
 
 } // namespace ktm::ui

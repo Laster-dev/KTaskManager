@@ -244,3 +244,5 @@
 {"I/O throughput (Read / Write)", {"I/O 吞吐量 (读取 / 写入)", "I/O 輸送量 (讀取 / 寫入)", "I/O スループット (読み取り / 書き込み)", "I/O 처리량(읽기 / 쓰기)", "Débit E/S (Lecture / Écriture)", "E/A-Durchsatz (Lesen / Schreiben)", "Rendimiento de E/S (Lectura / Escritura)"}},
 {"Network throughput (Receive / Send)", {"网络吞吐量 (接收 / 发送)", "網路輸送量 (接收 / 傳送)", "ネットワーク スループット (受信 / 送信)", "네트워크 처리량(수신 / 송신)", "Débit réseau (Réception / Envoi)", "Netzwerkdurchsatz (Empfangen / Senden)", "Rendimiento de red (Recepción / Envío)"}},
 {"Total network", {"总网络吞吐", "總網路輸送量", "ネットワーク合計", "총 네트워크", "Réseau total", "Gesamtes Netzwerk", "Red total"}},
+{"CPU utilization", {"CPU 利用率", "CPU 使用率", "CPU 使用率", "CPU 사용률", "Utilisation du processeur", "CPU-Auslastung", "Uso de CPU"}},
+{"GPU utilization", {"GPU 利用率", "GPU 使用率", "GPU 使用率", "GPU 사용률", "Utilisation du GPU", "GPU-Auslastung", "Uso de GPU"}},

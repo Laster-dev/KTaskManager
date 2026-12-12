@@ -45,12 +45,37 @@ inline constexpr FontWeightOption kFontWeightOptions[] = {
 inline constexpr int kFontWeightOptionCount =
     static_cast<int>(sizeof(kFontWeightOptions) / sizeof(kFontWeightOptions[0]));
 
+struct FrozenChartSeries {
+    std::string label;
+    std::vector<float> vals;
+    uint32_t rgb{0x117DBB};
+    float stroke_w{1.3f};
+    bool fill_area{true};
+    bool dashed{false};
+    std::function<std::string(float)> format_value;
+};
+
+struct ChartInspectState {
+    bool active = false;
+    std::string chart_id;
+    int sample_index = 59;
+    float norm_x = 1.0f;
+    float frozen_phase = 0.0f;
+    float max_val = 100.0f;
+    uint32_t accent_rgb = 0x117DBB;
+    int grid_cols = 10;
+    int grid_rows = 10;
+    int sub_index = -1; // 用于 CPU 逻辑核网格标识点击了哪一个核心
+    std::vector<FrozenChartSeries> frozen_series;
+};
+
 struct MonitoredProcessState {
     uint32_t pid = 0;
     std::string page_id;       // e.g. "mon:1234"
     std::string display_name;  // 程序名称
     std::string image_path;
-    CachedRowIcon icon;        // 预解析的程序 RGBA 图标
+    CachedRowIcon icon;        // 侧边栏图标（32px 高清）
+    CachedRowIcon header_icon; // 监控页顶部大图标（64px/96px 高清）
     ktui::State<int> active_tab{0}; // 0=CPU, 1=内存, 2=IO, 3=网络, 4=GPU
 
     // 60 点历史采样曲线
@@ -185,6 +210,9 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::vector<std::string> gpu_slot_engines;
     ktui::State<uint64_t> gpu_slots_rev{0};
     ktui::State<float> chart_scroll_phase{0.0f};
+    ChartInspectState chart_inspect;
+    ktui::State<uint64_t> chart_inspect_rev{0};
+    std::chrono::steady_clock::time_point last_chart_pointer_ts{};
 
     // Per-process live monitoring pages (dynamic sidebar tabs, cleared on process exit or app close)
     std::vector<std::shared_ptr<MonitoredProcessState>> monitored_procs;
@@ -241,6 +269,7 @@ const char* media_type_label(ktm::DiskMediaType t) noexcept;
 const char* user_state_label(ktm::UserSessionState s) noexcept;
 float heat_from_percent(double pct) noexcept;
 CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path);
+CachedRowIcon resolve_row_icon_sized(ktm::IconCache& cache, const std::string& path, int pixel_size);
 // Non-blocking: returns the cached icon, or the generic app icon while the real one is extracted
 // on IconCache's background worker (for large cold path sets such as App History / SRUM).
 CachedRowIcon resolve_row_icon_async(ktm::IconCache& cache, const std::string& path);
@@ -327,6 +356,20 @@ void draw_win11_waveform(
     int grid_cols,
     int grid_rows,
     float stream_phase = 0.0f);
+
+void clear_chart_inspect(UiAppState& state);
+void begin_or_update_chart_inspect(
+    UiAppState& state,
+    const std::string& chart_id,
+    ktui::PointF local_pos,
+    ktui::Vec2 sz,
+    const std::function<void(ChartInspectState&)>& populate_fn,
+    int sub_index = -1);
+void draw_chart_inspect_overlay(
+    ktui::PaintContext& ctx,
+    ktui::Rect box,
+    const ChartInspectState& inspect,
+    bool is_dark);
 
 // Per-process live monitoring lifecycle & page builder
 void start_monitoring_process(UiAppState& state, uint32_t pid);

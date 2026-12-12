@@ -266,6 +266,14 @@ CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path) {
     return out;
 }
 
+CachedRowIcon resolve_row_icon_sized(ktm::IconCache& cache, const std::string& path, int pixel_size) {
+    CachedRowIcon out;
+    const int dim = std::clamp(pixel_size, 16, 256);
+    out.cache_key = hash_icon_key((path.empty() ? "__default_app__" : path) + "#z" + std::to_string(dim));
+    out.image = cache.get_icon_for_path_sized(path, dim);
+    return out;
+}
+
 CachedRowIcon resolve_user_avatar(ktm::IconCache& cache, const std::string& path, int pixel_size) {
     CachedRowIcon out;
     const int dim = std::clamp(pixel_size, 16, 256);
