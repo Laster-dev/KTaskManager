@@ -506,6 +506,10 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                         notify_status(KTMT("Resume process"), ktm::ProcessController::resume_process(pid));
                     }),
                 ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem(
+                        is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
+                    .svg(menu_icons::kChart)
+                    .on_click([&state, pid]() { start_monitoring_process(state, pid); }),
                 ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                     .svg(menu_icons::kInspector)
                     .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),

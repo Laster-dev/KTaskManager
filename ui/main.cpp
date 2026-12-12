@@ -28,7 +28,20 @@ ktm::SampleMask mask_for_page(const std::string& page_id) noexcept {
     if (page_id == "services")    return ktm::SampleMask::Services;
     if (page_id == "connections") return ktm::SampleMask::Connections | ktm::SampleMask::Processes;
     if (page_id == "file_lock")   return ktm::SampleMask::Processes;
+    if (page_id.rfind("mon:", 0) == 0) return ktm::SampleMask::Processes | ktm::SampleMask::Performance;
     return ktm::SampleMask::Processes;
+}
+
+ktm::SampleMask effective_mask(const ktm::ui::UiAppState& st, const std::string& page_id) noexcept {
+    ktm::SampleMask m = mask_for_page(page_id);
+    if (!st.monitored_procs.empty()) {
+        m = m | ktm::SampleMask::Processes;
+    }
+    return m;
+}
+
+bool is_chart_page(const std::string& page_id) noexcept {
+    return page_id == "performance" || page_id.rfind("mon:", 0) == 0;
 }
 
 // Windows 11 Task Manager 1:1 sidebar icons (exact 16x16 Segoe Fluent Icons & Win11 Taskmgr vectors)
@@ -196,6 +209,7 @@ int main(int argc, char** argv) {
                 // 再由 pacer 在一个采样间隔内滑到 0。若这里写 0，曲线会先跳一格再滑回来，看起来就是抖一下。
                 state->chart_scroll_phase.set(
                     ktui::MotionSettings::animations_enabled() ? 1.0f : 0.0f);
+                ktm::ui::update_monitored_processes(*state, snap);
                 state->rev.set(state->rev.get() + 1);
             }
             if (snap) {
@@ -239,8 +253,8 @@ int main(int argc, char** argv) {
     });
 
     const std::string start_page = state->nav_selected.get();
-    on_perf_page->store(start_page == "performance", std::memory_order_relaxed);
-    state->engine.set_active_mask(mask_for_page(start_page));
+    on_perf_page->store(is_chart_page(start_page), std::memory_order_relaxed);
+    state->engine.set_active_mask(effective_mask(*state, start_page));
     static constexpr ktm::UpdateSpeed kStartSpeeds[] = {
         ktm::UpdateSpeed::High,
         ktm::UpdateSpeed::Normal,
@@ -319,10 +333,15 @@ int main(int argc, char** argv) {
     // Handle tab switches cleanly (action items use NavigationViewItem::selects_on_invoked(false) + on_click)
     state->nav_selected.subscribe([state, on_perf_page](const std::string& page_id) {
         state->last_real_nav_id = page_id;
-        on_perf_page->store(!state->in_tray_background && page_id == "performance", std::memory_order_relaxed);
+        on_perf_page->store(!state->in_tray_background && is_chart_page(page_id), std::memory_order_relaxed);
         ktm::ui::release_inactive_page_caches(*state, page_id);
         if (!state->in_tray_background) {
-            state->engine.set_active_mask(mask_for_page(page_id));
+            state->engine.set_active_mask(effective_mask(*state, page_id));
+        }
+    });
+    state->monitored_procs_rev.subscribe([state](uint64_t) {
+        if (!state->in_tray_background) {
+            state->engine.set_active_mask(effective_mask(*state, state->nav_selected.get()));
         }
     });
 
@@ -337,28 +356,54 @@ int main(int argc, char** argv) {
     state->settings_pivot_idx.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
 
     ktm::ui::UiAppState* st = state.get();
-    auto build_root_content = [st, is_admin]() -> ktui::WidgetPtr {
+    auto build_nav_menu_items = [](ktm::ui::UiAppState* s) -> std::vector<ktui::NavigationViewItem> {
+        std::vector<ktui::NavigationViewItem> items = {
+            ktui::NavigationViewItem("processes",   KTMT("Processes"),           ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconProcesses)),
+            ktui::NavigationViewItem("performance", KTMT("Performance"),         ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconPerformance)),
+            ktui::NavigationViewItem("app_history", KTMT("App history"),         ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconAppHistory)),
+            ktui::NavigationViewItem("startup",     KTMT("Startup apps"),        ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconStartup)),
+            ktui::NavigationViewItem("users",       KTMT("Users"),               ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconUsers)),
+            ktui::NavigationViewItem("details",     KTMT("Details"),             ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconDetails)),
+            ktui::NavigationViewItem("services",    KTMT("Services"),            ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconServices)),
+            ktui::NavigationViewItem("connections", KTMT("Connections"),         ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconConnections)),
+            ktui::NavigationViewItem("file_lock",   KTMT("File lock inspector"), ktui::NavigationIcon::None)
+                .icon_painter(make_svg_icon_painter(kSvgIconFileLock))
+        };
+        if (s) {
+            for (const auto& mp : s->monitored_procs) {
+                if (!mp) continue;
+                auto item = ktui::NavigationViewItem(mp->page_id, mp->display_name, ktui::NavigationIcon::None);
+                auto icon = mp->icon;
+                if (icon.image && icon.image->valid()) {
+                    item.icon_painter([icon](ktui::PaintContext& ctx, ktui::Rect r, ktui::Color) {
+                        if (icon.image && icon.image->valid()) {
+                            const float dim = std::min(r.width(), r.height());
+                            const float x = r.min_x + (r.width() - dim) * 0.5f;
+                            const float y = r.min_y + (r.height() - dim) * 0.5f;
+                            ctx.draw_image(icon.cache_key, ktui::Rect::from_xywh(x, y, dim, dim),
+                                           icon.image->width, icon.image->height, icon.image->pixels.data());
+                        }
+                    });
+                } else {
+                    item.icon_painter(make_svg_icon_painter(kSvgIconPerformance));
+                }
+                items.push_back(std::move(item));
+            }
+        }
+        return items;
+    };
+
+    auto build_root_content = [st, is_admin, build_nav_menu_items]() -> ktui::WidgetPtr {
         ktui::WidgetPtr nav = ktui::NavigationView()
-            .menu_items({
-                ktui::NavigationViewItem("processes",   KTMT("Processes"),          ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconProcesses)),
-                ktui::NavigationViewItem("performance", KTMT("Performance"),        ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconPerformance)),
-                ktui::NavigationViewItem("app_history", KTMT("App history"),        ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconAppHistory)),
-                ktui::NavigationViewItem("startup",     KTMT("Startup apps"),       ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconStartup)),
-                ktui::NavigationViewItem("users",       KTMT("Users"),              ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconUsers)),
-                ktui::NavigationViewItem("details",     KTMT("Details"),            ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconDetails)),
-                ktui::NavigationViewItem("services",    KTMT("Services"),           ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconServices)),
-                ktui::NavigationViewItem("connections", KTMT("Connections"),        ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconConnections)),
-                ktui::NavigationViewItem("file_lock",   KTMT("File lock inspector"), ktui::NavigationIcon::None)
-                    .icon_painter(make_svg_icon_painter(kSvgIconFileLock))
-            })
+            .menu_items(build_nav_menu_items(st))
             .footer_items({
                 ktui::NavigationViewItem("__run_new_task__", KTMT("Run new task"), ktui::NavigationIcon::None)
                     .icon_painter(make_svg_icon_painter(kSvgIconRunNewTask))
@@ -390,7 +435,14 @@ int main(int argc, char** argv) {
                 if (id == "services")     return ktm::ui::build_services_page(*st);
                 if (id == "connections")  return ktm::ui::build_connections_page(*st);
                 if (id == "file_lock")    return ktm::ui::build_file_lock_page(*st);
+                if (id.rfind("mon:", 0) == 0) {
+                    const uint32_t pid = static_cast<uint32_t>(std::strtoul(id.c_str() + 4, nullptr, 10));
+                    return ktm::ui::build_process_monitor_page(*st, pid);
+                }
                 return ktm::ui::build_processes_page(*st);
+            })
+            .bind(st->monitored_procs_rev, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, uint64_t) {
+                nv.set_menu_items(build_nav_menu_items(st));
             })
             .bind(st->perf_summary_mode, [st](ktui::RenderNavigationView& nv, int mode) {
                 const bool summary = (mode != 0);
@@ -481,12 +533,12 @@ int main(int argc, char** argv) {
         if (state->in_tray_background) {
             state->in_tray_background = false;
             const std::string cur_page = state->last_real_nav_id.empty() ? state->nav_selected.get() : state->last_real_nav_id;
-            on_perf_page->store(cur_page == "performance", std::memory_order_relaxed);
-            state->engine.set_active_mask(mask_for_page(cur_page));
+            on_perf_page->store(is_chart_page(cur_page), std::memory_order_relaxed);
+            state->engine.set_active_mask(effective_mask(*state, cur_page));
             if (state->rebuild_ui) {
                 state->rebuild_ui();
             }
-            if (auto snap = state->engine.sample_once(mask_for_page(cur_page))) {
+            if (auto snap = state->engine.sample_once(effective_mask(*state, cur_page))) {
                 state->snapshot = snap;
                 state->last_sample_time = std::chrono::steady_clock::now();
                 state->rev.set(state->rev.get() + 1);
@@ -514,6 +566,7 @@ int main(int argc, char** argv) {
             ktm::ui::trim_process_memory(*state, true);
             return false;
         }
+        state->monitored_procs.clear();
         ktm::ui::save_ui_config(*state);
         return true;
     });

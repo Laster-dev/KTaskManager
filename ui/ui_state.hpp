@@ -45,6 +45,28 @@ inline constexpr FontWeightOption kFontWeightOptions[] = {
 inline constexpr int kFontWeightOptionCount =
     static_cast<int>(sizeof(kFontWeightOptions) / sizeof(kFontWeightOptions[0]));
 
+struct MonitoredProcessState {
+    uint32_t pid = 0;
+    std::string page_id;       // e.g. "mon:1234"
+    std::string display_name;  // 程序名称
+    std::string image_path;
+    CachedRowIcon icon;        // 预解析的程序 RGBA 图标
+    ktui::State<int> active_tab{0}; // 0=CPU, 1=内存, 2=IO, 3=网络, 4=GPU
+
+    // 60 点历史采样曲线
+    std::vector<float> cpu_history;
+    std::vector<float> mem_priv_history; // MB
+    std::vector<float> mem_ws_history;   // MB
+    std::vector<float> io_read_history;  // KB/s
+    std::vector<float> io_write_history; // KB/s
+    std::vector<float> net_recv_history; // KB/s
+    std::vector<float> net_send_history; // KB/s
+    std::vector<float> gpu_history;      // %
+
+    ktm::ProcessInfo latest{};
+    bool has_sample = false;
+};
+
 struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktm::TaskManagerEngine engine;
     ktui::Application* app = nullptr;
@@ -163,6 +185,10 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::vector<std::string> gpu_slot_engines;
     ktui::State<uint64_t> gpu_slots_rev{0};
     ktui::State<float> chart_scroll_phase{0.0f};
+
+    // Per-process live monitoring pages (dynamic sidebar tabs, cleared on process exit or app close)
+    std::vector<std::shared_ptr<MonitoredProcessState>> monitored_procs;
+    ktui::State<uint64_t> monitored_procs_rev{0};
     ktui::State<int> perf_summary_mode{0}; // 0=完整视图, 1=左侧列表摘要, 2=右侧图表摘要
     float saved_normal_width = 1180.0f;
     float saved_normal_height = 760.0f;
@@ -275,6 +301,39 @@ float density_row_height(const UiAppState& state) noexcept;
 void release_inactive_page_caches(UiAppState& state, const std::string& active_page_id);
 void trim_process_memory(UiAppState& state, bool deep_tray_release);
 void toggle_perf_summary_view(UiAppState& state, int mode);
+
+// Shared Win11-style vector waveform renderer (defined in page_performance.cpp)
+inline constexpr uint32_t kPerfCpuColor  = 0x117DBB;
+inline constexpr uint32_t kPerfMemColor  = 0x8B12AE;
+inline constexpr uint32_t kPerfDiskColor = 0x4D9A06;
+inline constexpr uint32_t kPerfNetColor  = 0xA74F01;
+inline constexpr uint32_t kPerfGpuColor  = 0x9B4DCA;
+
+struct WaveformSeries {
+    std::vector<float> vals;
+    uint32_t rgb{kPerfCpuColor};
+    float stroke_w{1.3f};
+    bool fill_area{true};
+    bool dashed{false};
+};
+
+void draw_win11_waveform(
+    ktui::PaintContext& ctx,
+    ktui::Rect box,
+    const std::vector<WaveformSeries>& series_list,
+    float max_val,
+    uint32_t accent_rgb,
+    bool is_dark,
+    int grid_cols,
+    int grid_rows,
+    float stream_phase = 0.0f);
+
+// Per-process live monitoring lifecycle & page builder
+void start_monitoring_process(UiAppState& state, uint32_t pid);
+void stop_monitoring_process(UiAppState& state, uint32_t pid);
+bool is_process_monitored(const UiAppState& state, uint32_t pid) noexcept;
+void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap);
+ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid);
 
 // Page builders
 ktui::WidgetPtr build_processes_page(UiAppState& state);

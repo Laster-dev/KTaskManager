@@ -234,3 +234,13 @@
 {"Service Host", {"服务主机", "服務主機", "サービス ホスト", "서비스 호스트", "Hôte de service", "Diensthost", "Host de servicio"}},
 {"System Interrupts", {"系统中断", "系統中斷", "システム割り込み", "시스템 인터럽트", "Interruptions système", "Systemunterbrechungen", "Interrupciones del sistema"}},
 {"Temporary Process", {"临时进程", "暫存處理程序", "一時プロセス", "임시 프로세스", "Processus temporaire", "Temporärer Prozess", "Proceso temporal"}},
+
+// 单进程实时监控页
+{"Monitor process", {"监控进程", "監控處理程序", "プロセスを監視", "프로세스 모니터링", "Surveiller le processus", "Prozess überwachen", "Supervisar proceso"}},
+{"Open process monitor", {"打开进程监控", "開啟處理程序監控", "プロセス監視を開く", "프로세스 모니터 열기", "Ouvrir le moniteur de processus", "Prozessmonitor öffnen", "Abrir monitor de proceso"}},
+{"Close monitoring", {"关闭监控", "關閉監控", "監視を閉じる", "모니터링 닫기", "Fermer la surveillance", "Überwachung schließen", "Cerrar supervisión"}},
+{"The monitored process has exited.", {"被监控的进程已退出。", "監控的處理程序已結束。", "監視対象のプロセスは終了しました。", "모니터링 중인 프로세스가 종료되었습니다.", "Le processus surveillé s'est terminé.", "Der überwachte Prozess wurde beendet.", "El proceso supervisado ha finalizado."}},
+{"Memory usage (Private / Working set)", {"内存使用量 (专用 / 工作集)", "記憶體使用量 (專用 / 工作集)", "メモリ使用量 (プライベート / ワーキング セット)", "메모리 사용량(개인 / 작업 집합)", "Utilisation mémoire (Privée / Plage de travail)", "Speichernutzung (Privat / Arbeitssatz)", "Uso de memoria (Privado / Espacio de trabajo)"}},
+{"I/O throughput (Read / Write)", {"I/O 吞吐量 (读取 / 写入)", "I/O 輸送量 (讀取 / 寫入)", "I/O スループット (読み取り / 書き込み)", "I/O 처리량(읽기 / 쓰기)", "Débit E/S (Lecture / Écriture)", "E/A-Durchsatz (Lesen / Schreiben)", "Rendimiento de E/S (Lectura / Escritura)"}},
+{"Network throughput (Receive / Send)", {"网络吞吐量 (接收 / 发送)", "網路輸送量 (接收 / 傳送)", "ネットワーク スループット (受信 / 送信)", "네트워크 처리량(수신 / 송신)", "Débit réseau (Réception / Envoi)", "Netzwerkdurchsatz (Empfangen / Senden)", "Rendimiento de red (Recepción / Envío)"}},
+{"Total network", {"总网络吞吐", "總網路輸送量", "ネットワーク合計", "총 네트워크", "Réseau total", "Gesamtes Netzwerk", "Red total"}},

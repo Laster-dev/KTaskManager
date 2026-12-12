@@ -30,13 +30,7 @@ constexpr uint32_t kBatteryColor = 0x52B748;
 
 // Zero-atlas native GPU vector waveform renderer (1:1 Win11 Task Manager style):
 // Zero m_plot_rgba bitmaps, zero m_color_atlas uploads — keeps D3D11 memory glued to baseline!
-struct VectorSeries {
-    std::vector<float> vals;
-    uint32_t rgb{kCpuColor};
-    float stroke_w{1.3f};
-    bool fill_area{true};
-    bool dashed{false};
-};
+using VectorSeries = WaveformSeries;
 
 void draw_dashed_line_seg(ktui::PaintContext& ctx, ktui::PointF p0, ktui::PointF p1,
                           ktui::Color color, float stroke_w, float& dash_acc,
@@ -65,16 +59,18 @@ void draw_dashed_line_seg(ktui::PaintContext& ctx, ktui::PointF p0, ktui::PointF
     }
 }
 
+} // namespace
+
 void draw_win11_waveform(
     ktui::PaintContext& ctx,
     ktui::Rect box,
-    const std::vector<VectorSeries>& series_list,
+    const std::vector<WaveformSeries>& series_list,
     float max_val,
     uint32_t accent_rgb,
     bool is_dark,
     int grid_cols,
     int grid_rows,
-    float stream_phase = 0.0f) {
+    float stream_phase) {
     if (box.width() < 6.0f || box.height() < 6.0f) return;
     if (max_val <= 0.0001f) max_val = 100.0f;
 
@@ -233,6 +229,8 @@ void draw_win11_waveform(
     ctx.pop_clip();
     ctx.draw_rect(box, border_c, 0.0f, 1.0f);
 }
+
+namespace {
 
 ktui::MenuFlyoutItem make_update_speed_submenu(UiAppState& state) {
     const int sp = state.update_speed_idx.get();

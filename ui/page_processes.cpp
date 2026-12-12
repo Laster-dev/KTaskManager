@@ -1254,6 +1254,10 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             }
 
             items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(ktui::MenuFlyoutItem(
+                    is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
+                .svg(menu_icons::kChart)
+                .on_click([&state, pid]() { start_monitoring_process(state, pid); }));
             items.push_back(ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                 .svg(menu_icons::kInspector)
                 .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));

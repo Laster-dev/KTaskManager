@@ -179,6 +179,7 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         ui/ui_state.cpp
         ui/page_processes.cpp
         ui/page_performance.cpp
+        ui/page_process_monitor.cpp
         ui/page_details.cpp
         ui/page_tabs.cpp
         ui/page_connections.cpp
@@ -205,6 +206,7 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         ui/ui_state.cpp
         ui/page_processes.cpp
         ui/page_performance.cpp
+        ui/page_process_monitor.cpp
         ui/page_details.cpp
         ui/page_tabs.cpp
         ui/page_connections.cpp
