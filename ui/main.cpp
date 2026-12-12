@@ -185,8 +185,17 @@ int main(int argc, char** argv) {
         app.dispatcher().post_task([state, snap, tray]() {
             if (!state->in_tray_background) {
                 state->snapshot = snap;
-                state->last_sample_time = std::chrono::steady_clock::now();
-                state->chart_scroll_phase.set(0.0f);
+                const auto now = std::chrono::steady_clock::now();
+                // 实测本次间隔，滑入时长就取它：滑到 0 的同时下一帧到达，曲线匀速不停顿。
+                const float dt = std::chrono::duration<float>(now - state->last_sample_time).count();
+                if (dt > 0.05f && dt < 5.0f) {
+                    state->last_sample_period = dt;
+                }
+                state->last_sample_time = now;
+                // 新样本到达的这一帧就用位移 1（新样本在右边界外），画面与上一帧完全一致，
+                // 再由 pacer 在一个采样间隔内滑到 0。若这里写 0，曲线会先跳一格再滑回来，看起来就是抖一下。
+                state->chart_scroll_phase.set(
+                    ktui::MotionSettings::animations_enabled() ? 1.0f : 0.0f);
                 state->rev.set(state->rev.get() + 1);
             }
             if (snap) {
@@ -696,7 +705,8 @@ int main(int argc, char** argv) {
         });
     }
 
-    // 24 FPS scroll-phase pacer active ONLY while viewing the Performance page (eliminates 144Hz GPU spin!)
+    // 60 FPS 平滑滚动节拍：只在性能页、且开启动画时运行。
+    // 动画开 = 曲线每秒平滑左移一格；动画关 = phase 恒为 0，新样本到达时一次跳一格。
     auto scroll_running = std::make_shared<std::atomic<bool>>(true);
     auto scroll_pending = std::make_shared<std::atomic<bool>>(false);
     std::thread scroll_thread([state, &app, on_perf_page, scroll_running, scroll_pending]() {
@@ -706,7 +716,7 @@ int main(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(42)); // ~24 FPS
+            std::this_thread::sleep_for(std::chrono::milliseconds(16)); // ~60 FPS
             if (!scroll_running->load(std::memory_order_relaxed) ||
                 !on_perf_page->load(std::memory_order_relaxed) ||
                 !ktui::MotionSettings::animations_enabled()) {
@@ -724,10 +734,18 @@ int main(int argc, char** argv) {
                     const int sp = state->update_speed_idx.get();
                     if (sp == 3) return; // Paused
                     const float interval = (sp == 0) ? 0.5f : ((sp == 2) ? 2.0f : 1.0f);
+                    // 滑入时长 = 一个采样间隔（实测优先，限制在标称值的 0.5~2 倍之间），
+                    // 所以曲线在整段间隔里匀速走完一格，走到位时下一个样本正好到达，不会走走停停。
+                    const float slide =
+                        std::clamp(state->last_sample_period, interval * 0.5f, interval * 2.0f);
                     const auto now = std::chrono::steady_clock::now();
                     const float elapsed = std::chrono::duration<float>(now - state->last_sample_time).count();
-                    const float phase = std::clamp(elapsed / interval, 0.0f, 0.999f);
-                    state->chart_scroll_phase.set(phase);
+                    const float t = std::clamp(elapsed / slide, 0.0f, 1.0f);
+                    // 位移(单位:格) 1 -> 0，线性 => 速度恒定。
+                    const float lead = 1.0f - t;
+                    if (std::abs(state->chart_scroll_phase.get() - lead) > 1e-4f) {
+                        state->chart_scroll_phase.set(lead);
+                    }
                 });
             }
         }

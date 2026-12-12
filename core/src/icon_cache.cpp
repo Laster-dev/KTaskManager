@@ -1,6 +1,7 @@
 #include "ktm/icon_cache.hpp"
 #include "ktm/win_utils.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -20,6 +21,108 @@ namespace ktm {
 
 namespace {
 
+void box_scale_straight_rgba(RgbaImage& img, int target_dim) {
+    if (target_dim <= 0 ||
+        (img.width == static_cast<uint32_t>(target_dim) && img.height == static_cast<uint32_t>(target_dim))) {
+        return;
+    }
+    const int sw = static_cast<int>(img.width);
+    const int sh = static_cast<int>(img.height);
+    if (sw <= 0 || sh <= 0) return;
+
+    std::vector<uint8_t> out(static_cast<std::size_t>(target_dim) * static_cast<std::size_t>(target_dim) * 4, 0);
+    for (int dy = 0; dy < target_dim; ++dy) {
+        const int sy0 = dy * sh / target_dim;
+        const int sy1 = std::max(sy0 + 1, (dy + 1) * sh / target_dim);
+        for (int dx = 0; dx < target_dim; ++dx) {
+            const int sx0 = dx * sw / target_dim;
+            const int sx1 = std::max(sx0 + 1, (dx + 1) * sw / target_dim);
+            uint64_t r = 0, g = 0, b = 0, a = 0;
+            uint32_t n = 0;
+            for (int sy = sy0; sy < sy1 && sy < sh; ++sy) {
+                for (int sx = sx0; sx < sx1 && sx < sw; ++sx) {
+                    const std::size_t si = (static_cast<std::size_t>(sy) * sw + sx) * 4;
+                    const uint32_t sa = img.pixels[si + 3];
+                    r += static_cast<uint64_t>(img.pixels[si + 0]) * sa;
+                    g += static_cast<uint64_t>(img.pixels[si + 1]) * sa;
+                    b += static_cast<uint64_t>(img.pixels[si + 2]) * sa;
+                    a += sa;
+                    ++n;
+                }
+            }
+            if (n == 0 || a == 0) continue;
+            const std::size_t di = (static_cast<std::size_t>(dy) * target_dim + dx) * 4;
+            out[di + 0] = static_cast<uint8_t>(r / a);
+            out[di + 1] = static_cast<uint8_t>(g / a);
+            out[di + 2] = static_cast<uint8_t>(b / a);
+            out[di + 3] = static_cast<uint8_t>(a / n);
+        }
+    }
+    img.width = static_cast<uint32_t>(target_dim);
+    img.height = static_cast<uint32_t>(target_dim);
+    img.pixels = std::move(out);
+}
+
+// Reads the icon's own 32bpp color bitmap. The DIB keeps the straight
+// (non-premultiplied) alpha of the icon resource, which is what the shell image list
+// and the original Task Manager draw. Rasterizing with DrawIconEx instead composites the
+// icon onto the (black) destination, so every semi-transparent edge pixel is pre-multiplied
+// and turns into a dark rim once the RGBA is blended again.
+RgbaImagePtr icon_bitmap_to_rgba(HBITMAP hbm, int target_dim) {
+    if (!hbm) return nullptr;
+    BITMAP bm{};
+    if (::GetObjectW(hbm, sizeof(bm), &bm) == 0) return nullptr;
+    if (bm.bmBitsPixel != 32 || bm.bmWidth <= 0 || bm.bmHeight <= 0 ||
+        bm.bmWidth > 512 || bm.bmHeight > 512) {
+        return nullptr;
+    }
+
+    HDC screen_dc = ::GetDC(nullptr);
+    if (!screen_dc) return nullptr;
+    HDC mem_dc = ::CreateCompatibleDC(screen_dc);
+    if (!mem_dc) {
+        ::ReleaseDC(nullptr, screen_dc);
+        return nullptr;
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = bm.bmWidth;
+    bmi.bmiHeader.biHeight = -bm.bmHeight; // Top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    std::vector<uint8_t> bgra(static_cast<std::size_t>(bm.bmWidth) * static_cast<std::size_t>(bm.bmHeight) * 4);
+    const int rows = ::GetDIBits(mem_dc, hbm, 0, static_cast<UINT>(bm.bmHeight), bgra.data(), &bmi, DIB_RGB_COLORS);
+    ::DeleteDC(mem_dc);
+    ::ReleaseDC(nullptr, screen_dc);
+    if (rows != bm.bmHeight) return nullptr;
+
+    const std::size_t pixel_count = static_cast<std::size_t>(bm.bmWidth) * static_cast<std::size_t>(bm.bmHeight);
+    bool has_alpha = false;
+    for (std::size_t i = 0; i < pixel_count; ++i) {
+        if (bgra[i * 4 + 3] != 0) {
+            has_alpha = true;
+            break;
+        }
+    }
+    if (!has_alpha) return nullptr; // Legacy icon without alpha: use the mask path below.
+
+    auto img = std::make_shared<RgbaImage>();
+    img->width = static_cast<uint32_t>(bm.bmWidth);
+    img->height = static_cast<uint32_t>(bm.bmHeight);
+    img->pixels.resize(pixel_count * 4);
+    for (std::size_t i = 0; i < pixel_count; ++i) {
+        img->pixels[i * 4 + 0] = bgra[i * 4 + 2];
+        img->pixels[i * 4 + 1] = bgra[i * 4 + 1];
+        img->pixels[i * 4 + 2] = bgra[i * 4 + 0];
+        img->pixels[i * 4 + 3] = bgra[i * 4 + 3];
+    }
+    box_scale_straight_rgba(*img, target_dim);
+    return img;
+}
+
 RgbaImagePtr hicon_to_rgba(HICON hicon, int target_dim = 0) {
     if (!hicon) {
         return nullptr;
@@ -28,6 +131,14 @@ RgbaImagePtr hicon_to_rgba(HICON hicon, int target_dim = 0) {
     ICONINFO icon_info{};
     if (!::GetIconInfo(hicon, &icon_info)) {
         return nullptr;
+    }
+
+    if (icon_info.hbmColor) {
+        if (auto img = icon_bitmap_to_rgba(icon_info.hbmColor, target_dim)) {
+            ::DeleteObject(icon_info.hbmColor);
+            if (icon_info.hbmMask) ::DeleteObject(icon_info.hbmMask);
+            return img;
+        }
     }
 
     BITMAP bm{};

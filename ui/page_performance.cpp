@@ -105,104 +105,128 @@ void draw_win11_waveform(
         }
     }
 
-    const float phase = std::clamp(stream_phase, 0.0f, 0.999f);
+    const float lead = std::clamp(stream_phase, 0.0f, 1.0f);
+    const float usable_h = std::max(1.0f, plot.height() - 1.5f);
+    const float rs = std::max(1.0f, ctx.render_scale());
+    const float inv_rs = 1.0f / rs;
+    constexpr float kShiftStepPx = 0.5f;
+
+    // 统一几何计算：n >= 3 时用 n - 2 作为可视区间分母，左右各留 1 格缓冲，
+    // 确保 stream_phase 在 [0, 1] 任意位置时，左、右边界都始终被线段完整覆盖。
+    struct SeriesGeom {
+        float dx = 0.0f;
+        float inv_dx = 0.0f;
+        float shift = 0.0f;
+    };
+    auto calc_geom = [&](size_t n) -> SeriesGeom {
+        const float denom = (n >= 3) ? static_cast<float>(n - 2) : 1.0f;
+        const float dx = plot.width() / denom;
+        const float inv_dx = (dx > 1e-4f) ? (1.0f / dx) : 0.0f;
+        const float shift = std::round(lead * dx * rs / kShiftStepPx) * kShiftStepPx * inv_rs;
+        return SeriesGeom{dx, inv_dx, shift};
+    };
+
+    // Pass 1: 先绘制所有序列的面积填充，避免后画的半透明填充遮挡先画的折线
+    const int32_t px_min = static_cast<int32_t>(std::floor(plot.min_x * rs));
+    const int32_t px_max = static_cast<int32_t>(std::ceil(plot.max_x * rs));
+    const int32_t total_px = std::max<int32_t>(1, px_max - px_min);
+
+    for (const auto& s : series_list) {
+        const size_t n = s.vals.size();
+        if (n < 2 || !s.fill_area) continue;
+
+        const SeriesGeom g = calc_geom(n);
+        const ktui::Color fill_c = color_hex(s.rgb, is_dark ? 0.22f : 0.16f);
+        // 提高宽屏采样上限，并限制步长不超过半个样本间距，消除陡坡处的明显阶梯锯齿
+        const int32_t max_step_by_dx = std::max<int32_t>(1, static_cast<int32_t>(g.dx * rs * 0.5f));
+        const int32_t step_px = std::min<int32_t>(std::max<int32_t>(1, total_px / 360), max_step_by_dx);
+
+        auto eval_y_at = [&](float x) -> float {
+            // 与 pt_at(i).x = plot.max_x - (n - 1 - i) * dx + shift 严格互为逆映射
+            const float fidx = static_cast<float>(n - 1) - (plot.max_x + g.shift - x) * g.inv_dx;
+            if (fidx <= 0.0f) {
+                const float v0 = std::clamp(s.vals.front() / max_val, 0.0f, 1.0f);
+                return plot.max_y - v0 * usable_h - 0.5f;
+            }
+            if (fidx >= static_cast<float>(n - 1)) {
+                const float vn = std::clamp(s.vals.back() / max_val, 0.0f, 1.0f);
+                return plot.max_y - vn * usable_h - 0.5f;
+            }
+            const size_t i0 = static_cast<size_t>(fidx);
+            const float frac = fidx - static_cast<float>(i0);
+            const float v = std::clamp((s.vals[i0] + (s.vals[i0 + 1] - s.vals[i0]) * frac) / max_val, 0.0f, 1.0f);
+            return plot.max_y - v * usable_h - 0.5f;
+        };
+
+        bool run_active = false;
+        int32_t run_x0 = px_min;
+        int32_t run_x1 = px_min;
+        float run_y = plot.max_y;
+
+        auto flush_run = [&]() {
+            if (!run_active || run_x1 <= run_x0) return;
+            const float fh = plot.max_y - run_y;
+            if (fh > 0.5f) {
+                const float lx0 = static_cast<float>(run_x0) * inv_rs;
+                const float lx1 = static_cast<float>(run_x1) * inv_rs;
+                ctx.draw_rect(ktui::Rect::from_xywh(lx0, run_y, lx1 - lx0, fh), fill_c, 0.0f, 0.0f);
+            }
+            run_active = false;
+        };
+
+        for (int32_t cx = px_min; cx < px_max; cx += step_px) {
+            const int32_t nx = std::min<int32_t>(px_max, cx + step_px);
+            const float mid_x = (static_cast<float>(cx + nx) * 0.5f) * inv_rs;
+            const float sy = std::round(eval_y_at(mid_x) * rs) * inv_rs;
+            if (plot.max_y - sy <= 0.5f) {
+                flush_run();
+                continue;
+            }
+            if (run_active && std::abs(sy - run_y) < (0.5f * inv_rs)) {
+                run_x1 = nx;
+            } else {
+                flush_run();
+                run_active = true;
+                run_x0 = cx;
+                run_x1 = nx;
+                run_y = sy;
+            }
+        }
+        flush_run();
+    }
+
+    // Pass 2: 统一绘制所有序列的折线，确保线条始终在最顶层
+    constexpr float kDashPeriod = 5.0f + 3.5f; // draw_dashed_line_seg 默认 dash 5 / gap 3.5
     for (const auto& s : series_list) {
         const size_t n = s.vals.size();
         if (n < 2) continue;
-        // 固定几何：最新样本恒在右边缘，整条曲线随 phase 向左平移一格。
-        // 旧写法在 phase > 0.001 时切换 n-1 / n-2 两套分母，每来一个新样本曲线就整体左右跳一格。
-        const float denom = static_cast<float>(n - 1);
-        const float dx = plot.width() / std::max(1.0f, denom);
-        const float usable_h = std::max(1.0f, plot.height() - 1.5f);
+
+        const SeriesGeom g = calc_geom(n);
+        const ktui::Color line_c = color_hex(s.rgb, 0.95f);
+        // 留足线宽与抗锯齿余量；仅当整条线段完全离开左右边界时才剔除
+        const float cull_margin = std::max(4.0f, s.stroke_w * 2.0f);
 
         auto pt_at = [&](size_t i) -> ktui::PointF {
             const float v = std::clamp(s.vals[i] / max_val, 0.0f, 1.0f);
-            const float x = plot.max_x - (static_cast<float>(n - 1 - i) + phase) * dx;
+            const float x = plot.max_x - static_cast<float>(n - 1 - i) * g.dx + g.shift;
             const float y = plot.max_y - v * usable_h - 0.5f;
             return ktui::PointF{x, y};
         };
 
-        if (s.fill_area) {
-            const ktui::Color fill_c = color_hex(s.rgb, is_dark ? 0.22f : 0.16f);
-            // Sample on a stationary physical-pixel-snapped column grid (zero overlap, zero gaps, zero shimmer)
-            // and merge consecutive equal-height columns (e.g., flat Memory line -> 1 single draw_rect!).
-            const float rs = std::max(1.0f, ctx.render_scale());
-            const float inv_rs = 1.0f / rs;
-            const int32_t px_min = static_cast<int32_t>(std::floor(plot.min_x * rs));
-            const int32_t px_max = static_cast<int32_t>(std::ceil(plot.max_x * rs));
-            const int32_t total_px = std::max<int32_t>(1, px_max - px_min);
-            const int32_t step_px = std::max<int32_t>(1, total_px / 180);
-            const float inv_dx = (dx > 1e-4f) ? (1.0f / dx) : 0.0f;
-
-            auto eval_y_at = [&](float x) -> float {
-                const float fidx = (x - plot.min_x) * inv_dx - phase;
-                if (fidx <= 0.0f) {
-                    const float v0 = std::clamp(s.vals.front() / max_val, 0.0f, 1.0f);
-                    return plot.max_y - v0 * usable_h - 0.5f;
-                }
-                const size_t i0 = static_cast<size_t>(fidx);
-                if (i0 + 1 >= n) {
-                    const float vn = std::clamp(s.vals.back() / max_val, 0.0f, 1.0f);
-                    return plot.max_y - vn * usable_h - 0.5f;
-                }
-                const float frac = fidx - static_cast<float>(i0);
-                const float v = std::clamp((s.vals[i0] + (s.vals[i0 + 1] - s.vals[i0]) * frac) / max_val, 0.0f, 1.0f);
-                return plot.max_y - v * usable_h - 0.5f;
-            };
-
-            bool run_active = false;
-            int32_t run_x0 = px_min;
-            int32_t run_x1 = px_min;
-            float run_y = plot.max_y;
-
-            auto flush_run = [&]() {
-                if (!run_active || run_x1 <= run_x0) return;
-                const float fh = plot.max_y - run_y;
-                if (fh > 0.5f) {
-                    const float lx0 = static_cast<float>(run_x0) * inv_rs;
-                    const float lx1 = static_cast<float>(run_x1) * inv_rs;
-                    ctx.draw_rect(ktui::Rect::from_xywh(lx0, run_y, lx1 - lx0, fh), fill_c, 0.0f, 0.0f);
-                }
-                run_active = false;
-            };
-
-            for (int32_t cx = px_min; cx < px_max; cx += step_px) {
-                const int32_t nx = std::min<int32_t>(px_max, cx + step_px);
-                const float mid_x = (static_cast<float>(cx + nx) * 0.5f) * inv_rs;
-                const float sy = std::round(eval_y_at(mid_x) * rs) * inv_rs;
-                if (plot.max_y - sy <= 0.5f) {
-                    flush_run();
-                    continue;
-                }
-                if (run_active && std::abs(sy - run_y) < (0.5f * inv_rs)) {
-                    run_x1 = nx;
-                } else {
-                    flush_run();
-                    run_active = true;
-                    run_x0 = cx;
-                    run_x1 = nx;
-                    run_y = sy;
-                }
-            }
-            flush_run();
-        }
-
-        const ktui::Color line_c = color_hex(s.rgb, 0.95f);
-        float dash_acc = 0.0f;
         for (size_t i = 0; i + 1 < n; ++i) {
             const ktui::PointF p0 = pt_at(i);
             const ktui::PointF p1 = pt_at(i + 1);
-            if (p1.x < plot.min_x - 2.0f || p0.x > plot.max_x + 2.0f) continue;
+            // p0.x <= p1.x：只有右端点 p1 完全出左界，或左端点 p0 完全出右界才丢弃
+            if (p1.x < plot.min_x - cull_margin || p0.x > plot.max_x + cull_margin) continue;
+
             if (s.dashed) {
-                draw_dashed_line_seg(ctx, p0, p1, line_c, s.stroke_w, dash_acc);
+                // 对负数取正余数，防止 p0.x 刚出左边界时 dash_phase 被钳死到 0 引起跳变
+                float raw_phase = std::fmod(p0.x - plot.min_x, kDashPeriod);
+                float dash_phase = (raw_phase < 0.0f) ? (raw_phase + kDashPeriod) : raw_phase;
+                draw_dashed_line_seg(ctx, p0, p1, line_c, s.stroke_w, dash_phase);
             } else {
                 ctx.draw_line(p0, p1, line_c, s.stroke_w);
             }
-        }
-        // 补平右边缘：新样本还没进来时用最后一个值横向延伸，避免曲线右端留缺口
-        const ktui::PointF tail = pt_at(n - 1);
-        if (tail.x < plot.max_x - 0.5f) {
-            ctx.draw_line(tail, ktui::PointF{plot.max_x, tail.y}, line_c, s.stroke_w);
         }
     }
 

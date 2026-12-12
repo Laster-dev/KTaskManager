@@ -52,6 +52,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
 
     ktm::SnapshotPtr snapshot;
     std::chrono::steady_clock::time_point last_sample_time = std::chrono::steady_clock::now();
+    float last_sample_period = 1.0f; // 上一帧到这一帧的实测采样间隔（秒），图表滑入用它做时长
     ktui::State<uint64_t> rev{0};
     ktui::State<std::string> nav_selected{"processes"};
     std::string last_real_nav_id{"processes"};

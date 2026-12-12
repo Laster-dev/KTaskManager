@@ -31,48 +31,6 @@
 #include <cstddef>
 #include <type_traits>
 
-// 平台原生直接绘制字体开关：
-// Windows (DirectWrite + Direct2D) 与 Web (Canvas2D) 默认启用，编译期裁剪内置字形图集与 Gamma 混合方案；
-// 如需强制走内置方案，在编译时定义 KERNETILE_FORCE_BUILTIN_TEXT=1 (或 KERNETILE_NATIVE_DIRECT_TEXT=0)。
-#if defined(KERNETILE_FORCE_BUILTIN_TEXT) && KERNETILE_FORCE_BUILTIN_TEXT
-#  undef KERNETILE_NATIVE_DIRECT_TEXT
-#  define KERNETILE_NATIVE_DIRECT_TEXT 0
-#elif !defined(KERNETILE_NATIVE_DIRECT_TEXT)
-#  if defined(_WIN32) || defined(__EMSCRIPTEN__)
-#    define KERNETILE_NATIVE_DIRECT_TEXT 1
-#  else
-#    define KERNETILE_NATIVE_DIRECT_TEXT 0
-#  endif
-#endif
-
-// 平台原生 SVG 渲染开关：
-// Windows (Direct2D ID2D1DeviceContext5 原生 SVG) 与 Web (浏览器原生 Canvas2D/Path2D) 默认启用，编译期裁剪内置 NanoSVG；
-// 如需强制走内置 NanoSVG，在编译时定义 KERNETILE_FORCE_BUILTIN_SVG=1 (或 KERNETILE_NATIVE_SVG=0)。
-#if defined(KERNETILE_FORCE_BUILTIN_SVG) && KERNETILE_FORCE_BUILTIN_SVG
-#  undef KERNETILE_NATIVE_SVG
-#  define KERNETILE_NATIVE_SVG 0
-#elif !defined(KERNETILE_NATIVE_SVG)
-#  if defined(_WIN32) || defined(__EMSCRIPTEN__)
-#    define KERNETILE_NATIVE_SVG 1
-#  else
-#    define KERNETILE_NATIVE_SVG 0
-#  endif
-#endif
-
-// 平台原生图片解码开关：
-// Windows 默认使用原生 WIC (Windows Imaging Component)，编译期裁剪内置 stb_image.h (278 KB)；
-// 如需强制走内置 stb_image，在编译时定义 KERNETILE_FORCE_BUILTIN_IMAGE=1 (或 KERNETILE_NATIVE_IMAGE=0)。
-#if defined(KERNETILE_FORCE_BUILTIN_IMAGE) && KERNETILE_FORCE_BUILTIN_IMAGE
-#  undef KERNETILE_NATIVE_IMAGE
-#  define KERNETILE_NATIVE_IMAGE 0
-#elif !defined(KERNETILE_NATIVE_IMAGE)
-#  if defined(_WIN32)
-#    define KERNETILE_NATIVE_IMAGE 1
-#  else
-#    define KERNETILE_NATIVE_IMAGE 0
-#  endif
-#endif
-
 namespace kernetile::core {
 
 // KerneTile 引擎版本常量 (与 CMakeLists.txt 保持一致)
@@ -1475,67 +1433,6 @@ std::vector<size_t> grapheme_boundaries(std::string_view text);
 } // namespace kernetile::text
 // ===== END core/include/kernetile/text/font_engine.hpp =====
 
-#if KERNETILE_NATIVE_DIRECT_TEXT
-// ===== BEGIN core/include/kernetile/text/native_text_cmd.hpp =====
-
-#include <cstdint>
-#include <span>
-#include <string>
-
-namespace kernetile::text {
-
-// 平台原生直绘文本命令 (Windows DirectWrite/Direct2D & Web Canvas2D)
-// 取代内置字形图集切分与 Shader Gamma 补偿，直接使用操作系统/浏览器原生文本渲染管线绘制。
-struct NativeTextCommand {
-    std::string text;
-    std::string font_family;
-    float x_px{0.0f};            // 物理像素起始 X
-    float y_px{0.0f};            // 物理像素起始 Y (顶边，与 IDWriteTextLayout::Draw 原点一致)
-    float font_size_px{14.0f};   // 物理像素字号 (font_size * render_scale)
-    math::Color color{};         // 直通 sRGB 颜色 (非预乘)
-    uint16_t font_weight{400};
-    bool italic{false};
-    bool tabular_nums{false};
-    bool has_clip{false};
-    math::Rect clip_px{};        // 预先合并后的物理像素裁剪矩形
-    math::Rect bounds_px{};      // 文本外接包围盒 (用于脏区判定、裁剪与 Z-order 遮挡检测)
-    uint32_t prim_order{0};      // 录制时的 UI 图元序号，用于维护正确的 Z-order 遮挡
-};
-
-// Z-order 分层切片：每层先绘制 [prim_begin, prim_end) 的 UI 图元，再原生绘制 [text_begin, text_end) 的文字
-struct NativeTextLayer {
-    uint32_t prim_begin{0};
-    uint32_t prim_end{0};
-    uint32_t text_begin{0};
-    uint32_t text_end{0};
-};
-
-#if KERNETILE_NATIVE_DIRECT_TEXT
-// CPU 帧缓冲原生直绘入口：将与 dirty_clip_px 相交的文本命令直接用平台原生引擎绘制到 BGRA8/RGBA8 像素缓冲
-void draw_native_text_to_buffer(
-    uint8_t* pixels,
-    uint32_t width,
-    uint32_t height,
-    bool is_bgra8,
-    std::span<const NativeTextCommand> cmds,
-    const math::Rect* dirty_clip_px = nullptr);
-
-#if defined(_WIN32)
-// Windows GPU 原生直绘入口：通过 Direct2D + DirectWrite 直接绘制到 DX11 / D3D11On12 的 IDXGISurface
-bool draw_native_text_to_dxgi_surface(
-    void* dxgi_surface,
-    uint32_t width,
-    uint32_t height,
-    std::span<const NativeTextCommand> cmds);
-// 切离 CPU 后端时释放 CPU 专用 Direct2D DIBSection 暂存缓冲
-void release_cpu_native_text_scratch();
-#endif
-#endif
-
-} // namespace kernetile::text
-// ===== END core/include/kernetile/text/native_text_cmd.hpp =====
-
-#else
 // ===== BEGIN core/include/kernetile/text/text_streamer.hpp =====
 
 #include <unordered_map>
@@ -1706,8 +1603,9 @@ public:
                     prim.color_g = color.g * color.a;
                     prim.color_b = color.b * color.a;
                     prim.color_a = color.a;
-                    // 在未使用的 border_width 槽位传入物理字号 (供光栅器按字号自适应光渗补偿)
-                    prim.border_width = raster_size;
+                    // 在未使用的 border_width 槽位传入逻辑字号 (供光栅器按感知字号自适应光渗补偿)；
+                    // 不能传 raster_size：高 DPI / App 缩放会把物理字号推到 28px 以上，导致浅色模式补偿完全失效
+                    prim.border_width = font_size;
                     prim.flags = static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph) |
                         (enable_stem_darkening ? static_cast<uint16_t>(core::PrimitiveFlags::StemDarkening) : 0u);
                 }
@@ -1749,7 +1647,6 @@ private:
 } // namespace kernetile::text
 // ===== END core/include/kernetile/text/text_streamer.hpp =====
 
-#endif
 // ===== BEGIN core/include/kernetile/fx/clip_stack.hpp =====
 
 #include <vector>
@@ -1861,9 +1758,6 @@ public:
         bool                               enable_font_gamma{true};
         bool                               enable_acrylic_grain{false};
         bool                               output_bgra8{false}; // true 时直接按 BGRA8 字节序写回 (Win32 GDI 零拷贝直出)
-        uint32_t                           min_prim_index{0u};
-        uint32_t                           max_prim_index{UINT32_MAX};
-        bool                               load_dst{false};     // true 时叠加到现有 dst_framebuffer (Z-order 多层交替渲染)
     };
 
     // 执行纯 CPU 瓦片光栅化渲染，写出至 RGBA8 帧缓冲区
@@ -1952,22 +1846,13 @@ struct ExternalD3D9DrawParams {
     bool save_and_restore_state{true};   // 使用 IDirect3DStateBlock9 保存并恢复宿主 D3D9 渲染状态
 };
 
-// Windows / 跨平台渲染后端枚举（支持启动后运行时自由热切换）
-enum class RenderBackend : uint8_t {
-    Auto = 0, // Windows 默认优先 DX11 -> 回退 DX12 -> 回退 CPU (GDI)
-    Cpu  = 1, // 纯 CPU 瓦片光栅化 + 平台呈现 (Windows GDI DIBSection)
-    DX11 = 2, // Windows Direct3D 11 Compute + SwapChain
-    DX12 = 3  // Windows Direct3D 12 Compute + SwapChain
-};
-
 struct RendererConfig {
     uint32_t width{1920};
     uint32_t height{1080};
     uint32_t atlas_size{1024};           // 动态字形/蒙版图集边长 (默认 1024x1024 仅 1MB，溢出自动驱逐；辅助/浮动窗可设为 512)
     uint32_t color_atlas_size{256};      // 彩色 RGBA8 位图图集初始边长 (按需惰性分配，初始 256x256 仅 256KB，超容自动扩容)
-    RenderBackend preferred_backend{RenderBackend::Auto}; // 首选渲染后端 (CPU / DX11 / DX12 / Auto)
-    bool prefer_warp{false};             // 是否优先使用 WARP 软件适配器
-    bool force_cpu_fallback{false};      // 兼容旧配置：为 true 时强制使用 Cpu 后端
+    bool prefer_warp{false};             // 是否优先使用 D3D12 WARP 软件适配器
+    bool force_cpu_fallback{false};      // 是否强制使用纯 CPU 瓦片光栅器
     bool enable_occlusion_culling{true}; // 是否启用前端实心矩形遮挡剔除
     bool enable_dithering{true};         // R1: 是否启用 8-bit IGN 抖动降噪 (默认开启，可手动关闭)
     bool enable_pixel_snapping{true};    // R2: 是否启用分数 DPI 物理像素网格对齐 (默认开启，可手动关闭)
@@ -2271,10 +2156,6 @@ public:
     virtual void set_compute_target(void* window, void* display = nullptr) { (void)window; (void)display; }
     virtual bool compute_ready() const noexcept { return false; }
     virtual bool present_computed_frame(bool force_present = false) { (void)force_present; return false; }
-
-    // 运行时自由切换绘制后端 (CPU | DX11 | DX12 | Auto)，返回切换后是否符合请求目标
-    virtual bool set_render_backend(RenderBackend backend) { (void)backend; return false; }
-    [[nodiscard]] virtual RenderBackend active_render_backend() const noexcept { return RenderBackend::Cpu; }
 
     // 外部 D3D12 Overlay 模式 (用于游戏 Present Hook 或宿主渲染器末段透明叠加，不自建 SwapChain、不调用 Present)
     virtual void set_external_d3d12_target(const ExternalD3D12Target& target) { (void)target; }
@@ -3524,8 +3405,6 @@ public:
                                              uint32_t dirty_w, uint32_t dirty_h) {
         (void)width; (void)height; (void)dirty_x; (void)dirty_y; (void)dirty_w; (void)dirty_h;
     }
-    // 切换至 GPU 后端时释放不再需要的平台 GDI / CPU 原生帧表面，避免闲置内存占用
-    virtual void release_native_surface() {}
     virtual void invalidate() = 0;
     virtual void on_paint_requested(Fn<void()> handler) = 0;
 
@@ -10644,12 +10523,7 @@ public:
     }
 
     // 路径描边光栅化 (基于解析胶囊距离场 SDF，支持任意折线/贝塞尔曲线与圆角端点/连接，零尖刺伪影)
-    // 像素对齐 (Stroke Hinting)：线宽取整为整数物理像素 (>=1)，水平/垂直线段的线心对齐到像素网格
-    // (奇数线宽 -> 像素中心，偶数线宽 -> 像素边界)，消除轴对齐线段跨两行像素各 50% 覆盖导致的
-    // 「横竖线发粗发虚、斜线显细」。phase_x/y 为蒙版最终贴图原点在屏幕物理像素中的小数相位 [0,1)，
-    // 保证对齐的是真实屏幕网格 (蒙版按整数像素原点直接贴图时为 0)。
     [[nodiscard]] PathRasterMask rasterize_stroke(float stroke_width, float scale = 1.0f,
-                                                  float phase_x = 0.0f, float phase_y = 0.0f,
                                                   LineCap cap = LineCap::Round,
                                                   LineJoin join = LineJoin::Round) const {
         (void)cap; (void)join;
@@ -10660,14 +10534,9 @@ public:
         std::vector<Seg> segs;
         float min_x = 1e30f, min_y = 1e30f, max_x = -1e30f, max_y = -1e30f;
 
-        // 物理像素线宽取整为整数像素 (与 PaintContext::snap_stroke_px / draw_line 规则一致)
-        const float w_px = std::max(1.0f, std::round(stroke_width * scale));
-        const bool odd_w = (static_cast<int32_t>(w_px) & 1) != 0;
-        auto snap_coord = [odd_w](float v) noexcept {
-            return odd_w ? (std::floor(v) + 0.5f) : std::round(v);
-        };
-
         auto push_seg = [&](Pt a, Pt b) {
+            a.x *= scale; a.y *= scale;
+            b.x *= scale; b.y *= scale;
             min_x = std::min({min_x, a.x, b.x});
             min_y = std::min({min_y, a.y, b.y});
             max_x = std::max({max_x, a.x, b.x});
@@ -10678,43 +10547,18 @@ public:
             segs.push_back(Seg{a.x, a.y, b.x, b.y, dx, dy, len2 > 1e-8f ? (1.0f / len2) : 0.0f});
         };
 
-        std::vector<Pt> dev;
-        std::vector<uint8_t> snap_flags; // bit0: 吸附 x (参与垂直线段), bit1: 吸附 y (参与水平线段)
         for (const auto& sp : m_subpaths) {
             if (sp.pts.size() < 2) continue;
-            const size_t n = sp.pts.size();
-            dev.resize(n);
-            for (size_t i = 0; i < n; ++i) {
-                dev[i] = Pt{sp.pts[i].x * scale + phase_x, sp.pts[i].y * scale + phase_y};
+            for (size_t i = 1; i < sp.pts.size(); ++i) {
+                push_seg(sp.pts[i - 1], sp.pts[i]);
             }
-            const bool closed = sp.closed && n >= 3;
-            {
-                // 按顶点标记吸附轴：共享顶点统一吸附，保证矩形/折线拐角严格闭合、水平线段吸附后仍保持水平
-                snap_flags.assign(n, 0);
-                const size_t seg_count = closed ? n : n - 1;
-                for (size_t s = 0; s < seg_count; ++s) {
-                    const size_t i0 = s;
-                    const size_t i1 = (s + 1) % n;
-                    const float adx = std::fabs(dev[i1].x - dev[i0].x);
-                    const float ady = std::fabs(dev[i1].y - dev[i0].y);
-                    if (ady <= 1e-3f && adx >= 0.5f) { snap_flags[i0] |= 2u; snap_flags[i1] |= 2u; }
-                    if (adx <= 1e-3f && ady >= 0.5f) { snap_flags[i0] |= 1u; snap_flags[i1] |= 1u; }
-                }
-                for (size_t i = 0; i < n; ++i) {
-                    if (snap_flags[i] & 1u) dev[i].x = snap_coord(dev[i].x);
-                    if (snap_flags[i] & 2u) dev[i].y = snap_coord(dev[i].y);
-                }
-            }
-            for (size_t i = 1; i < n; ++i) {
-                push_seg(dev[i - 1], dev[i]);
-            }
-            if (closed) {
-                push_seg(dev.back(), dev.front());
+            if (sp.closed && sp.pts.size() >= 3) {
+                push_seg(sp.pts.back(), sp.pts.front());
             }
         }
         if (segs.empty()) return out;
 
-        const float half_w = std::max(0.5f, w_px * 0.5f);
+        const float half_w = std::max(0.5f, stroke_width * scale * 0.5f);
         const int32_t pad = static_cast<int32_t>(std::ceil(half_w)) + 2;
         const int32_t ix0 = static_cast<int32_t>(std::floor(min_x)) - pad;
         const int32_t iy0 = static_cast<int32_t>(std::floor(min_y)) - pad;
@@ -11650,19 +11494,8 @@ public:
         const float eff_scale = m_has_transform ? (m_render_scale * m_transform.approx_scale()) : m_render_scale;
         const uint64_t scale_q = static_cast<uint64_t>(std::max(1L, std::lround(eff_scale * 100.0f)));
         const uint64_t sw_q = static_cast<uint64_t>(std::max(1L, std::lround(stroke_width * 100.0f)));
+        const uint64_t cache_key = path.content_hash() ^ (scale_q << 17u) ^ (sw_q << 33u) ^ 0x5041544853ULL;
         const float inv_s = 1.0f / std::max(0.001f, eff_scale);
-
-        // 描边像素对齐 (Stroke Hinting)：线宽取整为物理像素，轴对齐线段线心落在屏幕像素网格上，
-        // 避免整数坐标横线在两行像素上各占 50% 而显得比斜线粗。相位 = 当前偏移在物理像素中的小数部分
-        // (量化到 1/8 px 控制缓存变体数)，蒙版原点因此严格落在整数屏幕像素上，贴图时不再丢弃子像素偏移。
-        const float ox = m_current_offset.x * m_render_scale;
-        const float oy = m_current_offset.y * m_render_scale;
-        const uint32_t ph_qx = static_cast<uint32_t>(std::lround((ox - std::floor(ox)) * 8.0f)) & 7u;
-        const uint32_t ph_qy = static_cast<uint32_t>(std::lround((oy - std::floor(oy)) * 8.0f)) & 7u;
-        const float ph_x = static_cast<float>(ph_qx) * 0.125f;
-        const float ph_y = static_cast<float>(ph_qy) * 0.125f;
-        const uint64_t phase_q = (static_cast<uint64_t>(ph_qx) << 3u) | static_cast<uint64_t>(ph_qy);
-        const uint64_t cache_key = path.content_hash() ^ (scale_q << 17u) ^ (sw_q << 33u) ^ (phase_q << 52u) ^ 0x5041544853ULL;
 
         {
             LightLock lock(path_mask_meta_mutex());
@@ -11672,8 +11505,8 @@ public:
                 if (it != meta_cache.end()) {
                     const auto& m = it->second;
                     Rect dst = Rect::from_xywh(
-                        (static_cast<float>(m.offset_x) - ph_x) * inv_s,
-                        (static_cast<float>(m.offset_y) - ph_y) * inv_s,
+                        static_cast<float>(m.offset_x) * inv_s,
+                        static_cast<float>(m.offset_y) * inv_s,
                         static_cast<float>(m.width) * inv_s,
                         static_cast<float>(m.height) * inv_s);
                     draw_alpha_mask(cache_key, dst, m.width, m.height, nullptr, color);
@@ -11682,7 +11515,7 @@ public:
             }
         }
 
-        auto mask = path.rasterize_stroke(stroke_width, eff_scale, ph_x, ph_y);
+        auto mask = path.rasterize_stroke(stroke_width, eff_scale);
         if (mask.width == 0 || mask.height == 0 || mask.r8_alpha.empty()) return;
         {
             LightLock lock(path_mask_meta_mutex());
@@ -11691,8 +11524,8 @@ public:
             meta_cache[cache_key] = PathMaskMeta{mask.offset_x, mask.offset_y, mask.width, mask.height};
         }
         Rect dst = Rect::from_xywh(
-            (static_cast<float>(mask.offset_x) - ph_x) * inv_s,
-            (static_cast<float>(mask.offset_y) - ph_y) * inv_s,
+            static_cast<float>(mask.offset_x) * inv_s,
+            static_cast<float>(mask.offset_y) * inv_s,
             static_cast<float>(mask.width) * inv_s,
             static_cast<float>(mask.height) * inv_s);
         draw_alpha_mask(cache_key, dst, mask.width, mask.height, mask.r8_alpha.data(), color);
@@ -19064,11 +18897,6 @@ public:
 
     // ==================== 帧渲染与平台事件路由 ====================
     void render_frame(bool force_full_present = false);
-    // 运行时自由切换渲染后端 (CPU | DX11 | DX12 | Auto)，立即生效并触发全帧重绘
-    bool set_render_backend(kernetile::RenderBackend backend);
-    [[nodiscard]] kernetile::RenderBackend active_render_backend() const noexcept {
-        return m_renderer ? m_renderer->active_render_backend() : kernetile::RenderBackend::Cpu;
-    }
     void set_external_d3d12_target(const kernetile::ExternalD3D12Target& target);
     void set_external_d3d11_target(const kernetile::ExternalD3D11Target& target);
     void set_external_d3d9_target(const kernetile::ExternalD3D9Target& target);
@@ -19197,7 +19025,6 @@ private:
     bool m_is_closed{false};
     bool m_pending_close{false};
     bool m_needs_redraw{true};
-    bool m_force_full_present_next{false};
     bool m_compute_was_ready{false};
     std::vector<uint8_t> m_ripple_old_fb;
     std::vector<uint8_t> m_ripple_new_fb;
@@ -30486,6 +30313,7 @@ struct ResolvedMenuFlyoutStyle {
 };
 
 // 右键菜单全局尺寸系数 (1.0 = Fluent 标准: 行高 29px, 字号 13px)
+// 所有几何量按同一系数等比缩放，行高、字号、图标、内边距、分隔线保持一致比例
 struct MenuFlyoutMetrics {
     static constexpr float kMinScale = 0.7f;
     static constexpr float kMaxScale = 2.0f;
@@ -50561,13 +50389,6 @@ public:
 
     [[nodiscard]] const std::string& header() const noexcept { return m_data.header; }
     [[nodiscard]] const std::string& description() const noexcept { return m_data.description; }
-    void set_description(std::string desc) {
-        if (m_data.description != desc) {
-            m_data.description = std::move(desc);
-            mark_needs_layout();
-            mark_needs_paint();
-        }
-    }
     [[nodiscard]] bool is_click_enabled() const noexcept { return m_data.is_click_enabled; }
     [[nodiscard]] bool is_nested() const noexcept { return m_data.is_nested; }
 
