@@ -68,6 +68,9 @@ struct ProcessInfo {
     double disk_read_bytes_per_sec = 0.0;
     double disk_write_bytes_per_sec = 0.0;
     double disk_total_bytes_per_sec = 0.0;
+    // Real disk throughput from ETW DiskIo (pipes and sockets excluded), like the
+    // Task Manager users page. Falls back to disk_total_bytes_per_sec when ETW is off.
+    double disk_io_bytes_per_sec = 0.0;
     uint64_t io_read_bytes = 0;
     uint64_t io_write_bytes = 0;
     uint64_t io_other_bytes = 0;
@@ -327,12 +330,17 @@ struct UserSessionInfo {
     std::string user_name;
     std::string domain;
     std::string client_name;
+    std::string sid;            // Account SID string (S-1-5-21-...), empty when unknown
+    std::string session_name;   // WinStation name (Console, RDP-Tcp#0, ...)
+    std::string avatar_path;    // Account picture file from AccountPicture\Users, empty when none
     UserSessionState state = UserSessionState::Unknown;
 
     double cpu_percent = 0.0;
     uint64_t memory_bytes = 0;
     double disk_bytes_per_sec = 0.0;
     double network_bytes_per_sec = 0.0;
+    double gpu_percent = 0.0;
+    std::string gpu_engine;
     std::vector<uint32_t> process_pids;
 };
 

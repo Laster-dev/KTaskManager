@@ -145,6 +145,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::shared_ptr<RowIconMap> startup_row_icons = std::make_shared<RowIconMap>();
     std::vector<ktm::StartupAppInfo> startup_sorted_items;
     std::shared_ptr<RowIconMap> user_row_icons = std::make_shared<RowIconMap>();
+    std::shared_ptr<RowIconMap> user_row_avatars = std::make_shared<RowIconMap>();
     std::shared_ptr<RowIconMap> service_row_icons = std::make_shared<RowIconMap>();
     std::unordered_set<uint32_t> collapsed_users;
     std::vector<uint32_t> user_row_pids;
@@ -217,13 +218,16 @@ CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path);
 // Non-blocking: returns the cached icon, or the generic app icon while the real one is extracted
 // on IconCache's background worker (for large cold path sets such as App History / SRUM).
 CachedRowIcon resolve_row_icon_async(ktm::IconCache& cache, const std::string& path);
+// Account picture (avatar) for the Users page, keyed by the account picture file path.
+CachedRowIcon resolve_user_avatar(ktm::IconCache& cache, const std::string& path, int pixel_size = 32);
 ktui::DataGridCellMeta efficiency_status_cell_meta(bool is_efficiency_mode);
 
 // Pluggable KTUI v2.3 DataGrid style that draws pre-resolved Windows EXE/App RGBA icons (zero lock/Win32 during paint)
 class RealIconDataGridStyle : public ktui::FluentDataGridStyle {
 public:
-    explicit RealIconDataGridStyle(std::shared_ptr<RowIconMap> icons)
-        : icons_(std::move(icons)) {}
+    explicit RealIconDataGridStyle(std::shared_ptr<RowIconMap> icons,
+                                   std::shared_ptr<RowIconMap> avatars = nullptr)
+        : icons_(std::move(icons)), avatars_(std::move(avatars)) {}
 
     void paint(ktui::PaintContext& ctx,
                ktui::Vec2 size,
@@ -234,6 +238,7 @@ public:
 
 private:
     std::shared_ptr<RowIconMap> icons_;
+    std::shared_ptr<RowIconMap> avatars_; // Optional round account pictures drawn in the icon slot
 };
 
 // Shared interactive dialogs

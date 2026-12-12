@@ -10,6 +10,8 @@ struct ProcessNetworkRate {
     double send_bytes_per_sec = 0.0;
     double recv_bytes_per_sec = 0.0;
     double total_bytes_per_sec = 0.0;
+    // Physical disk bytes/sec from the same kernel logger (DiskIo events).
+    double disk_bytes_per_sec = 0.0;
 };
 
 // Lightweight ETW-based per-process TCP/UDP network throughput monitor.

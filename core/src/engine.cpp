@@ -234,6 +234,20 @@ struct TaskManagerEngine::Impl {
                 cached_groups, process_collector.last_dpc_isr_cpu_percent());
         }
 
+        if (want_procs) {
+            // Users page disk column: real disk bytes from ETW DiskIo (pipes and sockets
+            // excluded), the same thing Task Manager shows. Without ETW, keep the I/O counters.
+            const bool disk_etw = net_monitor.is_active();
+            for (auto& p : cached_procs) {
+                if (!disk_etw) {
+                    p.disk_io_bytes_per_sec = p.disk_total_bytes_per_sec;
+                    continue;
+                }
+                auto it = net_rates.find(p.pid);
+                p.disk_io_bytes_per_sec = (it != net_rates.end()) ? it->second.disk_bytes_per_sec : 0.0;
+            }
+        }
+
         if (has_flag(mask, SampleMask::AppHistory)) {
             app_history_collector.collect(cached_procs, dt_sec, cached_app_history);
         }

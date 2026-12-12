@@ -526,6 +526,11 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
         grid.update_column_summary(3, fmt_percent(perf.memory.utilization_percent, 0));
         grid.update_column_summary(4, fmt_percent(max_disk, 0));
         grid.update_column_summary(5, fmt_percent(net_pct, 0));
+        double max_gpu = 0.0;
+        for (const auto& g : perf.gpus) {
+            if (g.overall_utilization > max_gpu) max_gpu = g.overall_utilization;
+        }
+        grid.update_column_summary(6, fmt_percent(max_gpu, 0));
 
         std::unordered_map<uint32_t, const ktm::ProcessInfo*> pid_map;
         pid_map.reserve(snap.processes.size());
@@ -542,6 +547,7 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
         state.user_row_sessions.clear();
         state.user_row_pids.clear();
         state.user_row_icons->clear();
+        state.user_row_avatars->clear();
 
         std::vector<ktui::DataGridRow> roots;
         roots.reserve(snap.users.size());
@@ -560,18 +566,25 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 fmt_percent(u.cpu_percent),
                 fmt_bytes(u.memory_bytes),
                 fmt_rate_mb(u.disk_bytes_per_sec),
-                fmt_net_mbps(u.network_bytes_per_sec * 8.0)
+                fmt_net_mbps(u.network_bytes_per_sec * 8.0),
+                fmt_percent(u.gpu_percent),
+                u.gpu_engine
             });
             urow.id("usr:" + std::to_string(u.session_id));
             urow.is_expanded(expanded);
+            urow.icon_svg("M0 0"); // reserve the icon slot for the round account picture
             urow.cell_meta({
                 ktui::DataGridCellMeta{},
                 ktui::DataGridCellMeta{},
                 ktui::DataGridCellMeta{.heat = heat_from_percent(u.cpu_percent)},
                 ktui::DataGridCellMeta{.heat = heat_from_percent(u_mem_pct * 2.0)},
                 ktui::DataGridCellMeta{.heat = heat_from_percent(u.disk_bytes_per_sec / (1024.0 * 1024.0) * 4.0)},
-                ktui::DataGridCellMeta{.heat = heat_from_percent(u.network_bytes_per_sec * 8.0 / 1'000'000.0 * 4.0)}
+                ktui::DataGridCellMeta{.heat = heat_from_percent(u.network_bytes_per_sec * 8.0 / 1'000'000.0 * 4.0)},
+                ktui::DataGridCellMeta{.heat = heat_from_percent(u.gpu_percent)},
+                ktui::DataGridCellMeta{}
             });
+            (*state.user_row_avatars)["usr:" + std::to_string(u.session_id)] =
+                resolve_user_avatar(state.engine.icon_cache(), u.avatar_path, 32);
 
             state.user_row_sessions.push_back(u.session_id);
             state.user_row_pids.push_back(0);
@@ -594,15 +607,21 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                               ? -1
                               : ((a->private_working_set_bytes > b->private_working_set_bytes) ? 1 : 0);
                 } else if (col == 4) {
-                    ord = (a->disk_total_bytes_per_sec < b->disk_total_bytes_per_sec)
+                    ord = (a->disk_io_bytes_per_sec < b->disk_io_bytes_per_sec)
                               ? -1
-                              : ((a->disk_total_bytes_per_sec > b->disk_total_bytes_per_sec) ? 1 : 0);
+                              : ((a->disk_io_bytes_per_sec > b->disk_io_bytes_per_sec) ? 1 : 0);
                 } else if (col == 5) {
                     ord = (a->network_bytes_per_sec < b->network_bytes_per_sec)
                               ? -1
                               : ((a->network_bytes_per_sec > b->network_bytes_per_sec) ? 1 : 0);
+                } else if (col == 6) {
+                    ord = (a->gpu_percent < b->gpu_percent) ? -1 : ((a->gpu_percent > b->gpu_percent) ? 1 : 0);
+                } else if (col == 7) {
+                    ord = ktm::win::compare_strings_native(a->gpu_engine, b->gpu_engine);
                 }
-                if (ord == 0) return a->pid < b->pid;
+                // Task Manager's TmListSorter::CompareWorker returns 0 on ties, so equal
+                // names keep the insertion order instead of being re-ordered by PID.
+                if (ord == 0) return false;
                 return desc ? (ord > 0) : (ord < 0);
             });
 
@@ -621,8 +640,10 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                     st_str,
                     fmt_percent(p->cpu_percent),
                     fmt_bytes(p->private_working_set_bytes),
-                    fmt_rate_mb(p->disk_total_bytes_per_sec),
-                    fmt_net_mbps(p->network_bytes_per_sec * 8.0)
+                    fmt_rate_mb(p->disk_io_bytes_per_sec),
+                    fmt_net_mbps(p->network_bytes_per_sec * 8.0),
+                    fmt_percent(p->gpu_percent),
+                    p->gpu_engine
                 });
                 std::string uid = "up:" + std::to_string(p->pid);
                 crow.id(uid);
@@ -633,8 +654,10 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                     efficiency_status_cell_meta(p->is_efficiency_mode),
                     ktui::DataGridCellMeta{.heat = heat_from_percent(p->cpu_percent)},
                     ktui::DataGridCellMeta{.heat = heat_from_percent(pm_pct * 2.5)},
-                    ktui::DataGridCellMeta{.heat = heat_from_percent(p->disk_total_bytes_per_sec / (1024.0 * 1024.0) * 4.0)},
-                    ktui::DataGridCellMeta{.heat = heat_from_percent(p->network_bytes_per_sec * 8.0 / 1'000'000.0 * 4.0)}
+                    ktui::DataGridCellMeta{.heat = heat_from_percent(p->disk_io_bytes_per_sec / (1024.0 * 1024.0) * 4.0)},
+                    ktui::DataGridCellMeta{.heat = heat_from_percent(p->network_bytes_per_sec * 8.0 / 1'000'000.0 * 4.0)},
+                    ktui::DataGridCellMeta{.heat = heat_from_percent(p->gpu_percent)},
+                    ktui::DataGridCellMeta{}
                 });
                 children.push_back(std::move(crow));
                 if (expanded) {
@@ -658,11 +681,13 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 ktui::DataGridColumn("CPU").summary("0%").width(90.0f).sortable(true).numeric(true),
                 ktui::DataGridColumn(KTMT("Memory")).summary("0%").width(115.0f).sortable(true).numeric(true),
                 ktui::DataGridColumn(KTMT("Disk")).summary("0%").width(105.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn(KTMT("Network")).summary("0%").width(105.0f).sortable(true).numeric(true)
+                ktui::DataGridColumn(KTMT("Network")).summary("0%").width(105.0f).sortable(true).numeric(true),
+                ktui::DataGridColumn("GPU").summary("0%").width(78.0f).sortable(true).numeric(true),
+                ktui::DataGridColumn(KTMT("GPU engine")).width(118.0f).sortable(true)
             })
             .row_height(density_row_height(state))
             .tabular_nums(true)
-            .style(RealIconDataGridStyle(state.user_row_icons))
+            .style(RealIconDataGridStyle(state.user_row_icons, state.user_row_avatars))
             .on_row_selected([&state](size_t idx) { state.selected_user_idx.set(static_cast<int>(idx)); })
             .on_row_expanded([&state](const std::string& row_id, bool expanded) {
                 if (row_id.rfind("usr:", 0) == 0) {

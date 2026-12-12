@@ -927,6 +927,44 @@ RgbaImagePtr IconCache::get_icon_for_work_unit(
     return img;
 }
 
+RgbaImagePtr IconCache::get_user_picture(const std::string& file_path, int pixel_size) {
+    const int dim = std::clamp(pixel_size, 16, 256);
+    const std::string key = "P:" + std::to_string(dim) + ":" +
+                            win::to_lower_ascii(file_path.empty() ? "__default_user__" : file_path);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        auto it = impl_->cache.find(key);
+        if (it != impl_->cache.end()) {
+            return it->second;
+        }
+    }
+
+    RgbaImagePtr img;
+    if (!file_path.empty()) {
+        img = decode_image_wic(win::utf8_to_wide(file_path), dim);
+    }
+    if (!img) {
+        // Windows default account tile (the silhouette the shell shows when no picture is set).
+        wchar_t program_data[MAX_PATH]{};
+        if (::GetEnvironmentVariableW(L"ProgramData", program_data, MAX_PATH) > 0) {
+            std::wstring base(program_data);
+            if (!base.empty() && base.back() != L'\\') base.push_back(L'\\');
+            base += L"Microsoft\\User Account Pictures\\";
+            for (const wchar_t* name : {L"user-192.png", L"user-32.png", L"user.png"}) {
+                if (auto def = decode_image_wic(base + name, dim)) {
+                    img = def;
+                    break;
+                }
+            }
+        }
+    }
+    if (!img) return nullptr;
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->cache.emplace(key, img);
+    return img;
+}
+
 RgbaImagePtr IconCache::default_app_icon(bool large_icon) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->get_default_locked(large_icon);

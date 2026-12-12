@@ -266,6 +266,14 @@ CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path) {
     return out;
 }
 
+CachedRowIcon resolve_user_avatar(ktm::IconCache& cache, const std::string& path, int pixel_size) {
+    CachedRowIcon out;
+    const int dim = std::clamp(pixel_size, 16, 256);
+    out.cache_key = hash_icon_key((path.empty() ? "__default_user__" : path) + "#" + std::to_string(dim));
+    out.image = cache.get_user_picture(path, dim);
+    return out;
+}
+
 CachedRowIcon resolve_row_icon_async(ktm::IconCache& cache, const std::string& path) {
     CachedRowIcon out;
     out.image = cache.try_get_icon_for_path(path, false);
@@ -341,10 +349,21 @@ void RealIconDataGridStyle::paint(
                                                 : nullptr;
         if (!rv || rv->is_group_header || rv->row_id.empty()) continue;
 
-        auto it = icons_->find(rv->row_id);
-        if (it == icons_->end()) continue;
-        const auto& ci = it->second;
-        if (!ci.image || !ci.image->valid()) continue;
+        const CachedRowIcon* ci = nullptr;
+        bool is_avatar = false;
+        if (avatars_ && !avatars_->empty()) {
+            auto av = avatars_->find(rv->row_id);
+            if (av != avatars_->end() && av->second.image && av->second.image->valid()) {
+                ci = &av->second;
+                is_avatar = true;
+            }
+        }
+        if (!ci) {
+            auto it = icons_->find(rv->row_id);
+            if (it == icons_->end()) continue;
+            ci = &it->second;
+        }
+        if (!ci->image || !ci->image->valid()) continue;
 
         const float rscale = (ctx.render_scale() > 0.01f) ? ctx.render_scale() : 1.0f;
         const float ui_s = std::max(0.5f, ktui::Window::global_ui_scale());
@@ -359,11 +378,12 @@ void RealIconDataGridStyle::paint(
         const float icon_y = std::round((ry + (cur_rh - draw_h) * 0.5f) * rscale) * inv_r;
 
         ctx.draw_image(
-            ci.cache_key,
+            ci->cache_key,
             ktui::Rect::from_xywh(icon_x, icon_y, draw_w, draw_h),
-            ci.image->width,
-            ci.image->height,
-            ci.image->pixels.data());
+            ci->image->width,
+            ci->image->height,
+            ci->image->pixels.data(),
+            is_avatar ? draw_w * 0.5f : 0.0f);
     }
 
     ctx.pop_clip();

@@ -24,6 +24,9 @@ constexpr GUID kUdpIpGuid = {
 // SystemTraceControlGuid: {9E814AAD-3204-11D2-9A82-006008A86939}
 constexpr GUID kSystemTraceControlGuid = {
     0x9e814aad, 0x3204, 0x11d2, {0x9a, 0x82, 0x00, 0x60, 0x08, 0xa8, 0x69, 0x39}};
+// DiskIoGuid: {3D6FA8D4-FE05-11D0-9DDA-00C04FD7BA7C}
+constexpr GUID kDiskIoGuid = {
+    0x3d6fa8d4, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
 
 constexpr wchar_t kSessionName[] = L"KTaskManagerNetTrace";
 
@@ -46,15 +49,36 @@ struct ProcessNetworkMonitor::Impl {
     struct PidCounters {
         uint64_t send_bytes = 0;
         uint64_t recv_bytes = 0;
+        uint64_t disk_bytes = 0;
     };
     std::unordered_map<uint32_t, PidCounters> accum;
 
     static void WINAPI event_record_callback(PEVENT_RECORD record) {
-        if (!record || !record->UserContext || !record->UserData || record->UserDataLength < sizeof(NetEventPrefix)) {
+        if (!record || !record->UserContext || !record->UserData) {
             return;
         }
         auto* self = static_cast<Impl*>(record->UserContext);
         const GUID& g = record->EventHeader.ProviderId;
+
+        // DiskIo MOF event: DiskNumber, IrpFlags, TransferSize, ResponseTime, ...
+        // Opcodes: 10 = Read, 11 = Write. TransferSize sits at offset 8.
+        if (std::memcmp(&g, &kDiskIoGuid, sizeof(GUID)) == 0) {
+            const UCHAR op = record->EventHeader.EventDescriptor.Opcode;
+            if ((op == 10 || op == 11) && record->UserDataLength >= 12) {
+                uint32_t transfer = 0;
+                std::memcpy(&transfer, static_cast<const uint8_t*>(record->UserData) + 8, sizeof(transfer));
+                const uint32_t pid = record->EventHeader.ProcessId;
+                if (pid != 0 && transfer != 0) {
+                    std::lock_guard<std::mutex> lock(self->data_mutex);
+                    self->accum[pid].disk_bytes += transfer;
+                }
+            }
+            return;
+        }
+
+        if (record->UserDataLength < sizeof(NetEventPrefix)) {
+            return;
+        }
         const bool is_tcp = (std::memcmp(&g, &kTcpIpGuid, sizeof(GUID)) == 0);
         const bool is_udp = (!is_tcp && std::memcmp(&g, &kUdpIpGuid, sizeof(GUID)) == 0);
         if (!is_tcp && !is_udp) {
@@ -96,7 +120,7 @@ struct ProcessNetworkMonitor::Impl {
         props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
         props->Wnode.ClientContext = 1; // QPC clock
         props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
-        props->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
+        props->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_DISK_IO;
         props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
 
         // Stop any stale session with the same name first
@@ -107,7 +131,7 @@ struct ProcessNetworkMonitor::Impl {
         props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
         props->Wnode.ClientContext = 1;
         props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
-        props->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
+        props->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_DISK_IO;
         props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
 
         ULONG rc = ::StartTraceW(&session_handle, kSessionName, props);
@@ -195,6 +219,7 @@ std::unordered_map<uint32_t, ProcessNetworkRate> ProcessNetworkMonitor::sample_r
         r.send_bytes_per_sec = static_cast<double>(c.send_bytes) / delta_sec;
         r.recv_bytes_per_sec = static_cast<double>(c.recv_bytes) / delta_sec;
         r.total_bytes_per_sec = r.send_bytes_per_sec + r.recv_bytes_per_sec;
+        r.disk_bytes_per_sec = static_cast<double>(c.disk_bytes) / delta_sec;
         rates.emplace(pid, r);
     }
     return rates;

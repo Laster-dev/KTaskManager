@@ -59,6 +59,10 @@ public:
         const std::string& fallback_path = {},
         bool is_dark = false);
 
+    // Loads an account picture (Avatar) file at the requested square size. Falls back to the
+    // Windows default user tile (ProgramData\Microsoft\User Account Pictures\user-192.png).
+    RgbaImagePtr get_user_picture(const std::string& file_path, int pixel_size = 32);
+
     // Returns the cached generic Windows application icon (Windows 11 imageres.dll #15).
     RgbaImagePtr default_app_icon(bool large_icon = false);
 
