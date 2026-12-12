@@ -1190,6 +1190,12 @@ void trim_process_memory(UiAppState& state, bool deep_tray_release) {
     ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
 }
 
+void apply_menu_scale(UiAppState& state, int idx) noexcept {
+    static constexpr float kMenuScales[] = {0.85f, 1.0f, 1.15f, 1.3f};
+    (void)state;
+    ktui::MenuFlyoutMetrics::set_scale(kMenuScales[std::clamp(idx, 0, 3)]);
+}
+
 void load_ui_config(UiAppState& state) {
     ktm::AppConfig cfg = ktm::AppConfig::load();
     state.is_dark.set(cfg.is_dark);
@@ -1229,6 +1235,8 @@ void load_ui_config(UiAppState& state) {
     ktui::Application::set_hardware_acceleration_enabled(cfg.hardware_acceleration);
     state.ui_density.set(std::clamp(cfg.ui_density, 0, 2));
     apply_ui_density(state, state.ui_density.get());
+    state.menu_scale_idx.set(std::clamp(cfg.menu_scale_idx, 0, 3));
+    apply_menu_scale(state, state.menu_scale_idx.get());
     state.animation_mode.set(std::clamp(cfg.animation_mode, 0, 2));
     state.pointer_reveal_enabled.set(cfg.pointer_reveal_enabled);
     apply_motion_settings(state.animation_mode.get(), state.pointer_reveal_enabled.get());
@@ -1296,6 +1304,7 @@ void save_ui_config(UiAppState& state) {
     cfg.is_dark = state.is_dark.get();
     cfg.backdrop_idx = state.backdrop_idx.get();
     cfg.ui_density = std::clamp(state.ui_density.get(), 0, 2);
+    cfg.menu_scale_idx = std::clamp(state.menu_scale_idx.get(), 0, 3);
     cfg.hardware_acceleration = state.hardware_acceleration.get();
     cfg.animation_mode = std::clamp(state.animation_mode.get(), 0, 2);
     cfg.pointer_reveal_enabled = state.pointer_reveal_enabled.get();

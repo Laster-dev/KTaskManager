@@ -184,6 +184,7 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.is_dark = get_bool("is_dark", cfg.is_dark);
     cfg.backdrop_idx = std::clamp(get_int("backdrop_idx", cfg.backdrop_idx), 0, 2);
     cfg.ui_density = std::clamp(get_int("ui_density", cfg.ui_density), 0, 2);
+    cfg.menu_scale_idx = std::clamp(get_int("menu_scale_idx", cfg.menu_scale_idx), 0, 3);
     cfg.hardware_acceleration = get_bool("hardware_acceleration", cfg.hardware_acceleration);
     cfg.animation_mode = std::clamp(get_int("animation_mode", cfg.animation_mode), 0, 2);
     cfg.pointer_reveal_enabled = get_bool("pointer_reveal_enabled", cfg.pointer_reveal_enabled);
@@ -267,6 +268,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("is_dark", cfg.is_dark ? "1" : "0");
     put("backdrop_idx", std::to_string(cfg.backdrop_idx));
     put("ui_density", std::to_string(cfg.ui_density));
+    put("menu_scale_idx", std::to_string(cfg.menu_scale_idx));
     put("hardware_acceleration", cfg.hardware_acceleration ? "1" : "0");
     put("animation_mode", std::to_string(cfg.animation_mode));
     put("pointer_reveal_enabled", cfg.pointer_reveal_enabled ? "1" : "0");

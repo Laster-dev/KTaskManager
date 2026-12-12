@@ -90,6 +90,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::function<void(const std::string&, const std::string&)> on_tray_notify;
     ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=None
     ktui::State<int> ui_density{1};        // 0=紧凑, 1=正常, 2=宽松
+    ktui::State<int> menu_scale_idx{1};    // 右键菜单大小: 0=紧凑, 1=标准, 2=大, 3=特大
     ktui::State<bool> hardware_acceleration{false}; // 默认关闭硬件加速，开启后使用 DirectX 11
     ktui::State<int> animation_mode{0};    // 0=跟随系统, 1=开启, 2=关闭
     ktui::State<bool> pointer_reveal_enabled{true};
@@ -263,6 +264,7 @@ void apply_font_family(UiAppState& state, int idx);
 void apply_font_size(UiAppState& state, double size);
 void apply_font_weight(UiAppState& state, int idx);
 void apply_ui_density(UiAppState& state, int density) noexcept;
+void apply_menu_scale(UiAppState& state, int idx) noexcept;
 float density_row_height(const UiAppState& state) noexcept;
 void release_inactive_page_caches(UiAppState& state, const std::string& active_page_id);
 void trim_process_memory(UiAppState& state, bool deep_tray_release);

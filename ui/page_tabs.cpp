@@ -1307,6 +1307,25 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
+            ktui::SettingsCard(KTMT("Context menu size"))
+                .description(KTMT("Scale the row height, text and icons of every right-click and dropdown menu"))
+                .child(
+                    ktui::ComboBox {
+                        ktui::ComboBoxItem(KTMT("Compact")),
+                        ktui::ComboBoxItem(KTMT("Standard")),
+                        ktui::ComboBoxItem(KTMT("Large")),
+                        ktui::ComboBoxItem(KTMT("Extra large"))
+                    }
+                    .selected_index(state.menu_scale_idx.get())
+                    .width(kSettingsControlWidth)
+                    .on_change([&state](int idx, const std::string&) {
+                        state.menu_scale_idx.set(std::clamp(idx, 0, 3));
+                        apply_menu_scale(state, state.menu_scale_idx.get());
+                        save_ui_config(state);
+                    })
+                )
+        );
+        cards.push_back(
             ktui::SettingsCard(KTMT("Window backdrop"))
                 .description(KTMT("Adjust Windows 11 native Mica and solid background effects"))
                 .child(

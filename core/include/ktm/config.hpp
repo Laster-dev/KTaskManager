@@ -10,6 +10,7 @@ struct AppConfig {
     bool is_dark = true;
     int backdrop_idx = 0;         // 0=Mica, 1=MicaAlt, 2=None
     int ui_density = 1;           // 0=Compact, 1=Normal, 2=Comfortable
+    int menu_scale_idx = 1;       // 0=Compact(0.85), 1=Standard(1.0), 2=Large(1.15), 3=Extra large(1.3)
     bool hardware_acceleration = false; // Default OFF (CPU GDI); when ON uses DirectX 11 GPU
     int animation_mode = 0;       // 0=Follow System, 1=Enabled, 2=Disabled
     bool pointer_reveal_enabled = true;

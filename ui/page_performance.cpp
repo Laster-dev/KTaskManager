@@ -109,14 +109,15 @@ void draw_win11_waveform(
     for (const auto& s : series_list) {
         const size_t n = s.vals.size();
         if (n < 2) continue;
-        const bool scroll = (phase > 0.001f && n >= 4);
-        const float denom = static_cast<float>(scroll ? (n - 2) : (n - 1));
+        // 固定几何：最新样本恒在右边缘，整条曲线随 phase 向左平移一格。
+        // 旧写法在 phase > 0.001 时切换 n-1 / n-2 两套分母，每来一个新样本曲线就整体左右跳一格。
+        const float denom = static_cast<float>(n - 1);
         const float dx = plot.width() / std::max(1.0f, denom);
         const float usable_h = std::max(1.0f, plot.height() - 1.5f);
 
         auto pt_at = [&](size_t i) -> ktui::PointF {
             const float v = std::clamp(s.vals[i] / max_val, 0.0f, 1.0f);
-            const float x = plot.min_x + (scroll ? ((static_cast<float>(i) - phase) * dx) : (static_cast<float>(i) * dx));
+            const float x = plot.max_x - (static_cast<float>(n - 1 - i) + phase) * dx;
             const float y = plot.max_y - v * usable_h - 0.5f;
             return ktui::PointF{x, y};
         };
@@ -134,7 +135,7 @@ void draw_win11_waveform(
             const float inv_dx = (dx > 1e-4f) ? (1.0f / dx) : 0.0f;
 
             auto eval_y_at = [&](float x) -> float {
-                const float fidx = (x - plot.min_x) * inv_dx + (scroll ? phase : 0.0f);
+                const float fidx = (x - plot.min_x) * inv_dx - phase;
                 if (fidx <= 0.0f) {
                     const float v0 = std::clamp(s.vals.front() / max_val, 0.0f, 1.0f);
                     return plot.max_y - v0 * usable_h - 0.5f;
@@ -197,6 +198,11 @@ void draw_win11_waveform(
             } else {
                 ctx.draw_line(p0, p1, line_c, s.stroke_w);
             }
+        }
+        // 补平右边缘：新样本还没进来时用最后一个值横向延伸，避免曲线右端留缺口
+        const ktui::PointF tail = pt_at(n - 1);
+        if (tail.x < plot.max_x - 0.5f) {
+            ctx.draw_line(tail, ktui::PointF{plot.max_x, tail.y}, line_c, s.stroke_w);
         }
     }
 
