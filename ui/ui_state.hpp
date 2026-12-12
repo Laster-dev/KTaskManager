@@ -2,6 +2,7 @@
 
 #include "ktm/engine.hpp"
 #include "ktm/i18n.hpp"
+#include "ktm/process_etw_monitor.hpp"
 #include "ktm/updater.hpp"
 
 #include <atomic>
@@ -38,8 +39,6 @@ struct FontWeightOption {
 inline constexpr FontWeightOption kFontWeightOptions[] = {
     {"Light (300)", 300},
     {"Regular (400)", 400},
-    {"Medium (500)", 500},
-    {"SemiBold (600)", 600},
     {"Bold (700)", 700},
 };
 inline constexpr int kFontWeightOptionCount =
@@ -77,6 +76,14 @@ struct MonitoredProcessState {
     CachedRowIcon icon;        // 侧边栏图标（32px 高清）
     CachedRowIcon header_icon; // 监控页顶部大图标（64px/96px 高清）
     ktui::State<int> active_tab{0}; // 0=CPU, 1=内存, 2=IO, 3=网络, 4=GPU
+    ktui::State<int> main_section{0}; // 0=性能曲线, 1=文件I/O, 2=线程/模块, 3=网络/DNS, 4=注册表, 5=CPU调用栈, 6=内存/缺页, 7=运行时/应用层
+    ktui::State<int> sub_mode{0};     // 分类内子切换（聚合/流水、线程/模块、.NET/脚本WMI/HTTP）
+    ktui::State<std::string> filter_text{""};
+    ktui::State<bool> only_anomalies{false};
+    ktui::State<bool> etw_paused{false};
+    ktui::State<std::string> selected_detail{""};
+    std::shared_ptr<ktm::ProcessEtwMonitor> etw_monitor;
+    ktm::ProcessEtwSnapshot etw_snapshot;
 
     // 60 点历史采样曲线
     std::vector<float> cpu_history;
@@ -106,6 +113,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<std::string> search_query{""};
 
     // Settings
+    ktui::State<int> theme_mode{0};        // 0=跟随系统, 1=浅色, 2=深色
     ktui::State<bool> is_dark{true};
     ktui::State<bool> always_on_top{false};
     ktui::State<bool> minimize_to_tray{false};
@@ -321,6 +329,7 @@ void cancel_update_operation(UiAppState& state);
 void ensure_system_fonts(UiAppState& state);
 int font_family_index_for(UiAppState& state, const std::string& family);
 std::string font_family_for_index(const UiAppState& state, int idx);
+void apply_theme_mode(UiAppState& state, int mode);
 void apply_font_family(UiAppState& state, int idx);
 void apply_font_size(UiAppState& state, double size);
 void apply_font_weight(UiAppState& state, int idx);

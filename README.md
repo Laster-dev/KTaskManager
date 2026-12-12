@@ -5,10 +5,24 @@
 
 一款基于 **C++20** 与 [**KerneTile / KTUI**](https://github.com/Laster-dev/KerneTile) 打造的现代化 Windows 11 风格任务管理器：纯原生单文件可执行程序、零异常（`/EHs-c-`）、零 RTTI（`/GR-`）、零 VC++ Redistributable 依赖，兼具极致轻量体积与深度系统控制能力。
 
+## 界面展示
+
+<table>
+  <tr>
+    <td align="center"><b>单进程 ETW 文件 I/O 实时监控</b></td>
+    <td align="center"><b>单进程线程与模块（起始符号解析）</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/process-monitor-fileio.jpg" alt="单进程 ETW 文件 I/O 实时监控" width="100%" /></td>
+    <td><img src="docs/screenshots/process-monitor-threads.jpg" alt="单进程线程与模块监控" width="100%" /></td>
+  </tr>
+</table>
+
 ## 主要特性
 
 - **进程**：支持应用分组与进程树视图、实时 CPU / 内存 / 磁盘 / ETW 进程级网络占用热力着色、效率模式（Efficiency Mode）、按住 `Ctrl` 冻结排序、自定义显示列与列宽持久化、进程检查器（模块/句柄/线程/命令行深度详情）、等待链分析与转储文件创建。
-- **性能**：CPU（总体与逻辑核心视图、内核时间叠加）、内存、磁盘、网络、GPU（多引擎网格/焦点/列表视图）与电池实时波形图表，支持简洁摘要视图模式。
+- **单进程实时监控与 ETW 追踪**：支持从进程/详细信息列表右键开启独立侧边栏监控页（高清程序图标 + 进程退出自动清理），内置 CPU / 内存 / I/O / 网络 / GPU 实时波形与点击冻结数值探针，以及基于现代 ETW 的文件 I/O、线程与模块（含起始符号解析）、网络与 DNS 实时追踪。
+- **性能**：CPU（总体与逻辑核心视图、内核时间叠加）、内存、磁盘、网络、GPU（多引擎网格/焦点/列表视图）与电池实时波形图表，支持简洁摘要视图模式及点击图表冻结查看历史瞬时数值。
 - **应用历史记录**：直连 Windows 原生 `srumapi.dll`（`SruUpdateStats` / `SruQueryStats`），毫秒级读取与系统任务管理器一致的 CPU 时间与网络用量，并与系统任务管理器“删除使用情况历史记录”时间点双向同步。
 - **启动应用 / 用户 / 详细信息 / 服务 / 连接**：
   - 启动项启停、删除与上次 BIOS 时间显示；

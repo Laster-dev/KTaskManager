@@ -181,6 +181,13 @@ AppConfig AppConfig::load(const std::string& path) {
         return static_cast<uint64_t>(std::strtoull(it->second.c_str(), nullptr, 10));
     };
 
+    if (kv.find("theme_mode") != kv.end()) {
+        cfg.theme_mode = std::clamp(get_int("theme_mode", 0), 0, 2);
+    } else if (kv.find("is_dark") != kv.end()) {
+        cfg.theme_mode = get_bool("is_dark", true) ? 2 : 1;
+    } else {
+        cfg.theme_mode = 0;
+    }
     cfg.is_dark = get_bool("is_dark", cfg.is_dark);
     cfg.backdrop_idx = std::clamp(get_int("backdrop_idx", cfg.backdrop_idx), 0, 2);
     cfg.ui_density = std::clamp(get_int("ui_density", cfg.ui_density), 0, 2);
@@ -214,7 +221,7 @@ AppConfig AppConfig::load(const std::string& path) {
         const int legacy = get_int("font_size_idx", -1);
         if (legacy >= 0 && legacy < 4) cfg.font_size = kLegacyFontSizes[legacy];
     }
-    cfg.font_weight_idx = std::clamp(get_int("font_weight_idx", cfg.font_weight_idx), 0, 4);
+    cfg.font_weight_idx = std::clamp(get_int("font_weight_idx", cfg.font_weight_idx), 0, 2);
 
     cfg.proc_view_mode = std::clamp(get_int("proc_view_mode", cfg.proc_view_mode), 0, 1);
     cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
@@ -265,6 +272,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     };
 
     body += "[KTaskManager]\r\n";
+    put("theme_mode", std::to_string(cfg.theme_mode));
     put("is_dark", cfg.is_dark ? "1" : "0");
     put("backdrop_idx", std::to_string(cfg.backdrop_idx));
     put("ui_density", std::to_string(cfg.ui_density));

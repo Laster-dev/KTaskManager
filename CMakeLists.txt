@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(KTaskManager VERSION 0.4.0 LANGUAGES CXX)
+project(KTaskManager VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -86,6 +86,7 @@ set(KTM_CORE_SOURCES
     core/src/win_utils.cpp
     core/src/icon_cache.cpp
     core/src/network_monitor.cpp
+    core/src/process_etw_monitor.cpp
     core/src/process_collector.cpp
     core/src/performance_collector.cpp
     core/src/app_history_collector.cpp
@@ -148,6 +149,7 @@ target_link_libraries(ktm_core PUBLIC
     taskschd
     winhttp
     bcrypt
+    tdh
 )
 
 # ==================== ktm_cli (Diagnostic CLI Tool) ====================
@@ -232,6 +234,7 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
             "/DELAYLOAD:dwmapi.dll"
             "/DELAYLOAD:bcrypt.dll"
             "/DELAYLOAD:shlwapi.dll"
+            "/DELAYLOAD:tdh.dll"
             $<$<CONFIG:Release>:/NODEFAULTLIB:libucrt.lib>
             $<$<CONFIG:Release>:ucrt.lib>
         )

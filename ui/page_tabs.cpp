@@ -1242,23 +1242,54 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard(KTMT("App theme"))
-                .description(KTMT("Switch between light and dark Fluent 2 themes"))
-                .child(
-                    ktui::ToggleSwitch()
-                        .checked(state.is_dark.get())
-                        .on_change([&state](bool dark) {
-                            if (state.app) {
-                                state.app->set_theme(dark ? ktui::Theme::dark() : ktui::Theme::light());
+            ktui::SettingsExpander(KTMT("Theme & backdrop"))
+                .description(KTMT("Customize application theme and Windows 11 backdrop material"))
+                .expanded(true)
+                .items({
+                    ktui::SettingsCard(KTMT("App theme"))
+                        .description(KTMT("Choose follow system, light, or dark Fluent 2 theme"))
+                        .child(
+                            ktui::ComboBox {
+                                ktui::ComboBoxItem(KTMT("Follow system")),
+                                ktui::ComboBoxItem(KTMT("Light")),
+                                ktui::ComboBoxItem(KTMT("Dark"))
                             }
-                            save_ui_config(state);
-                        })
-                        .bind_two_way(state.is_dark)
-                )
+                            .selected_index(state.theme_mode.get())
+                            .width(kSettingsControlWidth)
+                            .on_change([&state](int idx, const std::string&) {
+                                apply_theme_mode(state, idx);
+                                save_ui_config(state);
+                            })
+                            .bind_two_way(state.theme_mode)
+                        ),
+                    ktui::SettingsCard(KTMT("Window backdrop"))
+                        .description(KTMT("Adjust Windows 11 native Mica and solid background effects"))
+                        .child(
+                            ktui::ComboBox {
+                                ktui::ComboBoxItem(KTMT("Mica")),
+                                ktui::ComboBoxItem(KTMT("Mica Alt")),
+                                ktui::ComboBoxItem(KTMT("Solid color"))
+                            }
+                            .selected_index(state.backdrop_idx.get())
+                            .width(kSettingsControlWidth)
+                            .on_change([&state](int idx, const std::string&) {
+                                static constexpr ktui::WindowBackdrop kMap[] = {
+                                    ktui::WindowBackdrop::Mica,
+                                    ktui::WindowBackdrop::MicaAlt,
+                                    ktui::WindowBackdrop::None
+                                };
+                                if (state.window && idx >= 0 && idx < 3) {
+                                    state.window->set_backdrop(kMap[idx]);
+                                }
+                                save_ui_config(state);
+                            })
+                            .bind_two_way(state.backdrop_idx)
+                        )
+                })
         );
         cards.push_back(
-            ktui::SettingsCard(KTMT("Interface density"))
-                .description(KTMT("Adjust table row height and layout spacing without changing font size (Compact matches native Windows Task Manager density)"))
+            ktui::SettingsCard(KTMT("Interface & menu density"))
+                .description(KTMT("Adjust table row height, layout spacing, and context menu size"))
                 .child(
                     ktui::ComboBox {
                         ktui::ComboBoxItem(KTMT("Compact")),
@@ -1284,165 +1315,121 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 )
         );
         cards.push_back(
-            ktui::SettingsCard(KTMT("Interface font"))
-                .description(KTMT("Choose an installed system font; text without an explicit font uses it"))
-                .child(
-                    ktui::ComboBox(std::move(font_family_items))
-                        .selected_index(state.font_family_idx.get())
-                        .width(kSettingsControlWidth)
-                        .on_change([&state](int idx, const std::string&) {
-                            const int clamped = std::clamp(idx, 0, static_cast<int>(state.system_fonts.size()));
-                            state.font_family_idx.set(clamped);
-                            apply_font_family(state, clamped);
-                            save_ui_config(state);
-                        })
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Font size"))
-                .description(KTMT("Base body font size (9–28); headings and captions scale proportionally"))
-                .child(
-                    ktui::NumberBox(state.font_size.get())
-                        .minimum(static_cast<double>(kMinFontSize))
-                        .maximum(static_cast<double>(kMaxFontSize))
-                        .small_change(1.0)
-                        .precision(0)
-                        .width(kSettingsControlWidth)
-                        .on_change([&state](double value) {
-                            const double clamped = std::clamp(value, static_cast<double>(kMinFontSize), static_cast<double>(kMaxFontSize));
-                            state.font_size.set(clamped);
-                            apply_font_size(state, clamped);
-                            save_ui_config(state);
-                        })
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Font weight"))
-                .description(KTMT("Set the regular body weight; headings and emphasis keep their hierarchy"))
-                .child(
-                    ktui::ComboBox(std::move(font_weight_items))
-                        .selected_index(state.font_weight_idx.get())
-                        .width(kSettingsControlWidth)
-                        .on_change([&state](int idx, const std::string&) {
-                            const int clamped = std::clamp(idx, 0, kFontWeightOptionCount - 1);
-                            state.font_weight_idx.set(clamped);
-                            apply_font_weight(state, clamped);
-                            save_ui_config(state);
-                        })
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Context menu size"))
-                .description(KTMT("Scale the row height, text and icons of every right-click and dropdown menu"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("Compact")),
-                        ktui::ComboBoxItem(KTMT("Standard")),
-                        ktui::ComboBoxItem(KTMT("Large")),
-                        ktui::ComboBoxItem(KTMT("Extra large"))
-                    }
-                    .selected_index(state.menu_scale_idx.get())
-                    .width(kSettingsControlWidth)
-                    .on_change([&state](int idx, const std::string&) {
-                        state.menu_scale_idx.set(std::clamp(idx, 0, 3));
-                        apply_menu_scale(state, state.menu_scale_idx.get());
-                        save_ui_config(state);
-                    })
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Window backdrop"))
-                .description(KTMT("Adjust Windows 11 native Mica and solid background effects"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("Mica")),
-                        ktui::ComboBoxItem(KTMT("Mica Alt")),
-                        ktui::ComboBoxItem(KTMT("Solid color"))
-                    }
-                    .selected_index(state.backdrop_idx.get())
-                    .width(kSettingsControlWidth)
-                    .on_change([&state](int idx, const std::string&) {
-                        static constexpr ktui::WindowBackdrop kMap[] = {
-                            ktui::WindowBackdrop::Mica,
-                            ktui::WindowBackdrop::MicaAlt,
-                            ktui::WindowBackdrop::None
-                        };
-                        if (state.window && idx >= 0 && idx < 3) {
-                            state.window->set_backdrop(kMap[idx]);
-                        }
-                        save_ui_config(state);
-                    })
-                    .bind_two_way(state.backdrop_idx)
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Hardware acceleration (DirectX 11)"))
-                .description(hw_desc)
-                .child(
-                    ktui::ToggleSwitch()
-                        .checked(state.hardware_acceleration.get())
-                        .on_change([&state](bool on) {
-                            save_ui_config(state);
-                            ktui::ContentDialog(KTMT("Restart required"))
-                                .content(on
-                                    ? KTMT("DirectX 11 hardware acceleration has been enabled. Restart Task Manager now for it to take effect?")
-                                    : KTMT("Hardware acceleration has been disabled (switched to CPU software rendering). Restart Task Manager now for it to take effect?"))
-                                .primary_button(KTMT("Restart now"))
-                                .close_button(KTMT("Restart later"))
-                                .on_result([&state](ktui::ContentDialogResult res) {
-                                    if (res == ktui::ContentDialogResult::Primary) {
-                                        relaunch_self(state);
-                                    }
+            ktui::SettingsExpander(KTMT("Font"))
+                .description(KTMT("Customize interface font family, size, and weight"))
+                .items({
+                    ktui::SettingsCard(KTMT("Interface font"))
+                        .description(KTMT("Choose an installed system font; text without an explicit font uses it"))
+                        .child(
+                            ktui::ComboBox(std::move(font_family_items))
+                                .selected_index(state.font_family_idx.get())
+                                .width(kSettingsControlWidth)
+                                .on_change([&state](int idx, const std::string&) {
+                                    const int clamped = std::clamp(idx, 0, static_cast<int>(state.system_fonts.size()));
+                                    state.font_family_idx.set(clamped);
+                                    apply_font_family(state, clamped);
+                                    save_ui_config(state);
                                 })
-                                .show();
-                        })
-                        .bind_two_way(state.hardware_acceleration)
-                )
+                        ),
+                    ktui::SettingsCard(KTMT("Font size"))
+                        .description(KTMT("Base body font size (9–28); headings and captions scale proportionally"))
+                        .child(
+                            ktui::NumberBox(state.font_size.get())
+                                .minimum(static_cast<double>(kMinFontSize))
+                                .maximum(static_cast<double>(kMaxFontSize))
+                                .small_change(1.0)
+                                .precision(0)
+                                .width(kSettingsControlWidth)
+                                .on_change([&state](double value) {
+                                    const double clamped = std::clamp(value, static_cast<double>(kMinFontSize), static_cast<double>(kMaxFontSize));
+                                    state.font_size.set(clamped);
+                                    apply_font_size(state, clamped);
+                                    save_ui_config(state);
+                                })
+                        ),
+                    ktui::SettingsCard(KTMT("Font weight"))
+                        .description(KTMT("Set the regular body weight; headings and emphasis keep their hierarchy"))
+                        .child(
+                            ktui::ComboBox(std::move(font_weight_items))
+                                .selected_index(state.font_weight_idx.get())
+                                .width(kSettingsControlWidth)
+                                .on_change([&state](int idx, const std::string&) {
+                                    const int clamped = std::clamp(idx, 0, kFontWeightOptionCount - 1);
+                                    state.font_weight_idx.set(clamped);
+                                    apply_font_weight(state, clamped);
+                                    save_ui_config(state);
+                                })
+                        )
+                })
         );
         cards.push_back(
-            ktui::SettingsCard(KTMT("Interface animations"))
-                .description(KTMT("Control global transitions and control animations; turning off animations lowers CPU usage on low-end devices and disables pointer reveal"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("Follow system")),
-                        ktui::ComboBoxItem(KTMT("On")),
-                        ktui::ComboBoxItem(KTMT("Off"))
-                    }
-                    .selected_index(state.animation_mode.get())
-                    .width(kSettingsControlWidth)
-                    .on_change([&state](int idx, const std::string&) {
-                        apply_motion_settings(idx, state.pointer_reveal_enabled.get());
-                        if (!ktui::MotionSettings::animations_enabled() &&
-                            state.chart_scroll_phase.get() != 0.0f) {
-                            state.chart_scroll_phase.set(0.0f);
-                        }
-                        save_ui_config(state);
-                    })
-                    .bind_two_way(state.animation_mode)
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Pointer reveal effect"))
-                .description(KTMT("Hover highlight following the pointer on buttons, cards, and navigation items (can be toggled independently when animations are on; forced off when animations are off)"))
-                .child(
-                    ktui::ToggleSwitch()
-                        .checked(ktui::MotionSettings::effective_pointer_reveal_enabled())
-                        .disabled(ktui::MotionSettings::is_pointer_reveal_forced_off())
-                        .on_change([&state](bool on) {
-                            if (ktui::MotionSettings::is_pointer_reveal_forced_off()) {
-                                return;
+            ktui::SettingsExpander(KTMT("Performance & animations"))
+                .description(KTMT("Configure DirectX 11 acceleration, interface animations, and pointer reveal"))
+                .items({
+                    ktui::SettingsCard(KTMT("Hardware acceleration (DirectX 11)"))
+                        .description(hw_desc)
+                        .child(
+                            ktui::ToggleSwitch()
+                                .checked(state.hardware_acceleration.get())
+                                .on_change([&state](bool on) {
+                                    save_ui_config(state);
+                                    ktui::ContentDialog(KTMT("Restart required"))
+                                        .content(on
+                                            ? KTMT("DirectX 11 hardware acceleration has been enabled. Restart Task Manager now for it to take effect?")
+                                            : KTMT("Hardware acceleration has been disabled (switched to CPU software rendering). Restart Task Manager now for it to take effect?"))
+                                        .primary_button(KTMT("Restart now"))
+                                        .close_button(KTMT("Restart later"))
+                                        .on_result([&state](ktui::ContentDialogResult res) {
+                                            if (res == ktui::ContentDialogResult::Primary) {
+                                                relaunch_self(state);
+                                            }
+                                        })
+                                        .show();
+                                })
+                                .bind_two_way(state.hardware_acceleration)
+                        ),
+                    ktui::SettingsCard(KTMT("Interface animations"))
+                        .description(KTMT("Control global transitions and control animations; turning off animations lowers CPU usage on low-end devices and disables pointer reveal"))
+                        .child(
+                            ktui::ComboBox {
+                                ktui::ComboBoxItem(KTMT("Follow system")),
+                                ktui::ComboBoxItem(KTMT("On")),
+                                ktui::ComboBoxItem(KTMT("Off"))
                             }
-                            state.pointer_reveal_enabled.set(on);
-                            ktui::Theme::set_global_pointer_reveal(on);
-                            save_ui_config(state);
-                        })
-                        .bind(state.animation_mode, [&state](ktui::RenderToggleSwitch& sw, int mode) {
-                            apply_motion_settings(mode, state.pointer_reveal_enabled.get());
-                            const bool forced_off = ktui::MotionSettings::is_pointer_reveal_forced_off();
-                            sw.set_disabled(forced_off);
-                            sw.set_checked(forced_off ? false : state.pointer_reveal_enabled.get(), false);
-                        })
-                )
+                            .selected_index(state.animation_mode.get())
+                            .width(kSettingsControlWidth)
+                            .on_change([&state](int idx, const std::string&) {
+                                apply_motion_settings(idx, state.pointer_reveal_enabled.get());
+                                if (!ktui::MotionSettings::animations_enabled() &&
+                                    state.chart_scroll_phase.get() != 0.0f) {
+                                    state.chart_scroll_phase.set(0.0f);
+                                }
+                                save_ui_config(state);
+                            })
+                            .bind_two_way(state.animation_mode)
+                        ),
+                    ktui::SettingsCard(KTMT("Pointer reveal effect"))
+                        .description(KTMT("Hover highlight following the pointer on buttons, cards, and navigation items (can be toggled independently when animations are on; forced off when animations are off)"))
+                        .child(
+                            ktui::ToggleSwitch()
+                                .checked(ktui::MotionSettings::effective_pointer_reveal_enabled())
+                                .disabled(ktui::MotionSettings::is_pointer_reveal_forced_off())
+                                .on_change([&state](bool on) {
+                                    if (ktui::MotionSettings::is_pointer_reveal_forced_off()) {
+                                        return;
+                                    }
+                                    state.pointer_reveal_enabled.set(on);
+                                    ktui::Theme::set_global_pointer_reveal(on);
+                                    save_ui_config(state);
+                                })
+                                .bind(state.animation_mode, [&state](ktui::RenderToggleSwitch& sw, int mode) {
+                                    apply_motion_settings(mode, state.pointer_reveal_enabled.get());
+                                    const bool forced_off = ktui::MotionSettings::is_pointer_reveal_forced_off();
+                                    sw.set_disabled(forced_off);
+                                    sw.set_checked(forced_off ? false : state.pointer_reveal_enabled.get(), false);
+                                })
+                        )
+                })
         );
         return wrap_tab(std::move(cards));
     };

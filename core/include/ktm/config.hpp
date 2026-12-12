@@ -7,6 +7,7 @@
 namespace ktm {
 
 struct AppConfig {
+    int theme_mode = 0;           // 0=Follow system, 1=Light, 2=Dark
     bool is_dark = true;
     int backdrop_idx = 0;         // 0=Mica, 1=MicaAlt, 2=None
     int ui_density = 1;           // 0=Compact, 1=Normal, 2=Comfortable
@@ -35,7 +36,7 @@ struct AppConfig {
 
     std::string font_family;      // 空字符串表示系统默认字体 (Segoe UI)
     float font_size = 13.0f;      // 基础正文字号（逻辑像素）
-    int font_weight_idx = 1;      // 0=Light, 1=Regular, 2=Medium, 3=SemiBold, 4=Bold
+    int font_weight_idx = 1;      // 0=Light, 1=Regular, 2=Bold
 
     int proc_view_mode = 0;       // 0=grouped, 1=flat
     bool cpu_show_logical_cores = false;

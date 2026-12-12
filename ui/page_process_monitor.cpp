@@ -1,4 +1,5 @@
 #include "ui_state.hpp"
+#include "context_menu_kit.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -59,9 +60,38 @@ void record_sample(MonitoredProcessState& mp, const ktm::ProcessInfo& p) {
     push_history(mp.gpu_history, static_cast<float>(std::clamp(p.gpu_percent, 0.0, 100.0)));
 }
 
+void sync_etw_mask(MonitoredProcessState& mp) {
+    if (!mp.etw_monitor) return;
+    uint32_t mask = ktm::EtwCat_None;
+    switch (mp.main_section.get()) {
+        case 1: mask = ktm::EtwCat_FileIo; break;
+        case 2:
+            mask = ktm::EtwCat_ThreadModule;
+            mp.etw_monitor->refresh_threads_and_modules();
+            break;
+        case 3: mask = ktm::EtwCat_NetDns; break;
+        default: mask = ktm::EtwCat_None; break;
+    }
+    mp.etw_monitor->set_enabled_mask(mask);
+    mp.etw_snapshot = mp.etw_monitor->snapshot();
+}
+
 std::string fmt_count(uint64_t n) {
     char buf[48];
     std::snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(n));
+    return buf;
+}
+
+std::string fmt_hex64(uint64_t v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "0x%llX", static_cast<unsigned long long>(v));
+    return buf;
+}
+
+std::string fmt_status_code(uint32_t st) {
+    if (st == 0) return "OK";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "0x%08X", st);
     return buf;
 }
 
@@ -85,6 +115,17 @@ std::string fmt_mb_peak(float mb) {
     char buf[48];
     std::snprintf(buf, sizeof(buf), "%.0f MB", static_cast<double>(mb));
     return buf;
+}
+
+bool contains_icase(const std::string& hay, const std::string& needle) {
+    if (needle.empty()) return true;
+    auto it = std::search(
+        hay.begin(), hay.end(), needle.begin(), needle.end(),
+        [](char a, char b) {
+            return std::tolower(static_cast<unsigned char>(a)) ==
+                   std::tolower(static_cast<unsigned char>(b));
+        });
+    return it != hay.end();
 }
 
 uint32_t tab_accent(int tab) noexcept {
@@ -134,18 +175,12 @@ std::string chart_top_right_label(const MonitoredProcessState& mp, int tab) {
         case 0:
         case 4:
             return "100%";
-        case 1: {
-            float peak = compute_peak(mp.mem_priv_history, mp.mem_ws_history, 64.0f);
-            return fmt_mb_peak(peak);
-        }
-        case 2: {
-            float peak = compute_peak(mp.io_read_history, mp.io_write_history, 100.0f);
-            return fmt_kbps_peak(peak);
-        }
-        case 3: {
-            float peak = compute_peak(mp.net_recv_history, mp.net_send_history, 100.0f);
-            return fmt_kbps_peak(peak);
-        }
+        case 1:
+            return fmt_mb_peak(compute_peak(mp.mem_priv_history, mp.mem_ws_history, 64.0f));
+        case 2:
+            return fmt_kbps_peak(compute_peak(mp.io_read_history, mp.io_write_history, 100.0f));
+        case 3:
+            return fmt_kbps_peak(compute_peak(mp.net_recv_history, mp.net_send_history, 100.0f));
         default:
             return "100%";
     }
@@ -221,14 +256,12 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
 
     const uint32_t accent = tab_accent(tab);
     const float phase = state.chart_scroll_phase.get();
-
     std::vector<WaveformSeries> series;
     float max_val = 100.0f;
 
     switch (tab) {
         case 0:
             series.push_back({pad_60(mp.cpu_history), kPerfCpuColor, 1.5f, true, false});
-            max_val = 100.0f;
             break;
         case 1: {
             auto priv = pad_60(mp.mem_priv_history);
@@ -256,7 +289,6 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
         }
         case 4:
             series.push_back({pad_60(mp.gpu_history), kPerfGpuColor, 1.5f, true, false});
-            max_val = 100.0f;
             break;
         default:
             series.push_back({pad_60(mp.cpu_history), kPerfCpuColor, 1.5f, true, false});
@@ -282,7 +314,7 @@ ktui::WidgetPtr make_kv_row(UiAppState& state,
     return ktui::VStack {
         ktui::Text(label).font_size(11.5f).color(muted_lbl),
         ktui::Text(init_val)
-            .font_size(17.0f)
+            .font_size(16.0f)
             .font_weight(ktui::FontWeight::SemiBold)
             .color(val_col)
             .tabular_nums(true)
@@ -297,7 +329,7 @@ ktui::WidgetPtr make_kv_row(UiAppState& state,
 ktui::WidgetPtr build_detail_panel(UiAppState& state, const std::shared_ptr<MonitoredProcessState>& mp, int tab) {
     std::vector<ktui::WidgetPtr> cols;
     switch (tab) {
-        case 0: // CPU
+        case 0:
             cols.push_back(make_kv_row(state, mp, KTMT("Utilization"), [](const ktm::ProcessInfo& p) { return fmt_percent(p.cpu_percent); }));
             cols.push_back(make_kv_row(state, mp, KTMT("CPU time"), [](const ktm::ProcessInfo& p) { return fmt_cpu_time(p.cpu_time_100ns); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Threads"), [](const ktm::ProcessInfo& p) { return fmt_count(p.thread_count); }));
@@ -305,7 +337,7 @@ ktui::WidgetPtr build_detail_panel(UiAppState& state, const std::shared_ptr<Moni
             cols.push_back(make_kv_row(state, mp, KTMT("Base priority"), [](const ktm::ProcessInfo& p) { return std::to_string(p.base_priority); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Status"), [](const ktm::ProcessInfo& p) { return std::string(proc_status_label(p.status)); }));
             break;
-        case 1: // Memory
+        case 1:
             cols.push_back(make_kv_row(state, mp, KTMT("Memory (active private working set)"), [](const ktm::ProcessInfo& p) { return fmt_bytes(p.private_working_set_bytes); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Working set (memory)"), [](const ktm::ProcessInfo& p) { return fmt_bytes(p.working_set_bytes); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Peak working set (memory)"), [](const ktm::ProcessInfo& p) { return fmt_bytes(p.peak_working_set_bytes); }));
@@ -313,7 +345,7 @@ ktui::WidgetPtr build_detail_panel(UiAppState& state, const std::shared_ptr<Moni
             cols.push_back(make_kv_row(state, mp, KTMT("Paged pool"), [](const ktm::ProcessInfo& p) { return fmt_bytes(p.paged_pool_bytes); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Page faults"), [](const ktm::ProcessInfo& p) { return fmt_count(p.page_fault_count); }));
             break;
-        case 2: // IO
+        case 2:
             cols.push_back(make_kv_row(state, mp, KTMT("Read speed"), [](const ktm::ProcessInfo& p) { return fmt_rate_mb(p.disk_read_bytes_per_sec); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Write speed"), [](const ktm::ProcessInfo& p) { return fmt_rate_mb(p.disk_write_bytes_per_sec); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Disk (total)"), [](const ktm::ProcessInfo& p) { return fmt_rate_mb(p.disk_total_bytes_per_sec); }));
@@ -321,12 +353,12 @@ ktui::WidgetPtr build_detail_panel(UiAppState& state, const std::shared_ptr<Moni
             cols.push_back(make_kv_row(state, mp, KTMT("I/O write bytes"), [](const ktm::ProcessInfo& p) { return fmt_bytes(p.io_write_bytes); }));
             cols.push_back(make_kv_row(state, mp, KTMT("I/O other bytes"), [](const ktm::ProcessInfo& p) { return fmt_bytes(p.io_other_bytes); }));
             break;
-        case 3: // Network
+        case 3:
             cols.push_back(make_kv_row(state, mp, KTMT("Receive"), [](const ktm::ProcessInfo& p) { return fmt_net_mbps(p.network_recv_bytes_per_sec * 8.0); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Send"), [](const ktm::ProcessInfo& p) { return fmt_net_mbps(p.network_send_bytes_per_sec * 8.0); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Total network"), [](const ktm::ProcessInfo& p) { return fmt_net_mbps(p.network_bytes_per_sec * 8.0); }));
             break;
-        case 4: // GPU
+        case 4:
             cols.push_back(make_kv_row(state, mp, KTMT("GPU"), [](const ktm::ProcessInfo& p) { return fmt_percent(p.gpu_percent); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Dedicated GPU memory"), [](const ktm::ProcessInfo& p) { return fmt_bytes(p.gpu_dedicated_bytes); }));
             cols.push_back(make_kv_row(state, mp, KTMT("Shared GPU memory"), [](const ktm::ProcessInfo& p) { return fmt_bytes(p.gpu_shared_bytes); }));
@@ -336,7 +368,6 @@ ktui::WidgetPtr build_detail_panel(UiAppState& state, const std::shared_ptr<Moni
             break;
     }
 
-    // Wrap into rows of 3 items each
     std::vector<ktui::WidgetPtr> rows_vec;
     for (size_t i = 0; i < cols.size(); i += 3) {
         std::vector<ktui::WidgetPtr> row_vec;
@@ -353,8 +384,262 @@ ktui::WidgetPtr build_detail_panel(UiAppState& state, const std::shared_ptr<Moni
                 .align_items(ktui::AlignItems::FlexStart));
     }
     return ktui::VStack(std::move(rows_vec))
-        .spacing(12.0f)
+        .spacing(10.0f)
         .align_items(ktui::AlignItems::Stretch);
+}
+
+std::vector<ktui::DataGridColumn> columns_for_etw_view(int sec, int sub) {
+    switch (sec) {
+        case 1: // File I/O (total ~930px)
+            if (sub == 0) {
+                return {
+                    ktui::DataGridColumn(KTMT("File path")).width(530.0f).sortable(true),
+                    ktui::DataGridColumn(KTMT("Reads")).width(76.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Writes")).width(76.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Read bytes")).width(90.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Write bytes")).width(90.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Other")).width(68.0f).sortable(true).numeric(true)
+                };
+            }
+            return {
+                ktui::DataGridColumn(KTMT("Time")).width(96.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Operation")).width(120.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Size")).width(94.0f).sortable(true).numeric(true),
+                ktui::DataGridColumn(KTMT("File path")).width(620.0f).sortable(true)
+            };
+        case 2: // Threads & Modules (total ~930px)
+            if (sub == 0) {
+                return {
+                    ktui::DataGridColumn("TID").width(80.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("State")).width(86.0f).sortable(true),
+                    ktui::DataGridColumn(KTMT("Base priority")).width(94.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Start address")).width(150.0f).sortable(true),
+                    ktui::DataGridColumn(KTMT("Start symbol")).width(520.0f).sortable(true)
+                };
+            }
+            return {
+                ktui::DataGridColumn(KTMT("Module")).width(190.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Base address")).width(150.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Size")).width(90.0f).sortable(true).numeric(true),
+                ktui::DataGridColumn(KTMT("Path")).width(500.0f).sortable(true)
+            };
+        case 3: // Network & DNS (total ~930px)
+            if (sub == 0) {
+                return {
+                    ktui::DataGridColumn(KTMT("Protocol")).width(68.0f).sortable(true),
+                    ktui::DataGridColumn(KTMT("Local endpoint")).width(210.0f).sortable(true),
+                    ktui::DataGridColumn(KTMT("Remote endpoint")).width(210.0f).sortable(true),
+                    ktui::DataGridColumn(KTMT("Status")).width(110.0f).sortable(true),
+                    ktui::DataGridColumn(KTMT("Send")).width(110.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Receive")).width(110.0f).sortable(true).numeric(true),
+                    ktui::DataGridColumn(KTMT("Packets")).width(112.0f).sortable(true).numeric(true)
+                };
+            }
+            return {
+                ktui::DataGridColumn(KTMT("Time")).width(96.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Domain")).width(280.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Type")).width(74.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Result")).width(380.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Status")).width(100.0f).sortable(true)
+            };
+        default:
+            return {ktui::DataGridColumn(KTMT("Name")).width(200.0f)};
+    }
+}
+
+std::string format_etw_summary(const MonitoredProcessState& mp, int sec, int sub) {
+    const auto& s = mp.etw_snapshot;
+    char buf[256]{};
+    switch (sec) {
+        case 1:
+            std::snprintf(buf, sizeof(buf), "%s: %zu   ·   %s: %zu",
+                          KTMT("Files"), s.file_aggs.size(), KTMT("Events"), s.file_events.size());
+            return buf;
+        case 2:
+            std::snprintf(buf, sizeof(buf), "%s: %zu   ·   %s: %zu",
+                          KTMT("Threads"), s.threads.size(), KTMT("Modules"), s.modules.size());
+            return buf;
+        case 3:
+            std::snprintf(buf, sizeof(buf), "%s: %zu   ·   DNS: %zu",
+                          KTMT("Flows"), s.net_flows.size(), s.dns_events.size());
+            return buf;
+        default:
+            return "";
+    }
+}
+
+void populate_etw_grid(const UiAppState& state,
+                       const MonitoredProcessState& mp,
+                       int sort_col,
+                       ktui::DataGridSortDirection sort_dir,
+                       std::vector<ktui::DataGridRow>& rows,
+                       std::vector<std::string>& row_ids,
+                       std::vector<std::string>& row_details) {
+    rows.clear();
+    row_ids.clear();
+    row_details.clear();
+    const auto& s = mp.etw_snapshot;
+    const int sec = mp.main_section.get();
+    const int sub = mp.sub_mode.get();
+    const std::string filt = state.search_query.get();
+    const bool anom = mp.only_anomalies.get();
+
+    struct Entry {
+        std::string id;
+        std::vector<std::string> cells;
+        std::vector<ktui::DataGridCellMeta> metas;
+        std::string detail;
+        uint64_t num_keys[7]{};
+        bool is_num[7]{};
+    };
+    std::vector<Entry> entries;
+
+    auto warn_meta = [](bool hot) -> ktui::DataGridCellMeta {
+        return hot ? ktui::DataGridCellMeta{.heat = 0.75f} : ktui::DataGridCellMeta{};
+    };
+
+    switch (sec) {
+        case 1:
+            if (sub == 0) {
+                for (const auto& f : s.file_aggs) {
+                    if (!contains_icase(f.path, filt)) continue;
+                    if (anom && f.write_ops == 0) continue;
+                    Entry e;
+                    e.id = f.path;
+                    e.cells = {f.path, fmt_count(f.read_ops), fmt_count(f.write_ops),
+                               fmt_bytes(f.read_bytes), fmt_bytes(f.write_bytes), fmt_count(f.other_ops)};
+                    e.metas = {ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{},
+                               warn_meta(f.write_ops > 0), ktui::DataGridCellMeta{},
+                               warn_meta(f.write_bytes > 0), ktui::DataGridCellMeta{}};
+                    e.detail = f.path;
+                    e.num_keys[1] = f.read_ops;    e.is_num[1] = true;
+                    e.num_keys[2] = f.write_ops;   e.is_num[2] = true;
+                    e.num_keys[3] = f.read_bytes;  e.is_num[3] = true;
+                    e.num_keys[4] = f.write_bytes; e.is_num[4] = true;
+                    e.num_keys[5] = f.other_ops;   e.is_num[5] = true;
+                    entries.push_back(std::move(e));
+                }
+            } else {
+                for (size_t i = 0; i < s.file_events.size(); ++i) {
+                    const auto& ev = s.file_events[i];
+                    if (!contains_icase(ev.path, filt) && !contains_icase(ev.op, filt)) continue;
+                    const bool is_wr = (ev.op.find("Write") != std::string::npos || ev.op.find("Delete") != std::string::npos);
+                    if (anom && !is_wr) continue;
+                    Entry e;
+                    e.id = ev.time_str + "|" + ev.op + "|" + ev.path;
+                    e.cells = {ev.time_str, ev.op, fmt_bytes(ev.size_bytes), ev.path};
+                    e.metas = {ktui::DataGridCellMeta{}, warn_meta(is_wr), ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{}};
+                    e.detail = ev.op + "  (" + fmt_bytes(ev.size_bytes) + ")  —  " + ev.path;
+                    e.num_keys[2] = ev.size_bytes; e.is_num[2] = true;
+                    entries.push_back(std::move(e));
+                }
+            }
+            break;
+
+        case 2:
+            if (sub == 0) {
+                for (const auto& t : s.threads) {
+                    if (!contains_icase(t.start_symbol, filt) && !contains_icase(std::to_string(t.tid), filt)) continue;
+                    Entry e;
+                    e.id = "th:" + std::to_string(t.tid);
+                    e.cells = {std::to_string(t.tid), t.state, std::to_string(t.base_priority),
+                               fmt_hex64(t.start_address), t.start_symbol};
+                    e.metas = {ktui::DataGridCellMeta{}, warn_meta(t.state == "Exited"),
+                               ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{}};
+                    e.detail = "TID " + std::to_string(t.tid) + " (" + t.state + ")  " +
+                               fmt_hex64(t.start_address) + "  " + t.start_symbol;
+                    e.num_keys[0] = t.tid; e.is_num[0] = true;
+                    e.num_keys[2] = static_cast<uint64_t>(t.base_priority + 100); e.is_num[2] = true;
+                    e.num_keys[3] = t.start_address; e.is_num[3] = true;
+                    entries.push_back(std::move(e));
+                }
+            } else {
+                for (const auto& m : s.modules) {
+                    if (!contains_icase(m.name, filt) && !contains_icase(m.path, filt)) continue;
+                    Entry e;
+                    e.id = "mod:" + fmt_hex64(m.base_address);
+                    e.cells = {m.name, fmt_hex64(m.base_address), fmt_bytes(m.size_bytes), m.path};
+                    e.metas = {warn_meta(m.loaded_via_etw), ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{}};
+                    e.detail = m.name + " [" + fmt_hex64(m.base_address) + ", " + fmt_bytes(m.size_bytes) + "]  " + m.path;
+                    e.num_keys[1] = m.base_address; e.is_num[1] = true;
+                    e.num_keys[2] = m.size_bytes;   e.is_num[2] = true;
+                    entries.push_back(std::move(e));
+                }
+            }
+            break;
+
+        case 3:
+            if (sub == 0) {
+                for (const auto& f : s.net_flows) {
+                    if (!contains_icase(f.remote_endpoint, filt) &&
+                        !contains_icase(f.local_endpoint, filt) &&
+                        !contains_icase(f.state, filt)) continue;
+                    Entry e;
+                    e.id = f.protocol + "|" + f.local_endpoint + "|" + f.remote_endpoint;
+                    e.cells = {f.protocol, f.local_endpoint, f.remote_endpoint, f.state,
+                               fmt_bytes(f.send_bytes), fmt_bytes(f.recv_bytes), fmt_count(f.packet_count)};
+                    e.metas = {ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{},
+                               warn_meta(f.state == "ESTABLISHED"), ktui::DataGridCellMeta{},
+                               ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{}};
+                    e.detail = f.protocol + "  " + f.local_endpoint + " -> " + f.remote_endpoint + "  [" + f.state + "]";
+                    e.num_keys[4] = f.send_bytes;   e.is_num[4] = true;
+                    e.num_keys[5] = f.recv_bytes;   e.is_num[5] = true;
+                    e.num_keys[6] = f.packet_count; e.is_num[6] = true;
+                    entries.push_back(std::move(e));
+                }
+            } else {
+                for (size_t i = 0; i < s.dns_events.size(); ++i) {
+                    const auto& d = s.dns_events[i];
+                    if (!contains_icase(d.query_name, filt) && !contains_icase(d.result, filt)) continue;
+                    if (anom && d.status == 0) continue;
+                    Entry e;
+                    e.id = d.time_str + "|" + d.query_name + "|" + d.query_type;
+                    e.cells = {d.time_str, d.query_name, d.query_type, d.result, fmt_status_code(d.status)};
+                    e.metas = {ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{}, ktui::DataGridCellMeta{},
+                               ktui::DataGridCellMeta{}, warn_meta(d.status != 0)};
+                    e.detail = d.query_name + " (" + d.query_type + ")  ->  " + d.result;
+                    entries.push_back(std::move(e));
+                }
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    if (sort_col >= 0 && sort_col < 7 && sort_dir != ktui::DataGridSortDirection::None && !entries.empty()) {
+        const bool asc = (sort_dir == ktui::DataGridSortDirection::Ascending);
+        std::stable_sort(entries.begin(), entries.end(), [sort_col, asc](const Entry& a, const Entry& b) {
+            if (static_cast<size_t>(sort_col) >= a.cells.size() || static_cast<size_t>(sort_col) >= b.cells.size()) {
+                return false;
+            }
+            if (a.is_num[sort_col] && b.is_num[sort_col]) {
+                const uint64_t va = a.num_keys[sort_col];
+                const uint64_t vb = b.num_keys[sort_col];
+                if (va != vb) return asc ? (va < vb) : (va > vb);
+            } else {
+                const std::string& sa = a.cells[static_cast<size_t>(sort_col)];
+                const std::string& sb = b.cells[static_cast<size_t>(sort_col)];
+                const int cmp = _stricmp(sa.c_str(), sb.c_str());
+                if (cmp != 0) return asc ? (cmp < 0) : (cmp > 0);
+            }
+            return a.id < b.id;
+        });
+    }
+
+    rows.reserve(entries.size());
+    row_ids.reserve(entries.size());
+    row_details.reserve(entries.size());
+    for (auto& e : entries) {
+        ktui::DataGridRow r(std::move(e.cells));
+        r.id(e.id);
+        if (!e.metas.empty()) {
+            r.cell_meta(std::move(e.metas));
+        }
+        rows.push_back(std::move(r));
+        row_ids.push_back(std::move(e.id));
+        row_details.push_back(std::move(e.detail));
+    }
 }
 
 } // namespace
@@ -374,6 +659,21 @@ void start_monitoring_process(UiAppState& state, uint32_t pid) {
     mp->pid = pid;
     mp->page_id = "mon:" + std::to_string(pid);
     mp->display_name = "PID " + std::to_string(pid);
+    mp->etw_monitor = std::make_shared<ktm::ProcessEtwMonitor>(pid);
+    std::weak_ptr<MonitoredProcessState> weak_mp = mp;
+    std::weak_ptr<UiAppState> weak_st = state.weak_from_this();
+    mp->etw_monitor->set_data_ready_callback([weak_st, weak_mp]() {
+        auto st = weak_st.lock();
+        auto m = weak_mp.lock();
+        if (!st || !m || !st->app) return;
+        st->app->dispatcher().post_task([st, m]() {
+            if (!st->in_tray_background && m->etw_monitor) {
+                m->etw_snapshot = m->etw_monitor->snapshot();
+                st->rev.set(st->rev.get() + 1);
+            }
+        });
+    });
+    mp->etw_snapshot = mp->etw_monitor->snapshot();
 
     if (state.snapshot) {
         if (const auto* proc = ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid)) {
@@ -448,6 +748,12 @@ void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap)
             continue;
         }
         record_sample(*mp, *proc);
+        if (mp->etw_monitor && cur_nav == mp->page_id && mp->main_section.get() != 0) {
+            if (mp->main_section.get() == 2 || mp->main_section.get() == 3) {
+                mp->etw_monitor->refresh_threads_and_modules();
+            }
+            mp->etw_snapshot = mp->etw_monitor->snapshot();
+        }
         ++it;
     }
 
@@ -474,63 +780,12 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
         ? ktui::Color{0.62f, 0.65f, 0.70f, 1.0f}
         : ktui::Color{0.42f, 0.44f, 0.48f, 1.0f};
     const ktui::Color card_border = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.08f};
+        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.09f}
+        : ktui::Color{0.0f, 0.0f, 0.0f, 0.09f};
+    const ktui::Color accent_col = hex_color(kPerfCpuColor);
 
-    auto make_tab_card = [&state, mp, muted_lbl, card_border](int tab_idx, const std::string& title) -> ktui::WidgetPtr {
-        const uint32_t accent = tab_accent(tab_idx);
-        auto card = ktui::Box {
-                ktui::HStack {
-                    ktui::Box{}
-                        .width(4.0f)
-                        .height(28.0f)
-                        .corner_radius(2.0f)
-                        .background_color(hex_color(accent)),
-                    ktui::VStack {
-                        ktui::Text(title).font_size(12.5f).font_weight(ktui::FontWeight::SemiBold),
-                        ktui::Text(tab_summary_value(*mp, tab_idx))
-                            .font_size(12.0f)
-                            .color(muted_lbl)
-                            .tabular_nums(true)
-                            .bind(state.rev, [mp, tab_idx](ktui::RenderText& t, uint64_t) {
-                                t.set_text(tab_summary_value(*mp, tab_idx));
-                            })
-                    }
-                    .spacing(1.0f)
-                    .align_items(ktui::AlignItems::FlexStart)
-                }
-                .spacing(10.0f)
-                .align_items(ktui::AlignItems::Center)
-            }
-            .padding(8.0f, 12.0f)
-            .corner_radius(6.0f)
-            .border_width(1.0f)
-            .border_color(card_border)
-            .pointer_reveal(true)
-            .bind(mp->active_tab, [tab_idx, accent, card_border](ktui::RenderDecoratedBox& b, int cur) {
-                const bool dark = ktui::ThemeContext::current().is_dark;
-                if (cur == tab_idx) {
-                    b.set_background_color(dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
-                                                : ktui::Color{0.0f, 0.0f, 0.0f, 0.05f});
-                    b.set_border_color(hex_color(accent, 0.75f));
-                } else {
-                    b.set_background_color(ktui::Color::transparent());
-                    b.set_border_color(card_border);
-                }
-            })
-            .on_click([&state, mp, tab_idx]() {
-                clear_chart_inspect(state);
-                mp->active_tab.set(tab_idx);
-            });
-        return ktui::Expanded(std::move(card));
-    };
-
-    // Header: Icon + Name + PID + Close monitoring button at top-right
-    std::string sub_text = "PID " + std::to_string(mp->pid);
-    if (!mp->image_path.empty()) {
-        sub_text += "  ·  " + mp->image_path;
-    }
-
+    // Row 1: Clean single-line header (24x24 icon + Name + PID + minimal close icon)
+    std::string pid_text = "PID " + std::to_string(mp->pid);
     auto header = ktui::HStack {
         ktui::Canvas([icon = mp->header_icon.image ? mp->header_icon : mp->icon](ktui::PaintContext& ctx, ktui::Vec2 sz) {
             if (icon.image && icon.image->valid()) {
@@ -538,124 +793,573 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
                 ctx.draw_image(icon.cache_key, ktui::Rect::from_xywh(0.0f, 0.0f, dim, dim),
                                icon.image->width, icon.image->height, icon.image->pixels.data());
             }
-        }).width(32.0f).height(32.0f),
-        ktui::Expanded {
-            ktui::VStack {
-                ktui::Text(mp->display_name).font_size(20.0f).font_weight(ktui::FontWeight::SemiBold),
-                ktui::Text(sub_text).font_size(12.0f).color(muted_lbl)
-            }
-            .spacing(2.0f)
-            .align_items(ktui::AlignItems::FlexStart)
-        },
-        ktui::Button(KTMT("Close monitoring"))
-            .on_click([&state, pid]() {
-                stop_monitoring_process(state, pid);
-            })
-    }
-    .spacing(12.0f)
-    .align_items(ktui::AlignItems::Center);
-
-    // 5 Metric tabs: CPU | Memory | IO | Network | GPU
-    auto tabs_row = ktui::HStack {
-        make_tab_card(0, KTMT("CPU")),
-        make_tab_card(1, KTMT("Memory")),
-        make_tab_card(2, KTMT("I/O")),
-        make_tab_card(3, KTMT("Network")),
-        make_tab_card(4, KTMT("GPU"))
+        }).width(24.0f).height(24.0f),
+        ktui::Text(mp->display_name).font_size(16.0f).font_weight(ktui::FontWeight::SemiBold),
+        ktui::Text(pid_text).font_size(12.0f).color(muted_lbl).tabular_nums(true),
+        ktui::Visibility {
+            ktui::Text("·  " + std::string(KTMT("Paused")))
+                .font_size(11.5f)
+                .color(hex_color(kPerfNetColor))
+        }
+        .visible(mp->etw_paused.get() && mp->main_section.get() != 0)
+        .bind(mp->etw_paused, [mp](ktui::RenderVisibility& v, bool p) {
+            v.set_visible(p && mp->main_section.get() != 0);
+        })
+        .bind(mp->main_section, [mp](ktui::RenderVisibility& v, int sec) {
+            v.set_visible(mp->etw_paused.get() && sec != 0);
+        }),
+        ktui::Visibility {
+            ktui::Text("")
+                .font_size(11.5f)
+                .color(hex_color(kPerfNetColor))
+                .bind(state.rev, [mp](ktui::RenderText& t, uint64_t) {
+                    t.set_text(mp->etw_snapshot.status_message);
+                })
+        }
+        .visible(!mp->etw_snapshot.status_message.empty() && mp->main_section.get() != 0)
+        .bind(state.rev, [mp](ktui::RenderVisibility& v, uint64_t) {
+            v.set_visible(!mp->etw_snapshot.status_message.empty() && mp->main_section.get() != 0);
+        })
+        .bind(mp->main_section, [mp](ktui::RenderVisibility& v, int sec) {
+            v.set_visible(!mp->etw_snapshot.status_message.empty() && sec != 0);
+        }),
+        ktui::Spacer(),
+        ktui::Box {
+            ktui::Text("×").font_size(16.0f).color(muted_lbl)
+        }
+        .width(28.0f)
+        .height(28.0f)
+        .alignment(ktui::Alignment::center())
+        .corner_radius(4.0f)
+        .pointer_reveal(true)
+        .on_click([&state, pid]() {
+            stop_monitoring_process(state, pid);
+        })
     }
     .spacing(8.0f)
-    .align_items(ktui::AlignItems::Stretch);
+    .align_items(ktui::AlignItems::Center);
 
-    // Main live waveform chart
-    auto chart_section = ktui::Expanded {
-        ktui::VStack {
-            ktui::HStack {
-                ktui::Text(chart_top_left_label(mp->active_tab.get()))
-                    .font_size(11.5f)
-                    .color(muted_lbl)
-                    .bind(mp->active_tab, [](ktui::RenderText& t, int tab) {
-                        t.set_text(chart_top_left_label(tab));
+    // Row 2: Borderless Win11 Pivot tabs (left) + inline sub-tabs & live count (right)
+    auto make_pivot_tab = [&state, mp, muted_lbl, accent_col](int sec_idx, const std::string& label) -> ktui::WidgetPtr {
+        return ktui::Box {
+            ktui::VStack {
+                ktui::Text(label)
+                    .font_size(12.5f)
+                    .font_weight(ktui::FontWeight::Medium)
+                    .bind(mp->main_section, [sec_idx, muted_lbl](ktui::RenderText& t, int cur) {
+                        const auto& th = ktui::ThemeContext::current();
+                        t.set_color(cur == sec_idx ? th.colors.text_primary : muted_lbl);
                     }),
-                ktui::Spacer(),
-                ktui::Text(chart_top_right_label(*mp, mp->active_tab.get()))
+                ktui::Box{}
+                    .height(2.0f)
+                    .corner_radius(1.0f)
+                    .bind(mp->main_section, [sec_idx, accent_col](ktui::RenderDecoratedBox& b, int cur) {
+                        b.set_background_color(cur == sec_idx ? accent_col : ktui::Color::transparent());
+                    })
+            }
+            .spacing(4.0f)
+            .align_items(ktui::AlignItems::Stretch)
+        }
+        .padding(4.0f, 8.0f)
+        .corner_radius(4.0f)
+        .pointer_reveal(true)
+        .on_click([&state, mp, sec_idx]() {
+            clear_chart_inspect(state);
+            mp->sub_mode.set(0);
+            mp->selected_detail.set("");
+            mp->main_section.set(sec_idx);
+            sync_etw_mask(*mp);
+            state.rev.set(state.rev.get() + 1);
+        });
+    };
+
+    auto make_sub_tab = [&state, mp, muted_lbl](int sub_idx, const std::string& label) -> ktui::WidgetPtr {
+        return ktui::Box {
+            ktui::Text(label)
+                .font_size(11.5f)
+                .bind(mp->sub_mode, [sub_idx, muted_lbl](ktui::RenderText& t, int cur) {
+                    const auto& th = ktui::ThemeContext::current();
+                    t.set_color(cur == sub_idx ? th.colors.text_primary : muted_lbl);
+                    t.set_font_weight(cur == sub_idx ? ktui::FontWeight::SemiBold : ktui::FontWeight::Regular);
+                })
+        }
+        .padding(3.0f, 7.0f)
+        .corner_radius(4.0f)
+        .pointer_reveal(true)
+        .on_click([&state, mp, sub_idx]() {
+            mp->sub_mode.set(sub_idx);
+            mp->selected_detail.set("");
+            state.rev.set(state.rev.get() + 1);
+        });
+    };
+
+    auto sub_switcher = ktui::HStack {
+        ktui::Visibility {
+            ktui::HStack {
+                make_sub_tab(0, KTMT("Aggregated")),
+                make_sub_tab(1, KTMT("Live stream"))
+            }.spacing(2.0f).align_items(ktui::AlignItems::Center)
+        }.visible(false).bind(mp->main_section, [](ktui::RenderVisibility& v, int sec) {
+            v.set_visible(sec == 1);
+        }),
+        ktui::Visibility {
+            ktui::HStack {
+                make_sub_tab(0, KTMT("Threads")),
+                make_sub_tab(1, KTMT("Modules (DLL)"))
+            }.spacing(2.0f).align_items(ktui::AlignItems::Center)
+        }.visible(false).bind(mp->main_section, [](ktui::RenderVisibility& v, int sec) {
+            v.set_visible(sec == 2);
+        }),
+        ktui::Visibility {
+            ktui::HStack {
+                make_sub_tab(0, KTMT("Network flows")),
+                make_sub_tab(1, KTMT("DNS queries"))
+            }.spacing(2.0f).align_items(ktui::AlignItems::Center)
+        }.visible(false).bind(mp->main_section, [](ktui::RenderVisibility& v, int sec) {
+            v.set_visible(sec == 3);
+        })
+    }.align_items(ktui::AlignItems::Center);
+
+    auto section_bar = ktui::HStack {
+        make_pivot_tab(0, KTMT("Performance")),
+        make_pivot_tab(1, KTMT("File I/O")),
+        make_pivot_tab(2, KTMT("Threads & Modules")),
+        make_pivot_tab(3, KTMT("Network & DNS")),
+        ktui::Spacer(),
+        ktui::Visibility {
+            ktui::HStack {
+                std::move(sub_switcher),
+                ktui::Text("·").font_size(11.5f).color(muted_lbl),
+                ktui::Text("")
                     .font_size(11.5f)
                     .color(muted_lbl)
                     .tabular_nums(true)
-                    .bind(mp->active_tab, [mp](ktui::RenderText& t, int tab) {
-                        t.set_text(chart_top_right_label(*mp, tab));
-                    })
                     .bind(state.rev, [mp](ktui::RenderText& t, uint64_t) {
-                        t.set_text(chart_top_right_label(*mp, mp->active_tab.get()));
+                        t.set_text(format_etw_summary(*mp, mp->main_section.get(), mp->sub_mode.get()));
                     })
-            }.align_items(ktui::AlignItems::Center),
-            ktui::Expanded {
-                ktui::Canvas([&state, mp](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_monitor_chart(state, *mp, ctx, sz);
-                })
-                .height(-1.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.chart_scroll_phase, [](ktui::RenderCanvas& c, float) { c.mark_needs_paint(); })
-                .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .bind(mp->active_tab, [](ktui::RenderCanvas& c, int) { c.mark_needs_paint(); })
-                .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .on_pointer_down([&state, mp](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
-                    state.last_chart_pointer_ts = std::chrono::steady_clock::now();
-                    if (ev.button == ktui::PointerButton::Secondary) {
-                        clear_chart_inspect(state);
-                        return;
-                    }
-                    if (ev.button == ktui::PointerButton::Primary) {
-                        const int tab = mp->active_tab.get();
-                        const std::string cid = mp->page_id + ":" + std::to_string(tab);
-                        begin_or_update_chart_inspect(
-                            state, cid, ev.local_position, sz,
-                            [mp, tab](ChartInspectState& out) { populate_monitor_inspect(*mp, tab, out); });
-                    }
-                })
-            },
+                    .bind(mp->main_section, [mp](ktui::RenderText& t, int sec) {
+                        t.set_text(format_etw_summary(*mp, sec, mp->sub_mode.get()));
+                    })
+                    .bind(mp->sub_mode, [mp](ktui::RenderText& t, int sub) {
+                        t.set_text(format_etw_summary(*mp, mp->main_section.get(), sub));
+                    })
+            }
+            .spacing(6.0f)
+            .align_items(ktui::AlignItems::Center)
+        }
+        .visible(mp->main_section.get() != 0)
+        .bind(mp->main_section, [](ktui::RenderVisibility& v, int sec) { v.set_visible(sec != 0); })
+    }
+    .spacing(4.0f)
+    .align_items(ktui::AlignItems::Center);
+
+    // ===== Section 0: 5-metric Performance charts =====
+    auto make_tab_card = [&state, mp, muted_lbl, card_border](int tab_idx, const std::string& title) -> ktui::WidgetPtr {
+        const uint32_t accent = tab_accent(tab_idx);
+        auto card = ktui::Box {
             ktui::HStack {
-                ktui::Text(KTMT("60 seconds")).font_size(11.0f).color(muted_lbl),
-                ktui::Spacer(),
-                ktui::Text("0").font_size(11.0f).color(muted_lbl)
-            }.align_items(ktui::AlignItems::Center)
+                ktui::Box{}
+                    .width(4.0f)
+                    .height(26.0f)
+                    .corner_radius(2.0f)
+                    .background_color(hex_color(accent)),
+                ktui::VStack {
+                    ktui::Text(title).font_size(12.0f).font_weight(ktui::FontWeight::SemiBold),
+                    ktui::Text(tab_summary_value(*mp, tab_idx))
+                        .font_size(12.0f)
+                        .color(muted_lbl)
+                        .tabular_nums(true)
+                        .bind(state.rev, [mp, tab_idx](ktui::RenderText& t, uint64_t) {
+                            t.set_text(tab_summary_value(*mp, tab_idx));
+                        })
+                }
+                .spacing(1.0f)
+                .align_items(ktui::AlignItems::FlexStart)
+            }
+            .spacing(8.0f)
+            .align_items(ktui::AlignItems::Center)
+        }
+        .padding(7.0f, 10.0f)
+        .corner_radius(6.0f)
+        .border_width(1.0f)
+        .border_color(card_border)
+        .pointer_reveal(true)
+        .bind(mp->active_tab, [tab_idx, accent, card_border](ktui::RenderDecoratedBox& b, int cur) {
+            const bool dark = ktui::ThemeContext::current().is_dark;
+            if (cur == tab_idx) {
+                b.set_background_color(dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
+                                            : ktui::Color{0.0f, 0.0f, 0.0f, 0.05f});
+                b.set_border_color(hex_color(accent, 0.75f));
+            } else {
+                b.set_background_color(ktui::Color::transparent());
+                b.set_border_color(card_border);
+            }
+        })
+        .on_click([&state, mp, tab_idx]() {
+            clear_chart_inspect(state);
+            mp->active_tab.set(tab_idx);
+        });
+        return ktui::Expanded(std::move(card));
+    };
+
+    auto perf_section = ktui::Visibility {
+        ktui::VStack {
+            ktui::HStack {
+                make_tab_card(0, KTMT("CPU")),
+                make_tab_card(1, KTMT("Memory")),
+                make_tab_card(2, KTMT("I/O")),
+                make_tab_card(3, KTMT("Network")),
+                make_tab_card(4, KTMT("GPU"))
+            }
+            .spacing(8.0f)
+            .align_items(ktui::AlignItems::Stretch),
+            ktui::Expanded {
+                ktui::VStack {
+                    ktui::HStack {
+                        ktui::Text(chart_top_left_label(mp->active_tab.get()))
+                            .font_size(11.5f)
+                            .color(muted_lbl)
+                            .bind(mp->active_tab, [](ktui::RenderText& t, int tab) {
+                                t.set_text(chart_top_left_label(tab));
+                            }),
+                        ktui::Spacer(),
+                        ktui::Text(chart_top_right_label(*mp, mp->active_tab.get()))
+                            .font_size(11.5f)
+                            .color(muted_lbl)
+                            .tabular_nums(true)
+                            .bind(mp->active_tab, [mp](ktui::RenderText& t, int tab) {
+                                t.set_text(chart_top_right_label(*mp, tab));
+                            })
+                            .bind(state.rev, [mp](ktui::RenderText& t, uint64_t) {
+                                t.set_text(chart_top_right_label(*mp, mp->active_tab.get()));
+                            })
+                    }.align_items(ktui::AlignItems::Center),
+                    ktui::Expanded {
+                        ktui::Canvas([&state, mp](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                            paint_monitor_chart(state, *mp, ctx, sz);
+                        })
+                        .height(-1.0f)
+                        .corner_radius(0.0f)
+                        .border_width(0.0f)
+                        .background_color(ktui::Color::transparent())
+                        .border_color(ktui::Color::transparent())
+                        .bind(state.chart_scroll_phase, [](ktui::RenderCanvas& c, float) { c.mark_needs_paint(); })
+                        .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
+                        .bind(mp->active_tab, [](ktui::RenderCanvas& c, int) { c.mark_needs_paint(); })
+                        .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
+                        .on_pointer_down([&state, mp](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
+                            state.last_chart_pointer_ts = std::chrono::steady_clock::now();
+                            if (ev.button == ktui::PointerButton::Secondary) {
+                                clear_chart_inspect(state);
+                                return;
+                            }
+                            if (ev.button == ktui::PointerButton::Primary) {
+                                const int tab = mp->active_tab.get();
+                                const std::string cid = mp->page_id + ":" + std::to_string(tab);
+                                begin_or_update_chart_inspect(
+                                    state, cid, ev.local_position, sz,
+                                    [mp, tab](ChartInspectState& out) { populate_monitor_inspect(*mp, tab, out); });
+                            }
+                        })
+                    },
+                    ktui::HStack {
+                        ktui::Text(KTMT("60 seconds")).font_size(11.0f).color(muted_lbl),
+                        ktui::Spacer(),
+                        ktui::Text("0").font_size(11.0f).color(muted_lbl)
+                    }.align_items(ktui::AlignItems::Center)
+                }
+                .spacing(4.0f)
+                .align_items(ktui::AlignItems::Stretch)
+            },
+            ktui::VStack {
+                ktui::Visibility { build_detail_panel(state, mp, 0) }
+                    .visible(mp->active_tab.get() == 0)
+                    .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 0); }),
+                ktui::Visibility { build_detail_panel(state, mp, 1) }
+                    .visible(mp->active_tab.get() == 1)
+                    .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 1); }),
+                ktui::Visibility { build_detail_panel(state, mp, 2) }
+                    .visible(mp->active_tab.get() == 2)
+                    .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 2); }),
+                ktui::Visibility { build_detail_panel(state, mp, 3) }
+                    .visible(mp->active_tab.get() == 3)
+                    .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 3); }),
+                ktui::Visibility { build_detail_panel(state, mp, 4) }
+                    .visible(mp->active_tab.get() == 4)
+                    .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 4); })
+            }
+            .padding(4.0f, 0.0f)
+            .align_items(ktui::AlignItems::Stretch)
+        }
+        .spacing(10.0f)
+        .align_items(ktui::AlignItems::Stretch)
+    }
+    .visible(mp->main_section.get() == 0)
+    .bind(mp->main_section, [](ktui::RenderVisibility& v, int sec) { v.set_visible(sec == 0); });
+
+    // ===== Section 1..3: Clean ETW DataGrid (context-menu driven, stable sort & selection) =====
+    auto row_ids = std::make_shared<std::vector<std::string>>();
+    auto row_details = std::make_shared<std::vector<std::string>>();
+    auto selected_row_id = std::make_shared<std::string>();
+    auto last_col_sig = std::make_shared<int>(-1);
+    auto last_data_seq = std::make_shared<uint64_t>(UINT64_MAX);
+    auto last_filter_sig = std::make_shared<std::string>();
+    auto last_sort_sig = std::make_shared<int>(-999);
+    auto etw_has_rows = std::make_shared<ktui::State<bool>>(false);
+
+    auto refresh_etw_grid = [&state, mp, row_ids, row_details, selected_row_id, etw_has_rows,
+                             last_col_sig, last_data_seq, last_filter_sig, last_sort_sig](ktui::RenderDataGrid& grid) {
+        const int sig = mp->main_section.get() * 10 + mp->sub_mode.get();
+        if (*last_col_sig != sig) {
+            *last_col_sig = sig;
+            *last_data_seq = UINT64_MAX;
+            selected_row_id->clear();
+            grid.set_sort_state(-1, ktui::DataGridSortDirection::None);
+            grid.set_columns(columns_for_etw_view(mp->main_section.get(), mp->sub_mode.get()));
+        }
+        const int scol = grid.sorted_column();
+        const auto sdir = grid.sort_direction();
+        const int sort_sig = scol * 8 + static_cast<int>(sdir);
+        const std::string fsig = state.search_query.get() + (mp->only_anomalies.get() ? "|1" : "|0");
+        if (*last_data_seq == mp->etw_snapshot.data_seq &&
+            *last_filter_sig == fsig &&
+            *last_sort_sig == sort_sig) {
+            return;
+        }
+        *last_data_seq = mp->etw_snapshot.data_seq;
+        *last_filter_sig = fsig;
+        *last_sort_sig = sort_sig;
+
+        std::vector<ktui::DataGridRow> rows;
+        populate_etw_grid(state, *mp, scol, sdir, rows, *row_ids, *row_details);
+        etw_has_rows->set(!rows.empty());
+        grid.set_tree_rows(std::move(rows));
+
+        if (!selected_row_id->empty()) {
+            if (grid.select_row_by_id(*selected_row_id, false)) {
+                for (size_t i = 0; i < row_ids->size(); ++i) {
+                    if ((*row_ids)[i] == *selected_row_id && i < row_details->size()) {
+                        mp->selected_detail.set((*row_details)[i]);
+                        break;
+                    }
+                }
+            }
+        }
+    };
+
+    auto etw_grid = ktui::DataGrid()
+        .multi_select(false)
+        .reserve_scrollbar_space(true)
+        .columns(columns_for_etw_view(1, 0))
+        .row_height(21.0f)
+        .tabular_nums(true)
+        .on_row_selected([mp, row_ids, row_details, selected_row_id](size_t idx) {
+            if (idx < row_ids->size()) {
+                *selected_row_id = (*row_ids)[idx];
+            }
+            if (idx < row_details->size()) {
+                mp->selected_detail.set((*row_details)[idx]);
+            }
+        })
+        .context_menu_builder([&state, mp, row_ids, row_details, selected_row_id](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
+            std::string row_txt = mp->selected_detail.get();
+            if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < row_details->size()) {
+                row_txt = (*row_details)[static_cast<size_t>(ev.vis_row)];
+                mp->selected_detail.set(row_txt);
+                if (static_cast<size_t>(ev.vis_row) < row_ids->size()) {
+                    *selected_row_id = (*row_ids)[static_cast<size_t>(ev.vis_row)];
+                }
+            }
+            const bool paused = mp->etw_paused.get();
+            const bool anom = mp->only_anomalies.get();
+            return {
+                ktui::MenuFlyoutItem(KTMT("Copy"))
+                    .svg(menu_icons::kCopy)
+                    .disabled(row_txt.empty())
+                    .on_click([row_txt]() { copy_text_to_clipboard(row_txt); }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem(KTMT("Writes / Anomalies"))
+                    .is_checkable(true)
+                    .checked(anom)
+                    .on_click([&state, mp]() {
+                        mp->only_anomalies.set(!mp->only_anomalies.get());
+                        state.rev.set(state.rev.get() + 1);
+                    }),
+                ktui::MenuFlyoutItem(paused ? KTMT("Resume") : KTMT("Pause"))
+                    .svg(paused ? menu_icons::kPlay : menu_icons::kPause)
+                    .on_click([mp]() {
+                        const bool next = !mp->etw_paused.get();
+                        mp->etw_paused.set(next);
+                        if (mp->etw_monitor) mp->etw_monitor->set_paused(next);
+                    }),
+                ktui::MenuFlyoutItem(KTMT("Clear"))
+                    .svg(menu_icons::kTrash)
+                    .on_click([&state, mp]() {
+                        if (mp->etw_monitor) {
+                            mp->etw_monitor->clear();
+                            mp->etw_snapshot = mp->etw_monitor->snapshot();
+                        }
+                        mp->selected_detail.set("");
+                        state.rev.set(state.rev.get() + 1);
+                    }),
+                ktui::MenuFlyoutItem::separator(),
+                ktui::MenuFlyoutItem(KTMT("Close monitoring"))
+                    .svg(menu_icons::kClose)
+                    .on_click([&state, pid = mp->pid]() {
+                        stop_monitoring_process(state, pid);
+                    })
+            };
+        })
+        .bind(state.rev, [refresh_etw_grid, mp](ktui::RenderDataGrid& g, uint64_t) {
+            if (mp->main_section.get() != 0) refresh_etw_grid(g);
+        })
+        .bind(state.search_query, [refresh_etw_grid, mp](ktui::RenderDataGrid& g, const std::string&) {
+            if (mp->main_section.get() != 0) refresh_etw_grid(g);
+        })
+        .bind(mp->main_section, [refresh_etw_grid, mp](ktui::RenderDataGrid& g, int sec) {
+            if (sec != 0) refresh_etw_grid(g);
+        })
+        .bind(mp->sub_mode, [refresh_etw_grid, mp](ktui::RenderDataGrid& g, int) {
+            if (mp->main_section.get() != 0) refresh_etw_grid(g);
+        })
+        .bind(mp->only_anomalies, [refresh_etw_grid, mp](ktui::RenderDataGrid& g, bool) {
+            if (mp->main_section.get() != 0) refresh_etw_grid(g);
+        });
+
+    auto etw_section = ktui::Visibility {
+        ktui::VStack {
+            ktui::Visibility {
+                ktui::InfoBar(KTMT("Kernel ETW events (File I/O, Thread/Module, Network) require Administrator privileges."))
+                    .title(KTMT("Permission notice"))
+                    .severity(ktui::InfoBarSeverity::Warning)
+                    .action_text(KTMT("Elevate now"))
+                    .is_closable(false)
+                    .on_action([&state]() { relaunch_self_as_admin(state); })
+            }
+            .visible(false)
+            .bind(state.rev, [mp](ktui::RenderVisibility& v, uint64_t) {
+                v.set_visible(mp->etw_snapshot.requires_elevation);
+            })
+            .bind(mp->main_section, [mp](ktui::RenderVisibility& v, int) {
+                v.set_visible(mp->etw_snapshot.requires_elevation);
+            }),
+
+            ktui::Expanded {
+                ktui::ZStack {
+                    std::move(etw_grid),
+                    ktui::Visibility {
+                        ktui::Box {
+                            ktui::VStack {
+                                ktui::Visibility {
+                                    ktui::ProgressRing()
+                                        .indeterminate(true)
+                                        .size(26.0f)
+                                        .stroke_width(2.5f)
+                                }
+                                .visible(true)
+                                .bind(state.rev, [&state, mp](ktui::RenderVisibility& v, uint64_t) {
+                                    const bool has_err = mp->etw_snapshot.requires_elevation || !mp->etw_snapshot.status_message.empty();
+                                    v.set_visible(state.search_query.get().empty() && !mp->etw_paused.get() && !has_err);
+                                })
+                                .bind(state.search_query, [mp](ktui::RenderVisibility& v, const std::string& q) {
+                                    const bool has_err = mp->etw_snapshot.requires_elevation || !mp->etw_snapshot.status_message.empty();
+                                    v.set_visible(q.empty() && !mp->etw_paused.get() && !has_err);
+                                })
+                                .bind(mp->etw_paused, [&state, mp](ktui::RenderVisibility& v, bool p) {
+                                    const bool has_err = mp->etw_snapshot.requires_elevation || !mp->etw_snapshot.status_message.empty();
+                                    v.set_visible(state.search_query.get().empty() && !p && !has_err);
+                                }),
+                                ktui::Text(KTMT("Starting real-time ETW trace..."))
+                                    .font_size(12.5f)
+                                    .color(muted_lbl)
+                                    .bind(state.rev, [&state, mp](ktui::RenderText& t, uint64_t) {
+                                        if (!state.search_query.get().empty()) {
+                                            t.set_text(KTMT("No matching items"));
+                                        } else if (mp->etw_snapshot.requires_elevation) {
+                                            t.set_text(KTMT("Administrator privileges required for ETW trace"));
+                                        } else if (!mp->etw_snapshot.status_message.empty()) {
+                                            t.set_text(mp->etw_snapshot.status_message);
+                                        } else if (mp->etw_paused.get()) {
+                                            t.set_text(KTMT("Capture paused"));
+                                        } else if (mp->etw_snapshot.initializing) {
+                                            t.set_text(KTMT("Starting real-time ETW trace..."));
+                                        } else if (mp->main_section.get() == 1) {
+                                            t.set_text(KTMT("Listening for file I/O activity from this process..."));
+                                        } else if (mp->main_section.get() == 2) {
+                                            t.set_text(KTMT("Loading threads and modules..."));
+                                        } else {
+                                            t.set_text(KTMT("Listening for network & DNS activity..."));
+                                        }
+                                    })
+                                    .bind(mp->main_section, [&state, mp](ktui::RenderText& t, int sec) {
+                                        if (!state.search_query.get().empty()) {
+                                            t.set_text(KTMT("No matching items"));
+                                        } else if (mp->etw_snapshot.requires_elevation) {
+                                            t.set_text(KTMT("Administrator privileges required for ETW trace"));
+                                        } else if (!mp->etw_snapshot.status_message.empty()) {
+                                            t.set_text(mp->etw_snapshot.status_message);
+                                        } else if (mp->etw_snapshot.initializing) {
+                                            t.set_text(KTMT("Starting real-time ETW trace..."));
+                                        } else if (sec == 1) {
+                                            t.set_text(KTMT("Listening for file I/O activity from this process..."));
+                                        } else if (sec == 2) {
+                                            t.set_text(KTMT("Loading threads and modules..."));
+                                        } else {
+                                            t.set_text(KTMT("Listening for network & DNS activity..."));
+                                        }
+                                    })
+                            }
+                            .spacing(10.0f)
+                            .align_items(ktui::AlignItems::Center)
+                        }
+                        .alignment(ktui::Alignment::center())
+                    }
+                    .visible(!etw_has_rows->get())
+                    .bind(*etw_has_rows, [](ktui::RenderVisibility& v, bool has_r) {
+                        v.set_visible(!has_r);
+                    })
+                }.fit(ktui::StackFit::Expand)
+            },
+
+            ktui::Visibility {
+                ktui::Box {
+                    ktui::Text("")
+                        .font_size(11.5f)
+                        .color(muted_lbl)
+                        .bind(mp->selected_detail, [](ktui::RenderText& t, const std::string& d) {
+                            t.set_text(d);
+                        })
+                }
+                .padding(4.0f, 6.0f)
+                .pointer_reveal(true)
+                .on_click([mp]() {
+                    copy_text_to_clipboard(mp->selected_detail.get());
+                })
+            }
+            .visible(false)
+            .bind(mp->selected_detail, [](ktui::RenderVisibility& v, const std::string& d) {
+                v.set_visible(!d.empty());
+            })
         }
         .spacing(4.0f)
         .align_items(ktui::AlignItems::Stretch)
-    };
-
-    // Bottom detail panels (one per tab, switched via Visibility)
-    auto detail_section = ktui::VStack {
-        ktui::Visibility { build_detail_panel(state, mp, 0) }
-            .visible(mp->active_tab.get() == 0)
-            .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 0); }),
-        ktui::Visibility { build_detail_panel(state, mp, 1) }
-            .visible(mp->active_tab.get() == 1)
-            .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 1); }),
-        ktui::Visibility { build_detail_panel(state, mp, 2) }
-            .visible(mp->active_tab.get() == 2)
-            .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 2); }),
-        ktui::Visibility { build_detail_panel(state, mp, 3) }
-            .visible(mp->active_tab.get() == 3)
-            .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 3); }),
-        ktui::Visibility { build_detail_panel(state, mp, 4) }
-            .visible(mp->active_tab.get() == 4)
-            .bind(mp->active_tab, [](ktui::RenderVisibility& v, int tab) { v.set_visible(tab == 4); })
     }
-    .padding(8.0f, 0.0f)
-    .align_items(ktui::AlignItems::Stretch);
+    .visible(mp->main_section.get() != 0)
+    .bind(mp->main_section, [](ktui::RenderVisibility& v, int sec) { v.set_visible(sec != 0); });
 
     return ktui::Box {
         ktui::VStack {
             std::move(header),
-            std::move(tabs_row),
-            std::move(chart_section),
-            std::move(detail_section)
+            std::move(section_bar),
+            ktui::Expanded {
+                ktui::ZStack {
+                    std::move(perf_section),
+                    std::move(etw_section)
+                }.fit(ktui::StackFit::Expand)
+            }
         }
-        .spacing(14.0f)
-        .padding(18.0f, 22.0f)
+        .spacing(8.0f)
+        .padding(12.0f, 16.0f)
         .align_items(ktui::AlignItems::Stretch)
     }
     .background_color(ktui::Color::transparent())

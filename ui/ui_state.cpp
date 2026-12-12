@@ -1136,11 +1136,50 @@ void apply_font_weight(UiAppState& state, int idx) {
     }
 }
 
+namespace {
+
+bool query_system_prefers_dark() noexcept {
+    DWORD val = 0;
+    DWORD sz = sizeof(val);
+    if (::RegGetValueW(HKEY_CURRENT_USER,
+                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                       L"AppsUseLightTheme",
+                       RRF_RT_REG_DWORD,
+                       nullptr,
+                       &val,
+                       &sz) == ERROR_SUCCESS) {
+        return val == 0;
+    }
+    return true;
+}
+
+bool resolve_theme_is_dark(int theme_mode) noexcept {
+    const int m = std::clamp(theme_mode, 0, 2);
+    if (m == 0) return query_system_prefers_dark();
+    return m == 2;
+}
+
+} // namespace
+
+void apply_theme_mode(UiAppState& state, int mode) {
+    const int clamped = std::clamp(mode, 0, 2);
+    state.theme_mode.set(clamped);
+    const bool dark = resolve_theme_is_dark(clamped);
+    state.is_dark.set(dark);
+    if (state.app) {
+        state.app->set_theme(dark ? ktui::Theme::dark() : ktui::Theme::light());
+    }
+}
+
 void apply_ui_density(UiAppState& state, int density) noexcept {
-    (void)density;
+    const int clamped = std::clamp(density, 0, 2);
     // Keep global UI scale constant so font size is strictly controlled by Settings -> Font size
     // and never silently shrinks/grows out of sync when switching layout density.
     ktui::Window::set_global_ui_scale(1.12f);
+    // Tie context menu scale directly to interface density (Compact / Normal / Comfortable)
+    static constexpr float kMenuScales[3] = {0.85f, 1.0f, 1.15f};
+    ktui::MenuFlyoutMetrics::set_scale(kMenuScales[clamped]);
+    state.menu_scale_idx.set(clamped);
     if (state.window) {
         mark_subtree_needs_layout(state.window->root_render_box());
         state.window->request_redraw();
@@ -1226,7 +1265,8 @@ void apply_menu_scale(UiAppState& state, int idx) noexcept {
 
 void load_ui_config(UiAppState& state) {
     ktm::AppConfig cfg = ktm::AppConfig::load();
-    state.is_dark.set(cfg.is_dark);
+    state.theme_mode.set(std::clamp(cfg.theme_mode, 0, 2));
+    state.is_dark.set(resolve_theme_is_dark(state.theme_mode.get()));
     state.backdrop_idx.set(cfg.backdrop_idx);
     state.update_speed_idx.set(cfg.update_speed_idx);
     state.prev_non_paused_speed_idx = (cfg.update_speed_idx != 3) ? cfg.update_speed_idx : 1;
@@ -1263,8 +1303,6 @@ void load_ui_config(UiAppState& state) {
     ktui::Application::set_hardware_acceleration_enabled(cfg.hardware_acceleration);
     state.ui_density.set(std::clamp(cfg.ui_density, 0, 2));
     apply_ui_density(state, state.ui_density.get());
-    state.menu_scale_idx.set(std::clamp(cfg.menu_scale_idx, 0, 3));
-    apply_menu_scale(state, state.menu_scale_idx.get());
     state.animation_mode.set(std::clamp(cfg.animation_mode, 0, 2));
     state.pointer_reveal_enabled.set(cfg.pointer_reveal_enabled);
     apply_motion_settings(state.animation_mode.get(), state.pointer_reveal_enabled.get());
@@ -1329,6 +1367,7 @@ void load_ui_config(UiAppState& state) {
 
 void save_ui_config(UiAppState& state) {
     ktm::AppConfig cfg;
+    cfg.theme_mode = std::clamp(state.theme_mode.get(), 0, 2);
     cfg.is_dark = state.is_dark.get();
     cfg.backdrop_idx = state.backdrop_idx.get();
     cfg.ui_density = std::clamp(state.ui_density.get(), 0, 2);
