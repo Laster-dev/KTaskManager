@@ -399,6 +399,15 @@ void SystemTrayIcon::update_metrics(const TrayMetricsSnapshot& metrics) {
 void SystemTrayIcon::show_context_menu() {
     if (!tray_hwnd_) return;
 
+    POINT pt{};
+    ::GetCursorPos(&pt);
+    ::SetForegroundWindow(tray_hwnd_);
+    if (callbacks_.on_show_context_menu &&
+        callbacks_.on_show_context_menu(callbacks_.user_data, static_cast<int>(pt.x), static_cast<int>(pt.y))) {
+        ::PostMessageW(tray_hwnd_, WM_NULL, 0, 0);
+        return;
+    }
+
     HMENU menu = ::CreatePopupMenu();
     if (!menu) return;
 
@@ -441,9 +450,6 @@ void SystemTrayIcon::show_context_menu() {
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, kCmdExit, trw("Exit Task Manager").c_str());
 
-    POINT pt{};
-    ::GetCursorPos(&pt);
-    ::SetForegroundWindow(tray_hwnd_);
     ::TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, tray_hwnd_, nullptr);
     ::PostMessageW(tray_hwnd_, WM_NULL, 0, 0);
     ::DestroyMenu(menu);
@@ -497,6 +503,13 @@ LRESULT SystemTrayIcon::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             callbacks_.on_show_activate(callbacks_.user_data);
         } else {
             activate_window_foreground(target_hwnd_);
+        }
+        return 0;
+    }
+
+    if (msg == WM_KILLFOCUS) {
+        if (callbacks_.on_context_menu_dismiss) {
+            callbacks_.on_context_menu_dismiss(callbacks_.user_data);
         }
         return 0;
     }

@@ -54,6 +54,8 @@ struct TrayCallbacks {
     void (*on_set_tray_metric_mode)(void* user_data, int mode_idx) = nullptr;
     void (*on_balloon_click)(void* user_data) = nullptr;
     void (*on_exit)(void* user_data) = nullptr;
+    bool (*on_show_context_menu)(void* user_data, int screen_x, int screen_y) = nullptr;
+    void (*on_context_menu_dismiss)(void* user_data) = nullptr;
 };
 
 // Direct Win32 Shell_NotifyIconW tray controller with dynamic Task-Manager-style

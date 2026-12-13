@@ -738,6 +738,135 @@ int main(int argc, char** argv) {
                 st->app->quit(0);
             }
         };
+        tray_cbs.on_show_context_menu = [](void* ud, int screen_x, int screen_y) -> bool {
+            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
+            if (!st || !st->window || st->window->is_closed()) return false;
+            auto* pw = st->window->platform_window();
+            HWND hwnd = pw ? static_cast<HWND>(pw->get_native_handle()) : nullptr;
+            if (!hwnd || !::IsWindow(hwnd) || ::IsIconic(hwnd)) return false;
+
+            const bool visible = (::IsWindowVisible(hwnd) != FALSE);
+            if (visible) {
+                ::SetForegroundWindow(hwnd);
+            }
+
+            POINT pt{static_cast<LONG>(screen_x), static_cast<LONG>(screen_y)};
+            ::ScreenToClient(hwnd, &pt);
+            const float eff_scale = std::max(0.5f, st->window->dpi_scale() * st->window->ui_scale());
+            const ktui::Vec2 win_pos{
+                static_cast<float>(pt.x) / eff_scale,
+                static_cast<float>(pt.y) / eff_scale
+            };
+
+            const bool topmost = st->window->is_always_on_top();
+            const int cur_speed = st->update_speed_idx.get();
+            const int cur_mode = st->tray_metric_mode.get();
+
+            std::vector<ktui::MenuFlyoutItem> speed_items;
+            static constexpr const char* kSpeedKeys[4] = {
+                "High (0.5 s)", "Normal (1 s)", "Low (2 s)", "Paused"
+            };
+            for (int i = 0; i < 4; ++i) {
+                speed_items.push_back(
+                    ktui::MenuFlyoutItem(KTMT(kSpeedKeys[i]))
+                        .radio(true)
+                        .checked(cur_speed == i)
+                        .on_click([st, i]() {
+                            ktm::ui::apply_update_speed(*st, i);
+                            ktm::ui::save_ui_config(*st);
+                        })
+                );
+            }
+
+            std::vector<ktui::MenuFlyoutItem> metric_items;
+            static constexpr const char* kModeKeys[6] = {
+                "CPU total usage",
+                "Memory usage",
+                "Disk active time",
+                "Network throughput",
+                "GPU total usage",
+                "Static app icon"
+            };
+            for (int i = 0; i < 6; ++i) {
+                metric_items.push_back(
+                    ktui::MenuFlyoutItem(KTMT(kModeKeys[i]))
+                        .radio(true)
+                        .checked(cur_mode == i)
+                        .on_click([st, i]() {
+                            const int clamped = std::clamp(i, 0, 5);
+                            st->tray_metric_mode.set(clamped);
+                            if (st->on_tray_metric_mode_changed) {
+                                st->on_tray_metric_mode_changed(clamped);
+                            }
+                            if (st->in_tray_background) {
+                                st->engine.set_active_mask(clamped == 5 ? static_cast<ktm::SampleMask>(0) : ktm::SampleMask::Performance);
+                            }
+                            ktm::ui::save_ui_config(*st);
+                        })
+                );
+            }
+
+            std::vector<ktui::MenuFlyoutItem> items;
+            items.push_back(
+                ktui::MenuFlyoutItem(KTMT("Open Task Manager"))
+                    .on_click([st]() {
+                        if (st->restore_from_tray) st->restore_from_tray();
+                    })
+            );
+            items.push_back(
+                ktui::MenuFlyoutItem(visible ? KTMT("Hide to tray") : KTMT("Restore window"))
+                    .on_click([st, hwnd, visible]() {
+                        if (visible) {
+                            ::ShowWindow(hwnd, SW_HIDE);
+                        } else if (st->restore_from_tray) {
+                            st->restore_from_tray();
+                        }
+                    })
+            );
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(
+                ktui::MenuFlyoutItem(KTMT("Update speed"))
+                    .sub_items(std::move(speed_items))
+            );
+            items.push_back(
+                ktui::MenuFlyoutItem(KTMT("Tray icon display"))
+                    .sub_items(std::move(metric_items))
+            );
+            items.push_back(
+                ktui::MenuFlyoutItem(KTMT("Always on top"))
+                    .checkable(true)
+                    .checked(topmost)
+                    .on_click([st]() {
+                        if (st->window) {
+                            const bool next = !st->window->is_always_on_top();
+                            st->window->set_always_on_top(next);
+                            st->always_on_top.set(next);
+                            ktm::ui::save_ui_config(*st);
+                            st->window->request_redraw();
+                        }
+                    })
+            );
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(
+                ktui::MenuFlyoutItem(KTMT("Exit Task Manager"))
+                    .on_click([st]() {
+                        if (st->app) {
+                            st->force_quitting = true;
+                            ktm::ui::save_ui_config(*st);
+                            st->app->quit(0);
+                        }
+                    })
+            );
+
+            return ktui::MenuFlyout::show_at(
+                std::move(items), win_pos, nullptr, nullptr, nullptr, ktui::PopupPresentationMode::OsWindow) != 0;
+        };
+        tray_cbs.on_context_menu_dismiss = [](void* ud) {
+            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
+            if (st && st->window && !st->window->is_closed()) {
+                st->window->dismiss_all_overlays();
+            }
+        };
         tray->set_metric_mode(static_cast<ktm::win32_tray::TrayMetricMode>(std::clamp(state->tray_metric_mode.get(), 0, 5)));
         state->on_tray_metric_mode_changed = [tray](int mode_idx) {
             tray->set_metric_mode(static_cast<ktm::win32_tray::TrayMetricMode>(std::clamp(mode_idx, 0, 5)));

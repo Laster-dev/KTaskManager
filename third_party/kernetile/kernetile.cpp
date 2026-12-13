@@ -33186,9 +33186,12 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
     const float w = size.x;
     const float h = size.y;
 
+    const float inset = config.show_border ? 1.0f : 0.0f;
     Rect panel = Rect::from_xywh(0.0f, 0.0f, w, h);
     ctx.draw_rect(panel, theme.colors.card_surface, 0.0f, 0.0f);
-    ctx.draw_rect(panel, theme.colors.card_stroke, 0.0f, 1.0f);
+    if (config.show_border) {
+        ctx.draw_rect(panel, theme.colors.card_stroke, 0.0f, 1.0f);
+    }
 
     Color text_c = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.94f} : Color{0.0f, 0.0f, 0.0f, 0.90f};
     Color default_head_c = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.78f} : Color{0.0f, 0.0f, 0.0f, 0.72f};
@@ -33205,15 +33208,15 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
     // 1. 固定表头
     const auto& vis_cols = state.vis_cols;
     const auto& inter = state.interactive;
-    ctx.push_clip(Rect::from_xywh(1.0f, 1.0f, std::max(0.0f, w - 2.0f), kHeaderH), 0.0f);
-    ctx.draw_rect(Rect::from_xywh(1.0f, 1.0f, std::max(0.0f, w - 2.0f), kHeaderH), head_bg, 0.0f, 0.0f);
+    ctx.push_clip(Rect::from_xywh(inset, inset, std::max(0.0f, w - inset * 2.0f), kHeaderH), 0.0f);
+    ctx.draw_rect(Rect::from_xywh(inset, inset, std::max(0.0f, w - inset * 2.0f), kHeaderH), head_bg, 0.0f, 0.0f);
 
     const float scroll_x = std::round(state.scroll_x);
-    float cx = 1.0f - scroll_x;
+    float cx = inset - scroll_x;
     for (size_t vc = 0; vc < vis_cols.size(); ++vc) {
         size_t c = vis_cols[vc];
         float cw = (c < state.col_widths.size()) ? state.col_widths[c] : 120.0f;
-        Rect hr = Rect::from_xywh(cx, 1.0f, cw, kHeaderH - 1.0f);
+        Rect hr = Rect::from_xywh(cx, inset, cw, kHeaderH - inset);
         bool is_drag_src = (inter.dragging_col == static_cast<int>(c));
         if (is_drag_src) {
             Color drag_dim = resolved_style.accent;
@@ -33303,7 +33306,7 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
     // 表头拖拽重排时的 2px 强调色插入指示线 + 跟随鼠标的浮动幽灵表头
     if (inter.dragging_col >= 0 && inter.dragging_col < static_cast<int>(state.columns.size())) {
         if (inter.drop_vis_slot >= 0 && inter.drop_vis_slot <= static_cast<int>(vis_cols.size())) {
-            float ix = 1.0f - scroll_x;
+            float ix = inset - scroll_x;
             for (int s = 0; s < inter.drop_vis_slot && s < static_cast<int>(vis_cols.size()); ++s) {
                 size_t col_i = vis_cols[static_cast<size_t>(s)];
                 ix += (col_i < state.col_widths.size()) ? state.col_widths[col_i] : 120.0f;
@@ -33328,7 +33331,7 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
         ctx.pop_clip();
     }
     ctx.pop_clip();
-    ctx.draw_rect(Rect::from_xywh(1.0f, kHeaderH, std::max(0.0f, w - 2.0f), 1.0f),
+    ctx.draw_rect(Rect::from_xywh(inset, kHeaderH, std::max(0.0f, w - inset * 2.0f), 1.0f),
                   theme.colors.divider_stroke, 0.0f, 0.0f);
 
     // 2. O(1)/O(log N) 视口虚拟化数据行绘制
@@ -37093,9 +37096,7 @@ void FluentInfoBarStyle::paint(PaintContext& ctx,
         float aw = std::ceil(asz.x + 22.0f);
         float ah = 28.0f;
         out_hits.action_rect = Rect::from_xywh(right_x - aw, std::round((r.height() - ah) * 0.5f), aw, ah);
-        Color abg = theme.is_dark
-            ? (state.action_hovered ? Color{1.0f, 1.0f, 1.0f, 0.11f} : Color{1.0f, 1.0f, 1.0f, 0.06f})
-            : (state.action_hovered ? Color{0.0f, 0.0f, 0.0f, 0.06f} : Color{1.0f, 1.0f, 1.0f, 0.85f});
+        Color abg = state.action_hovered ? theme.colors.control_fill_secondary : theme.colors.control_fill_default;
         Color abd = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.12f} : Color{0.0f, 0.0f, 0.0f, 0.12f};
         ctx.draw_rect(out_hits.action_rect, abg, 4.0f, 0.0f);
         ctx.draw_rect(out_hits.action_rect, abd, 4.0f, 1.0f);
@@ -41511,21 +41512,6 @@ void FluentNavigationViewStyle::paint_content_area(PaintContext& ctx,
         ? 0.0f : style.content_radius;
     ctx.draw_rounded_rect(surf, style.content_surface_bg, tl_rad, 0.0f, 0.0f, 0.0f);
 
-    if (style.content_surface_border.a > 0.001f) {
-        if (tl_rad > 0.0f) {
-            ctx.push_clip(surf, 0.0f);
-            ctx.draw_rounded_rect(
-                Rect::from_xywh(surf.min_x, surf.min_y, surf.width() + 4.0f, surf.height() + 4.0f),
-                style.content_surface_border,
-                tl_rad, 0.0f, 0.0f, 0.0f,
-                0.0f, Vec2{0.0f, 0.0f}, 1.0f);
-            ctx.pop_clip();
-        } else {
-            ctx.draw_rect(Rect::from_xywh(surf.min_x, surf.min_y, surf.width(), 1.0f),
-                          style.content_surface_border, 0.0f, 0.0f);
-        }
-    }
-
     if (!state.data.header.empty()) {
         ctx.draw_text(state.data.header, PointF{std::round(surf.min_x + 24.0f), std::round(surf.min_y + 14.0f)},
                       style.page_header_font_size, style.page_header_text, FontWeight::SemiBold);
@@ -41549,6 +41535,21 @@ void FluentNavigationViewStyle::paint_content_area(PaintContext& ctx,
             ctx.pop_clip();
         }
         ctx.pop_clip();
+    }
+
+    if (style.content_surface_border.a > 0.001f) {
+        if (tl_rad > 0.0f) {
+            ctx.push_clip(surf, 0.0f);
+            ctx.draw_rounded_rect(
+                Rect::from_xywh(surf.min_x, surf.min_y, surf.width() + 4.0f, surf.height() + 4.0f),
+                style.content_surface_border,
+                tl_rad, 0.0f, 0.0f, 0.0f,
+                0.0f, Vec2{0.0f, 0.0f}, 1.0f);
+            ctx.pop_clip();
+        } else {
+            ctx.draw_rect(Rect::from_xywh(surf.min_x, surf.min_y, surf.width(), 1.0f),
+                          style.content_surface_border, 0.0f, 0.0f);
+        }
     }
 }
 
@@ -45937,14 +45938,14 @@ ResolvedRadioStyle RadioStyleResolver::resolve(const RadioCardStyleConfig& cfg,
     style.font_size = cfg.font_size > 0.0f ? cfg.font_size : 13.0f;
 
     if (theme.is_dark) {
-        style.background = state.is_hovered ? Color{1.0f, 1.0f, 1.0f, 0.075f} : Color{1.0f, 1.0f, 1.0f, 0.045f};
+        style.background = state.is_hovered ? theme.colors.card_surface_hover : theme.colors.card_surface;
         style.border_idle = Color{1.0f, 1.0f, 1.0f, 0.14f};
         style.accent = Color{96.0f / 255.0f, 205.0f / 255.0f, 255.0f / 255.0f, 1.0f};
         style.dot_bg = Color{0.18f, 0.19f, 0.22f, 1.0f};
         style.icon_idle = Color{0.82f, 0.84f, 0.88f, 1.0f};
         style.label_idle = Color{0.76f, 0.79f, 0.84f, 1.0f};
     } else {
-        style.background = state.is_hovered ? Color{0.0f, 0.0f, 0.0f, 0.045f} : theme.colors.card_surface;
+        style.background = state.is_hovered ? theme.colors.card_surface_hover : theme.colors.card_surface;
         style.border_idle = Color{0.0f, 0.0f, 0.0f, 0.14f};
         style.accent = Color{0.0f, 95.0f / 255.0f, 184.0f / 255.0f, 1.0f};
         style.dot_bg = Color::white();
@@ -54912,46 +54913,21 @@ ResolvedTextBoxStyle TextBoxStyleResolver::resolve(const TextBoxData& data,
     style.caret_width = 1.5f;
     style.caret_blink_ms = 530;
 
-    Color idle_bg, hover_bg, focus_bg, disabled_bg;
-    Color idle_text, disabled_text;
+    Color idle_bg       = theme.colors.control_fill_default;
+    Color hover_bg      = theme.colors.control_fill_secondary;
+    Color focus_bg      = theme.colors.control_fill_input_active;
+    Color disabled_bg   = theme.colors.control_fill_disabled;
 
-    if (theme.is_dark) {
-        // 暗色模式 (半透明通透底色)
-        idle_bg         = Color{1.0f, 1.0f, 1.0f, 0.05f};
-        hover_bg        = Color{1.0f, 1.0f, 1.0f, 0.08f};
-        focus_bg        = Color{1.0f, 1.0f, 1.0f, 0.11f};
-        disabled_bg     = Color{1.0f, 1.0f, 1.0f, 0.025f};
+    Color idle_text     = theme.colors.text_primary;
+    Color disabled_text = theme.colors.text_disabled;
 
-        style.border           = Color::transparent();                // 无边框
-        style.underline        = Color{1.0f, 1.0f, 1.0f, 0.12f};     // 底部 1px 静止底线
-        style.focus_indicator  = Color{0.0f, 0.525f, 0.941f, 1.0f};  // 底部 2px 活动高亮线 (#0086F0)
-
-        idle_text       = Color{0.95f, 0.95f, 0.98f, 1.0f};
-        disabled_text   = Color{0.50f, 0.50f, 0.53f, 0.60f};
-        style.placeholder = Color{0.50f, 0.50f, 0.55f, 1.0f};
-
-        style.caret            = Color{0.0f, 0.525f, 0.941f, 1.0f};
-        style.selection        = Color{0.0f, 120.0f / 255.0f, 212.0f / 255.0f, 1.0f}; // WinUI 3 Dark #0078D4
-        style.selection_text   = Color{1.0f, 1.0f, 1.0f, 1.0f};
-    } else {
-        // 浅色模式 (半透明通透底色)
-        idle_bg         = Color{0.0f, 0.0f, 0.0f, 0.04f};
-        hover_bg        = Color{0.0f, 0.0f, 0.0f, 0.065f};
-        focus_bg        = Color{0.0f, 0.0f, 0.0f, 0.085f};
-        disabled_bg     = Color{0.0f, 0.0f, 0.0f, 0.02f};
-
-        style.border           = Color::transparent();                // 默认绝无四周描边
-        style.underline        = Color{0.0f, 0.0f, 0.0f, 0.10f};     // CUI Light InputBorder (10% 黑色半透底线)
-        style.focus_indicator  = Color{0.0f, 0.47f, 0.84f, 1.0f};
-
-        idle_text       = Color{0.12f, 0.12f, 0.15f, 1.0f};
-        disabled_text   = Color{0.65f, 0.65f, 0.70f, 0.65f};
-        style.placeholder = Color{0.52f, 0.52f, 0.56f, 1.0f};
-
-        style.caret            = Color{0.0f, 0.47f, 0.84f, 1.0f};
-        style.selection        = Color{0.0f, 95.0f / 255.0f, 184.0f / 255.0f, 1.0f};  // WinUI 3 Light #005FB8
-        style.selection_text   = Color{1.0f, 1.0f, 1.0f, 1.0f};
-    }
+    style.border           = Color::transparent();
+    style.underline        = theme.colors.control_stroke_bottom;
+    style.focus_indicator  = theme.colors.primary;
+    style.placeholder      = theme.colors.text_muted;
+    style.caret            = theme.colors.primary;
+    style.selection        = theme.colors.primary;
+    style.selection_text   = theme.colors.on_primary;
 
     // 覆盖自定义显式参数 (若外部显式传入边框，才启用四周描边)
     if (custom_bg) {
@@ -54987,11 +54963,6 @@ ResolvedTextBoxStyle TextBoxStyleResolver::resolve(const TextBoxData& data,
     } else if (state.is_hovered) {
         style.background = hover_bg;
         style.text = idle_text;
-        if (theme.is_dark) {
-            style.underline = Color{1.0f, 1.0f, 1.0f, 0.14f};
-        } else {
-            style.underline = Color{0.0f, 0.0f, 0.0f, 0.16f};
-        }
     } else {
         style.background = idle_bg;
         style.text = idle_text;

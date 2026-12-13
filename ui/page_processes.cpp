@@ -1133,6 +1133,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
         .columns(build_proc_grid_columns(state))
         .row_height(density_row_height(state))
         .tabular_nums(true)
+        .show_border(false)
         .style(RealIconDataGridStyle(state.proc_row_icons))
         .on_row_selected([&state](size_t idx) {
             if (idx < state.proc_row_pids.size()) {

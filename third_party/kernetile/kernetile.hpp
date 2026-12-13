@@ -29792,7 +29792,7 @@ public:
                                  mat.glass_rim_intensity,
                                  0.35f,
                                  mat.border_width > 0.0f ? mat.border_width : 1.0f);
-        } else if (mat.backdrop_blur_radius > 0.0f && !ctx.os_popup_surface() && mat.fill.a > 0.001f) {
+        } else if (mat.backdrop_blur_radius > 0.0f && mat.fill.a > 0.001f) {
             ctx.draw_backdrop_blur(rect, mat.fill, max_r, mat.backdrop_blur_radius);
         } else if (mat.acrylic_grain > 0.0f && mat.fill.a > 0.001f) {
             ctx.draw_acrylic_panel(rect, mat.fill, max_r, mat.acrylic_grain);
@@ -45550,6 +45550,7 @@ struct DataGridStyleConfig {
     float feather_size{20.0f};
     ScrollBarLayoutMode scrollbar_mode{ScrollBarLayoutMode::Overlay};
     bool tabular_nums{false};
+    bool show_border{true};
     std::optional<Color> header_background{};
     std::optional<Color> header_text_color{};
     float header_font_size{0.0f};
@@ -45915,6 +45916,12 @@ public:
         }
     }
     [[nodiscard]] bool edge_feather_enabled() const noexcept { return m_style_config.edge_feather; }
+    void set_show_border(bool show) noexcept {
+        if (m_style_config.show_border != show) {
+            m_style_config.show_border = show;
+            mark_needs_paint();
+        }
+    }
 
     void set_multi_select(bool enabled) noexcept {
         if (m_multi_select != enabled) {
@@ -46004,7 +46011,10 @@ private:
 
     Rect body_rect() const noexcept {
         const float hh = header_height();
-        return Rect::from_xywh(1.0f, hh + 1.0f, std::max(0.0f, size().x - 2.0f), std::max(0.0f, size().y - hh - 2.0f));
+        const float inset = m_style_config.show_border ? 1.0f : 0.0f;
+        return Rect::from_xywh(inset, hh + inset,
+                               std::max(0.0f, size().x - inset * 2.0f),
+                               std::max(0.0f, size().y - hh - inset * 2.0f));
     }
 
     void detach_list_binding() {
@@ -46119,6 +46129,7 @@ struct DataGridProps {
     bool multi_select{true};
     ScrollBarLayoutMode scrollbar_mode{ScrollBarLayoutMode::Overlay};
     bool tabular_nums{false};
+    bool show_border{true};
     std::optional<Color> header_background{};
     std::optional<Color> header_text_color{};
     float header_font_size{0.0f};
@@ -46152,6 +46163,7 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.edge_feather, edge_feather, bool) ///< 是否在滚动视口边缘启用柔和渐隐羽化
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.feather_size, feather_size, float) ///< 滚动边缘羽化区域高度/宽度（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.multi_select, multi_select, bool) ///< 是否允许多行选择（Ctrl/Shift/拖拽框选），默认 true
+    KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.show_border, show_border, bool) ///< 是否绘制外围 1px 边框（嵌入 NavigationView 全铺页面时可设为 false）
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.scrollbar_mode, scrollbar_layout_mode, ScrollBarLayoutMode) ///< 滚动条布局模式（Overlay 悬浮 / ReserveSpace 占用独立空间）
     DataGrid& overlay_scrollbar(bool overlay) & noexcept {
         m_props.scrollbar_mode = overlay ? ScrollBarLayoutMode::Overlay : ScrollBarLayoutMode::ReserveSpace;
@@ -46436,6 +46448,7 @@ private:
         node->set_multi_select(m_desc.multi_select);
         node->set_scrollbar_layout_mode(m_desc.scrollbar_mode);
         node->set_tabular_nums(m_desc.tabular_nums);
+        node->set_show_border(m_desc.show_border);
         node->set_header_height(m_desc.header_height);
         node->set_header_background(m_desc.header_background);
         node->set_header_text_color(m_desc.header_text_color);
