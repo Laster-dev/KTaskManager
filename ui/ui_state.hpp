@@ -237,6 +237,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     bool force_quitting = false;
     bool in_tray_background = false;
     std::function<void()> restore_from_tray;
+    std::function<void()> hide_to_tray;
 
     // Startup low-privilege InfoBar visibility
     ktui::State<bool> low_priv_infobar_open{false};

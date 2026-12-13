@@ -18944,6 +18944,12 @@ std::unique_ptr<Window> Window::open_os_popup(Rect local_rect, std::shared_ptr<R
     if (!m_platform_window || !content) return nullptr;
     void* owner_handle = m_platform_window->get_native_handle();
     if (!owner_handle) return nullptr; // 无头模式自动回退主窗口内 Overlay
+#if defined(_WIN32)
+    // 若所属主窗口当前不在前台（如从托盘右键弹出菜单），不绑定 Owner，避免 Win32 自动把背景主窗口拉到前面
+    if (::GetForegroundWindow() != static_cast<HWND>(owner_handle)) {
+        owner_handle = nullptr;
+    }
+#endif
     auto& backend = Application::instance().backend();
     if (!backend.supports_os_popup()) return nullptr;
 
@@ -55118,13 +55124,17 @@ ResolvedTextBoxStyle TextBoxStyleResolver::resolve(const TextBoxData& data,
 }
 
 Color FluentTextBoxStyle::lerp_color(const Color& a, const Color& b, float t) noexcept {
-    float c = std::clamp(t, 0.0f, 1.0f);
-    return Color{
-        a.r + (b.r - a.r) * c,
-        a.g + (b.g - a.g) * c,
-        a.b + (b.b - a.b) * c,
-        a.a + (b.a - a.a) * c
-    };
+    const float c = std::clamp(t, 0.0f, 1.0f);
+    const float aa = a.a;
+    const float ba = b.a;
+    const float out_a = aa + (ba - aa) * c;
+    if (out_a <= 0.0001f) {
+        return Color{0.0f, 0.0f, 0.0f, 0.0f};
+    }
+    const float pr = a.r * aa + (b.r * ba - a.r * aa) * c;
+    const float pg = a.g * aa + (b.g * ba - a.g * aa) * c;
+    const float pb = a.b * aa + (b.b * ba - a.b * aa) * c;
+    return Color{pr / out_a, pg / out_a, pb / out_a, out_a};
 }
 
 Vec2 FluentTextBoxStyle::measure(const TextBoxData& /*data*/,
@@ -76759,7 +76769,14 @@ Rect Win32Window::monitor_work_area_in_client_dip() const {
     if (!m_hwnd) return Rect::from_xywh(0.0f, 0.0f, m_size.x, m_size.y);
     POINT pt{0, 0};
     ClientToScreen(m_hwnd, &pt);
-    HMONITOR hmon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+    HMONITOR hmon = nullptr;
+    if (::IsIconic(m_hwnd)) {
+        POINT cur{};
+        ::GetCursorPos(&cur);
+        hmon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+    } else {
+        hmon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+    }
     MONITORINFO mi{sizeof(mi)};
     if (!GetMonitorInfoW(hmon, &mi)) {
         return Rect::from_xywh(0.0f, 0.0f, m_size.x, m_size.y);

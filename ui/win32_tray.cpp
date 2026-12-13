@@ -414,9 +414,12 @@ void SystemTrayIcon::show_context_menu() {
     const bool visible = target_hwnd_ && ::IsWindowVisible(target_hwnd_) && !::IsIconic(target_hwnd_);
     const bool topmost = callbacks_.is_topmost ? callbacks_.is_topmost(callbacks_.user_data) : false;
 
-    ::AppendMenuW(menu, MF_STRING, kCmdShow, trw("Open Task Manager").c_str());
-    ::SetMenuDefaultItem(menu, kCmdShow, FALSE);
-    ::AppendMenuW(menu, MF_STRING, kCmdToggleHide, (visible ? trw("Hide to tray") : trw("Restore window")).c_str());
+    if (visible) {
+        ::AppendMenuW(menu, MF_STRING, kCmdToggleHide, trw("Hide to tray").c_str());
+    } else {
+        ::AppendMenuW(menu, MF_STRING, kCmdShow, trw("Open Task Manager").c_str());
+        ::SetMenuDefaultItem(menu, kCmdShow, FALSE);
+    }
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     HMENU speed_menu = ::CreatePopupMenu();
     if (speed_menu) {
@@ -478,7 +481,7 @@ LRESULT SystemTrayIcon::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 
     if (msg == kTrayCallbackMsg) {
         const UINT ev = LOWORD(lp);
-        if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
+        if (ev == WM_LBUTTONUP) {
             if (callbacks_.on_show_activate) {
                 callbacks_.on_show_activate(callbacks_.user_data);
             } else {

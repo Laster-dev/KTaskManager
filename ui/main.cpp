@@ -594,16 +594,22 @@ int main(int argc, char** argv) {
         }
     };
 
-    win->on_close([state, w = win.get(), smoke_pages, on_perf_page]() -> bool {
-        if (!smoke_pages && !state->force_quitting && state->minimize_to_tray.get()) {
-            ktm::ui::save_ui_config(*state);
-            state->in_tray_background = true;
-            on_perf_page->store(false, std::memory_order_relaxed);
-            const bool static_tray_icon = (state->tray_metric_mode.get() == 5);
-            state->engine.set_active_mask(static_tray_icon ? static_cast<ktm::SampleMask>(0) : ktm::SampleMask::Performance);
+    state->hide_to_tray = [state, w = win.get(), on_perf_page]() {
+        ktm::ui::save_ui_config(*state);
+        state->in_tray_background = true;
+        on_perf_page->store(false, std::memory_order_relaxed);
+        const bool static_tray_icon = (state->tray_metric_mode.get() == 5);
+        state->engine.set_active_mask(static_tray_icon ? static_cast<ktm::SampleMask>(0) : ktm::SampleMask::Performance);
+        if (w) {
             w->hide();
             w->set_content(ktui::Box{});
-            ktm::ui::trim_process_memory(*state, true);
+        }
+        ktm::ui::trim_process_memory(*state, true);
+    };
+
+    win->on_close([state, smoke_pages]() -> bool {
+        if (!smoke_pages && !state->force_quitting && state->minimize_to_tray.get()) {
+            if (state->hide_to_tray) state->hide_to_tray();
             return false;
         }
         state->monitored_procs.clear();
@@ -784,12 +790,9 @@ int main(int argc, char** argv) {
             if (!st || !st->window || st->window->is_closed()) return false;
             auto* pw = st->window->platform_window();
             HWND hwnd = pw ? static_cast<HWND>(pw->get_native_handle()) : nullptr;
-            if (!hwnd || !::IsWindow(hwnd) || ::IsIconic(hwnd)) return false;
+            if (!hwnd || !::IsWindow(hwnd)) return false;
 
-            const bool visible = (::IsWindowVisible(hwnd) != FALSE);
-            if (visible) {
-                ::SetForegroundWindow(hwnd);
-            }
+            const bool visible = (::IsWindowVisible(hwnd) != FALSE) && !::IsIconic(hwnd);
 
             POINT pt{static_cast<LONG>(screen_x), static_cast<LONG>(screen_y)};
             ::ScreenToClient(hwnd, &pt);
@@ -849,16 +852,10 @@ int main(int argc, char** argv) {
 
             std::vector<ktui::MenuFlyoutItem> items;
             items.push_back(
-                ktui::MenuFlyoutItem(KTMT("Open Task Manager"))
-                    .on_click([st]() {
-                        if (st->restore_from_tray) st->restore_from_tray();
-                    })
-            );
-            items.push_back(
-                ktui::MenuFlyoutItem(visible ? KTMT("Hide to tray") : KTMT("Restore window"))
-                    .on_click([st, hwnd, visible]() {
+                ktui::MenuFlyoutItem(visible ? KTMT("Hide to tray") : KTMT("Open Task Manager"))
+                    .on_click([st, visible]() {
                         if (visible) {
-                            ::ShowWindow(hwnd, SW_HIDE);
+                            if (st->hide_to_tray) st->hide_to_tray();
                         } else if (st->restore_from_tray) {
                             st->restore_from_tray();
                         }
