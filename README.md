@@ -3,65 +3,82 @@
 [![Build & Release](https://github.com/Laster-dev/KTaskManager/actions/workflows/release.yml/badge.svg)](https://github.com/Laster-dev/KTaskManager/actions/workflows/release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Laster-dev/KTaskManager?include_prereleases&label=Release)](https://github.com/Laster-dev/KTaskManager/releases)
 
-一款基于 **C++20** 与 [**KerneTile / KTUI**](https://github.com/Laster-dev/KerneTile) 打造的现代化 Windows 11 风格任务管理器：纯原生单文件可执行程序、零异常（`/EHs-c-`）、零 RTTI（`/GR-`）、零 VC++ Redistributable 依赖，兼具极致轻量体积与深度系统控制能力。
+一款为 **Windows 10 / 11** 打造的现代化任务管理器：**极致轻量、丝滑流畅，且与 Windows 原生任务管理器保持 100% 数据一致**。
 
-## 界面展示
+无需安装任何运行库，单个绿色文件双击即用，既可以作为日常顺手的系统监控工具，也可以在设置中一键接管 `Ctrl + Shift + Esc`，无缝替代系统自带的任务管理器。
+
+## 为什么选择 KTaskManager？
+
+- **极致轻量，秒开无负担**：单文件绿色免安装，自身内存与 CPU 占用极低，高负载下依然秒开、不拖慢电脑。
+- **丝滑流畅，颜值在线**：原生适配 Windows 11 Fluent 2 设计语言，支持 **Mica（云母）**、**Mica Alt（深层云母）**、**Acrylic（亚克力）** 与深浅色主题无缝切换，图表与长列表滚动全程顺滑跟手。
+- **数据与原版 100% 一致**：从进程分组、CPU/内存/磁盘/网络/GPU 占用，到应用历史记录与开关机统计，均直接对接 Windows 原生系统数据接口，数字与系统自带任务管理器完全对齐，不会出现“各算各的”误差。
+- **把高频痛点做到位**：内置“文件被谁占用”一键排查、单进程独立实时监控面板、一键以不同权限运行新任务，日常好用到位，又不像专业调试工具那样晦涩难懂。
+
+## 界面预览
 
 <table>
   <tr>
-    <td align="center"><b>单进程 ETW 文件 I/O 实时监控</b></td>
-    <td align="center"><b>单进程线程与模块（起始符号解析）</b></td>
+    <td align="center"><b>单进程文件读写实时监控</b></td>
+    <td align="center"><b>单进程线程与模块详情</b></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/process-monitor-fileio.jpg" alt="单进程 ETW 文件 I/O 实时监控" width="100%" /></td>
-    <td><img src="docs/screenshots/process-monitor-threads.jpg" alt="单进程线程与模块监控" width="100%" /></td>
+    <td><img src="docs/screenshots/process-monitor-fileio.jpg" alt="单进程文件读写实时监控" width="100%" /></td>
+    <td><img src="docs/screenshots/process-monitor-threads.jpg" alt="单进程线程与模块详情" width="100%" /></td>
   </tr>
 </table>
 
-## 主要特性
+## 与同类软件对比
 
-- **进程**：支持应用分组与进程树视图、实时 CPU / 内存 / 磁盘 / ETW 进程级网络占用热力着色、效率模式（Efficiency Mode）、按住 `Ctrl` 冻结排序、自定义显示列与列宽持久化、进程检查器（模块/句柄/线程/命令行深度详情）、等待链分析与转储文件创建。
-- **单进程实时监控与 ETW 追踪**：支持从进程/详细信息列表右键开启独立侧边栏监控页（高清程序图标 + 进程退出自动清理），内置 CPU / 内存 / I/O / 网络 / GPU 实时波形与点击冻结数值探针，以及基于现代 ETW 的文件 I/O、线程与模块（含起始符号解析）、网络与 DNS 实时追踪。
-- **性能**：CPU（总体与逻辑核心视图、内核时间叠加）、内存、磁盘、网络、GPU（多引擎网格/焦点/列表视图）与电池实时波形图表，支持简洁摘要视图模式及点击图表冻结查看历史瞬时数值。
-- **应用历史记录**：直连 Windows 原生 `srumapi.dll`（`SruUpdateStats` / `SruQueryStats`），毫秒级读取与系统任务管理器一致的 CPU 时间与网络用量，并与系统任务管理器“删除使用情况历史记录”时间点双向同步。
-- **启动应用 / 用户 / 详细信息 / 服务 / 连接**：
-  - 启动项启停、删除与上次 BIOS 时间显示；
-  - 多用户会话资源汇总、断开/注销；
-  - 40+ 可选列的详细信息表与优先级/相关性/暂停恢复控制；
-  - Windows 服务启停、重启、启动类型修改与系统原生服务图标；
-  - 实时 TCP/UDP（IPv4/IPv6）连接监控与一键断开 TCP 连接。
-- **运行新任务（全权限启动）**：
-  - 可编辑历史下拉框，双向对接系统 `Win+R`（`RunMRU`）历史记录，支持回车直启；
-  - 支持 **低权限 (Low Integrity)**、**标准用户 (Medium)**、**管理员 (Administrator)**、**SYSTEM** 与 **TrustedInstaller** 五级权限启动（即使当前为管理员也能降权启动低/标准权限进程）。
-- **系统集成与体验**：
-  - 支持在设置中一键**替换系统任务管理器**（IFEO `taskmgr.exe`，接管 `Ctrl+Shift+Esc` 与任务栏入口），并保留一键**打开原生任务管理器**入口；
-  - 单实例互斥运行（重复启动自动唤醒并置前已有窗口，支持跨 UIPI）；
-  - 系统托盘最小化、置顶按钮、深/浅色 Fluent 2 主题与 Mica / MicaAlt 云母背景、文件锁检查器（Restart Manager）。
+| 对比维度 | **KTaskManager** | **Windows 原生任务管理器** | **Argus** | **Process Explorer / System Informer** |
+| --- | --- | --- | --- | --- |
+| **定位与上手难度** | 开箱即用，兼顾颜值与实用进阶功能 | 基础够用，界面熟悉 | 现代美观，偏重视觉体验 | 极客/专业级，界面信息密度高 |
+| **体积与资源占用** | **极小（单文件免安装，低内存占用）** | 系统自带 | 相对较重（依赖现代前端/较大运行时） | 较轻量，但界面偏传统 |
+| **流畅度与响应** | **高帧率顺滑滚动与实时波形** | 进程较多时偶发卡顿/延迟 | 动画丰富但资源开销略高 | 响应快，但缺少现代平滑动效 |
+| **与原生数据一致性** | **100% 完全一致** | 原版基准 | 部分统计口径存在差异 | 侧重内核细节，部分统计口径不同 |
+| **特色实用功能** | 单进程监控、文件锁检查、多级权限运行、一键替换系统任务管理器 | 基础进程/性能/服务管理 | 现代化视图与概览 | 深度内核句柄/符号/驱动调试 |
+| **外观材质** | **原生 Mica / MicaAlt / Acrylic + 深浅色** | 基础 Mica | 现代自定义界面 | 经典 Win32 列表风格 |
 
-## 快捷键
+## 适合哪些人群？
+
+- **追求轻量、流畅与高颜值的 Windows 用户**：觉得原版任务管理器偶尔卡顿或功能不够顺手，想要一个原生质感、能直接替换 `Ctrl + Shift + Esc` 的日常主力工具。
+- **经常遇到“文件删不掉 / 提示被占用”的用户与开发者**：无需再单独下载解锁工具，直接拖入文件即可秒查占用进程并一键处理。
+- **想看清某个软件到底在干嘛的进阶用户**：右键任意进程即可开启独立监控页，直观查看它的实时 CPU/内存/GPU 曲线，以及正在读写哪些文件、连接了哪些网络地址。
+- **厌倦臃肿全家桶的极简主义者**：零依赖、零后台驻留垃圾，不用的时候可以安静最小化到托盘实时看 CPU/内存/网速小图标。
+
+## 核心功能一览
+
+- **进程管理**：应用分组与进程树自由切换、热力着色一眼定位高占用程序、效率模式（节能降耗）、按住 `Ctrl` 冻结列表排序防止点错。
+- **性能图表**：CPU（总览与逻辑核心）、内存、磁盘、网络、GPU 多引擎、电池实时波形；支持点击图表冻结查看某一瞬间的历史读数，也支持切换简洁摘要小窗。
+- **单进程独立监控**：右键任意进程即可在左侧栏打开专属监控页，实时追踪该进程的磁盘文件读写、网络与 DNS 请求、线程及加载模块。
+- **应用历史 / 启动项 / 用户 / 详细信息 / 服务 / 网络连接**：完整覆盖原版全部标签页，并补充实时 TCP/UDP 连接查看与一键断开功能。
+- **实用小工具**：
+  - **文件锁检查器**：支持直接把文件拖进窗口，立即查出是谁锁住了文件。
+  - **运行新任务**：与系统 `Win + R` 历史记录互通，支持从低权限、标准用户、管理员到 SYSTEM / TrustedInstaller 五级权限启动。
+  - **系统级替换**：在设置中一键接管系统任务管理器，同时保留随时打开原版任务管理器的入口。
+
+## 常用快捷键
 
 | 快捷键 | 功能 |
 | --- | --- |
-| `F5` | 立即刷新全部采样数据 |
-| `Ctrl + F` | 聚焦顶部全局搜索框 |
-| `Alt + N` | 打开“创建新任务”对话框 |
-| `Space` | 暂停 / 恢复实时数据更新 |
-| `Ctrl`（按住） | 冻结进程 / 详细信息列表排序 |
+| `F5` | 立即刷新全部数据 |
+| `Ctrl + F` | 定位到顶部全局搜索框 |
+| `Alt + N` | 打开“运行新任务”对话框 |
+| `Space` | 暂停 / 恢复实时刷新 |
+| `Ctrl`（按住） | 暂时冻结列表排序，方便精准点击 |
 
-## 下载
+## 下载与使用
 
 前往 [GitHub Releases](https://github.com/Laster-dev/KTaskManager/releases) 下载 `KTaskManager-windows-x64.exe`，双击即可运行，无需安装任何运行库。
 
-## 从源码构建
+<details>
+<summary>开发者从源码构建指南</summary>
 
 ### 环境要求
-
 - Windows 10 / 11 (x64)
 - Visual Studio 2022 / 2026（含 C++ 桌面开发工具与 Windows SDK）
 - CMake ≥ 3.20、Ninja
 
-### 1. 极致最小体积构建（Clang-CL `-Oz` + Full LTO + Hybrid CRT，与 CI 发布一致）
-
+### 1. 最小体积构建（Clang-CL + Hybrid CRT，与 Release 发布一致）
 在 Visual Studio Developer Command Prompt (`x64`) 中执行：
 
 ```bat
@@ -73,7 +90,7 @@ cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release ^
 cmake --build build-rel --target KTaskManager --parallel
 ```
 
-### 2. 使用 MSVC CMake Preset 构建（含 CLI 与单元测试）
+### 2. MSVC CMake Preset 构建（含 CLI 与单元测试）
 
 ```bat
 cmake --preset win-msvc-release
@@ -81,9 +98,4 @@ cmake --build --preset win-msvc-release
 ctest --preset win-msvc-release --output-on-failure
 ```
 
-## 架构概览
-
-- `core/` (`ktm_core`)：零异常、零 RTTI 的纯逻辑 Windows 内核采集与控制层（NT API / PDH / DXGI / ETW / SRUM / SCM / Restart Manager / WTS / Token 权限管理）。
-- `ui/` (`KTaskManager`)：基于 KerneTile & KTUI（Fluent 2 / Mica / 脏瓦片光栅管线）的原生桌面界面与托盘宿主。
-- `cli/` (`ktm_cli`)：命令行诊断与采集验证工具。
-- `tests/`：单元测试、实时采集测试与控制器沙箱测试。
+</details>
