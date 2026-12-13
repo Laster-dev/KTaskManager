@@ -322,7 +322,7 @@ struct TaskManagerEngine::Impl {
             bool first_tick = true;
             while (running.load(std::memory_order_acquire)) {
                 UpdateSpeed cur_speed = speed.load(std::memory_order_relaxed);
-                if (cur_speed != UpdateSpeed::Paused) {
+                if (cur_speed != UpdateSpeed::Paused || first_tick) {
                     auto mask = static_cast<SampleMask>(active_mask.load(std::memory_order_relaxed));
                     do_sample(mask, first_tick);
                 }

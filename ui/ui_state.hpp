@@ -4,6 +4,7 @@
 #include "ktm/i18n.hpp"
 #include "ktm/process_etw_monitor.hpp"
 #include "ktm/updater.hpp"
+#include "ktm/wsl_manager.hpp"
 
 #include <array>
 #include <atomic>
@@ -166,6 +167,23 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
         ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true}
     };
     ktui::State<uint64_t> nav_menu_rev{0};
+    ktui::State<bool> wsl_nav_visible{false};
+    ktui::State<uint64_t> wsl_menu_rev{0};
+
+    // WSL 2 (AF_HYPERV) state
+    ktm::WslManager wsl_manager;
+    ktui::State<uint64_t> wsl_rev{0};
+    ktui::State<int> wsl_distro_filter_idx{0};
+    ktui::State<uint32_t> selected_wsl_pid{0};
+    std::vector<ktm::WslDistroInfo> wsl_distros;
+    ktm::WslSnapshot wsl_snapshot;
+    std::vector<ktm::WslProcessInfo> wsl_sorted_items;
+    int wsl_sort_col = 4;
+    int wsl_sort_dir = 1;
+    std::chrono::steady_clock::time_point wsl_last_probe_time{};
+    std::chrono::steady_clock::time_point wsl_zero_since{};
+    bool wsl_has_zero_since = false;
+    bool wsl_probe_inflight = false;
     ktui::State<int> font_family_idx{0};   // 0=系统默认, >0=system_fonts 索引+1
     std::string active_font_family;        // 延迟枚举系统字体前保存当前生效字体族
     ktui::State<double> font_size{13.0};
@@ -410,6 +428,9 @@ ktui::WidgetPtr build_users_page(UiAppState& state);
 ktui::WidgetPtr build_services_page(UiAppState& state);
 ktui::WidgetPtr build_connections_page(UiAppState& state);
 ktui::WidgetPtr build_file_lock_page(UiAppState& state);
+ktui::WidgetPtr build_wsl_page(UiAppState& state, const std::string& distro_name = "");
 ktui::WidgetPtr build_settings_page(UiAppState& state);
+
+void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap);
 
 } // namespace ktm::ui

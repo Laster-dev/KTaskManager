@@ -102,6 +102,7 @@ set(KTM_CORE_SOURCES
     core/src/config.cpp
     core/src/i18n.cpp
     core/src/updater.cpp
+    core/src/wsl_manager.cpp
 )
 
 add_library(ktm_core STATIC ${KTM_CORE_SOURCES})
@@ -185,6 +186,7 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         ui/page_details.cpp
         ui/page_tabs.cpp
         ui/page_connections.cpp
+        ui/page_wsl.cpp
         ui/win32_tray.cpp
         ui/main.cpp
         ui/resources/ktaskmgr.rc
@@ -215,6 +217,7 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         ui/page_details.cpp
         ui/page_tabs.cpp
         ui/page_connections.cpp
+        ui/page_wsl.cpp
         ui/win32_tray.cpp
         ui/main.cpp
         PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/kernetile.hpp;${KTM_CORE_HEADERS};${KTM_UI_HEADERS}"

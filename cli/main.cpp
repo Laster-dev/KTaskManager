@@ -1,5 +1,6 @@
 #include "ktm/engine.hpp"
 #include "ktm/elevated_privilege_launcher.hpp"
+#include "ktm/wsl_manager.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -187,6 +188,7 @@ int main(int argc, char** argv) {
     bool show_services = false;
     bool show_startup = false;
     bool show_app_history = false;
+    bool show_wsl = false;
     std::size_t limit = 15;
 
     if (argc <= 1) {
@@ -210,6 +212,8 @@ int main(int argc, char** argv) {
                 show_startup = true;
             } else if (std::strcmp(argv[i], "--app-history") == 0) {
                 show_app_history = true;
+            } else if (std::strcmp(argv[i], "--wsl") == 0) {
+                show_wsl = true;
             } else if (std::strcmp(argv[i], "--limit") == 0 && i + 1 < argc) {
                 limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
             }
@@ -231,6 +235,46 @@ int main(int argc, char** argv) {
     if (show_services) print_services(*snap, limit);
     if (show_startup) print_startup(*snap);
     if (show_app_history) print_app_history(*snap, limit);
+
+    if (show_wsl) {
+        bool has_vmmem = false;
+        uint64_t vmmem_ws = 0;
+        for (const auto& p : snap->processes) {
+            std::string ln = p.name;
+            for (char& ch : ln) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            if (ln == "vmmem" || ln == "vmmem.exe" || ln == "vmmemwsl" || ln == "vmmemwsl.exe") {
+                has_vmmem = true;
+                vmmem_ws += p.working_set_bytes;
+            }
+        }
+        auto probe = ktm::WslManager::probe_wsl2_status(has_vmmem);
+        std::printf("\n=== WSL2 Probe ===\n");
+        std::printf("Elevated: %s | has_vmmem: %s (%s) | has_wsl2: %s | wsl2_running: %s | distros: %zu\n",
+                    snap->is_elevated ? "Yes" : "No",
+                    has_vmmem ? "Yes" : "No", format_bytes(vmmem_ws).c_str(),
+                    probe.has_wsl2_installed ? "Yes" : "No",
+                    probe.wsl2_running ? "Yes" : "No",
+                    probe.distros.size());
+        for (const auto& d : probe.distros) {
+            std::printf("  - %s (v%d, flavor=%s, running=%s)\n",
+                        d.name.c_str(), d.version, d.flavor.c_str(), d.is_running ? "Yes" : "No");
+        }
+        ktm::WslManager wsl;
+        auto ws = wsl.collect_snapshot(vmmem_ws, probe.distros);
+        std::printf("AF_HYPERV connected: %s | err='%s' | procs=%zu | cpu=%.1f%% | mem=%s/%s\n",
+                    ws.hvsocket_connected ? "Yes" : "No",
+                    ws.error_message.c_str(),
+                    ws.processes.size(),
+                    ws.cpu_percent,
+                    format_bytes(ws.mem_used_bytes).c_str(),
+                    format_bytes(ws.mem_total_bytes).c_str());
+        for (size_t i = 0; i < ws.processes.size() && i < 15; ++i) {
+            const auto& wp = ws.processes[i];
+            std::printf("  [%5u] %-16s %-16s %5.1f%% %8s  %s\n",
+                        wp.pid, wp.distro.c_str(), wp.comm.c_str(),
+                        wp.cpu_percent, format_bytes(wp.rss_bytes).c_str(), wp.cmdline.c_str());
+        }
+    }
 
     return 0;
 }

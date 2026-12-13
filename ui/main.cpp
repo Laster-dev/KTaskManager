@@ -94,6 +94,55 @@ constexpr const char* kSvgIconFileLock =
     "<path fill=\"#ffffff\" fill-rule=\"evenodd\" d=\"M8 1a3.5 3.5 0 0 0-3.5 3.5V6H3.75A1.75 1.75 0 0 0 2 7.75v5.5C2 14.216 2.784 15 3.75 15h8.5A1.75 1.75 0 0 0 14 13.25v-5.5A1.75 1.75 0 0 0 12.25 6h-.75V4.5A3.5 3.5 0 0 0 8 1zm2.5 5V4.5a2.5 2.5 0 0 0-5 0V6h5zM3.75 7a.75.75 0 0 0-.75.75v5.5c0 .414.336.75.75.75h8.5a.75.75 0 0 0 .75-.75v-5.5a.75.75 0 0 0-.75-.75h-8.5zM8 9a1 1 0 0 1 .5 1.866V12.5a.5.5 0 0 1-1 0v-1.634A1 1 0 0 1 8 9z\"/>"
     "</svg>";
 
+constexpr const char* kSvgIconWslUbuntu =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\">"
+    "<circle cx=\"12\" cy=\"12\" r=\"10.5\" fill=\"#E95420\"/>"
+    "<circle cx=\"12\" cy=\"12\" r=\"5.2\" fill=\"none\" stroke=\"#FFFFFF\" stroke-width=\"2.1\"/>"
+    "<circle cx=\"17.2\" cy=\"12\" r=\"2.0\" fill=\"#FFFFFF\" stroke=\"#E95420\" stroke-width=\"0.9\"/>"
+    "<circle cx=\"9.4\" cy=\"7.5\" r=\"2.0\" fill=\"#FFFFFF\" stroke=\"#E95420\" stroke-width=\"0.9\"/>"
+    "<circle cx=\"9.4\" cy=\"16.5\" r=\"2.0\" fill=\"#FFFFFF\" stroke=\"#E95420\" stroke-width=\"0.9\"/>"
+    "</svg>";
+
+constexpr const char* kSvgIconWslDebian =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\">"
+    "<circle cx=\"12\" cy=\"12\" r=\"10.5\" fill=\"#2B141C\" stroke=\"#D70A53\" stroke-width=\"1.2\"/>"
+    "<path d=\"M12.3 5.5c3.6 0 6.2 2.4 6.2 5.7 0 3.7-3.1 6.5-6.9 6.5-3.3 0-5.8-2.4-5.8-5.3 0-2.6 2-4.6 4.6-4.6 2.2 0 3.8 1.5 3.8 3.4 0 1.6-1.2 2.7-2.8 2.7-1.2 0-2.1-.8-2.1-1.9\" fill=\"none\" stroke=\"#D70A53\" stroke-width=\"2.0\" stroke-linecap=\"round\"/>"
+    "</svg>";
+
+constexpr const char* kSvgIconWslArch =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\">"
+    "<path d=\"M12 2.5L4 20.5c2.4-1.5 4.9-2.2 7.3-2.2 0-1.9.5-3.4.7-3.8.2.4.7 1.9.7 3.8 2.4 0 4.9.7 7.3 2.2L12 2.5z\" fill=\"#1793D1\"/>"
+    "</svg>";
+
+constexpr const char* kSvgIconWslDocker =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\">"
+    "<path d=\"M4 13h14.5c1.2 0 2.3-.6 2.9-1.6-.6-.5-1.4-.7-2.2-.5-.2-.9-.8-1.6-1.6-2-.5.7-.6 1.6-.3 2.3H4c0 4 2.8 7.3 7.5 7.3 4.4 0 7.6-2.5 8.9-5.5H4z\" fill=\"#2496ED\"/>"
+    "<rect x=\"6\" y=\"9.5\" width=\"2.5\" height=\"2.5\" rx=\"0.4\" fill=\"#2496ED\"/>"
+    "<rect x=\"9.2\" y=\"9.5\" width=\"2.5\" height=\"2.5\" rx=\"0.4\" fill=\"#2496ED\"/>"
+    "<rect x=\"12.4\" y=\"9.5\" width=\"2.5\" height=\"2.5\" rx=\"0.4\" fill=\"#2496ED\"/>"
+    "<rect x=\"9.2\" y=\"6.4\" width=\"2.5\" height=\"2.5\" rx=\"0.4\" fill=\"#2496ED\"/>"
+    "</svg>";
+
+constexpr const char* kSvgIconWsl =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\">"
+    "<path fill=\"#38BDF8\" fill-rule=\"evenodd\" d=\"M2.5 2A1.5 1.5 0 0 0 1 3.5v9A1.5 1.5 0 0 0 2.5 14h11a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 13.5 2h-11zM2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 .5.5v9a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-9zm2.146 2.146a.5.5 0 0 1 .708 0l2 2a.5.5 0 0 1 0 .708l-2 2a.5.5 0 0 1-.708-.708L5.793 8 4.146 6.354a.5.5 0 0 1 0-.708zM8 10a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3A.5.5 0 0 1 8 10z\"/>"
+    "</svg>";
+
+const char* pick_wsl_distro_svg(const std::string& name, const std::string& flavor) {
+    auto has_ci = [](const std::string& s, const char* needle) {
+        std::string ls = s;
+        for (char& ch : ls) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        return ls.find(needle) != std::string::npos;
+    };
+    if (has_ci(flavor, "ubuntu") || has_ci(name, "ubuntu")) return kSvgIconWslUbuntu;
+    if (has_ci(flavor, "debian") || has_ci(name, "debian")) return kSvgIconWslDebian;
+    if (has_ci(flavor, "arch")   || has_ci(name, "arch"))   return kSvgIconWslArch;
+    if (has_ci(flavor, "docker") || has_ci(name, "docker")) return kSvgIconWslDocker;
+    return kSvgIconWsl;
+}
+
 constexpr const char* kSvgIconRunNewTask =
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\">"
     "<path fill=\"#ffffff\" fill-rule=\"nonzero\" d=\"M3.938 14C3.547 14 3.173 13.921 2.816 13.762C2.46 13.603 2.147 13.389 1.879 13.121C1.611 12.853 1.397 12.54 1.238 12.184C1.079 11.827 1 11.453 1 11.063L1 3.938C1 3.547 1.079 3.173 1.238 2.816C1.397 2.46 1.611 2.147 1.879 1.879C2.147 1.611 2.46 1.397 2.816 1.238C3.173 1.079 3.547 1 3.938 1L11.063 1C11.453 1 11.827 1.079 12.184 1.238C12.54 1.397 12.853 1.611 13.121 1.879C13.389 2.147 13.603 2.46 13.762 2.816C13.921 3.173 14 3.547 14 3.938L14 11.063C14 11.453 13.921 11.827 13.762 12.184C13.603 12.54 13.389 12.853 13.121 13.121C12.853 13.389 12.54 13.603 12.184 13.762C11.827 13.921 11.453 14 11.063 14Z M11.039 13C11.299 13 11.548 12.947 11.785 12.84C12.022 12.733 12.23 12.59 12.41 12.41C12.59 12.23 12.733 12.022 12.84 11.785C12.947 11.548 13 11.299 13 11.039L13 3.961C13 3.701 12.947 3.452 12.84 3.215C12.733 2.978 12.59 2.77 12.41 2.59C12.23 2.41 12.022 2.267 11.785 2.16C11.548 2.053 11.299 2 11.039 2L3.961 2C3.701 2 3.452 2.053 3.215 2.16C2.978 2.267 2.77 2.41 2.59 2.59C2.41 2.77 2.267 2.978 2.16 3.215C2.053 3.452 2 3.701 2 3.961L2 11.039C2 11.299 2.053 11.548 2.16 11.785C2.267 12.022 2.41 12.23 2.59 12.41C2.77 12.59 2.978 12.733 3.215 12.84C3.452 12.947 3.701 13 3.961 13Z M7 8L4.5 8C4.365 8 4.247 7.951 4.148 7.852C4.049 7.753 4 7.635 4 7.5C4 7.365 4.049 7.247 4.148 7.148C4.247 7.049 4.365 7 4.5 7L7 7L7 4.5C7 4.365 7.049 4.247 7.148 4.148C7.247 4.049 7.365 4 7.5 4C7.635 4 7.753 4.049 7.852 4.148C7.951 4.247 8 4.365 8 4.5L8 7L10.5 7C10.635 7 10.753 7.049 10.852 7.148C10.951 7.247 11 7.365 11 7.5C11 7.635 10.951 7.753 10.852 7.852C10.753 7.951 10.635 8 10.5 8L8 8L8 10.5C8 10.635 7.951 10.753 7.852 10.852C7.753 10.951 7.635 11 7.5 11C7.365 11 7.247 10.951 7.148 10.852C7.049 10.753 7 10.635 7 10.5Z\"/>"
@@ -119,6 +168,18 @@ auto make_svg_icon_painter(const char* svg_xml) {
         const float x0 = (r.min_x + r.max_x - logical_sz) * 0.5f;
         const float y0 = (r.min_y + r.max_y - logical_sz) * 0.5f;
         ktui::SvgEngine::draw_svg_xml(ctx, svg_xml, ktui::Rect::from_xywh(x0, y0, logical_sz, logical_sz), c);
+    };
+}
+
+auto make_color_svg_icon_painter(const char* svg_xml) {
+    return [svg_xml](ktui::PaintContext& ctx, ktui::Rect r, ktui::Color) {
+        const float rscale = (ctx.render_scale() > 0.01f) ? ctx.render_scale() : 1.0f;
+        const float ui_s = std::max(0.5f, ktui::Window::global_ui_scale());
+        const float dpi_s = rscale / ui_s;
+        const float logical_sz = std::round(16.0f * dpi_s) / rscale;
+        const float x0 = (r.min_x + r.max_x - logical_sz) * 0.5f;
+        const float y0 = (r.min_y + r.max_y - logical_sz) * 0.5f;
+        ktui::SvgEngine::draw_svg_xml_color(ctx, svg_xml, ktui::Rect::from_xywh(x0, y0, logical_sz, logical_sz), 1.0f);
     };
 }
 
@@ -327,7 +388,10 @@ int main(int argc, char** argv) {
                 state->chart_scroll_phase.set(
                     ktui::MotionSettings::animations_enabled() ? 1.0f : 0.0f);
                 ktm::ui::update_monitored_processes(*state, snap);
+                ktm::ui::update_wsl_state(*state, snap);
                 state->rev.set(state->rev.get() + 1);
+            } else {
+                state->wsl_manager.disconnect();
             }
             if (snap) {
                 ktm::win32_tray::TrayMetricsSnapshot tm{};
@@ -517,6 +581,16 @@ int main(int argc, char** argv) {
         if (items.empty() && !candidates.empty()) {
             items.push_back(std::move(candidates[0]));
         }
+        if (s && s->wsl_nav_visible.get()) {
+            for (const auto& d : s->wsl_distros) {
+                if (d.version == 2 && d.is_running) {
+                    const char* svg = pick_wsl_distro_svg(d.name, d.flavor);
+                    items.push_back(
+                        ktui::NavigationViewItem("wsl:" + d.name, d.name, ktui::NavigationIcon::None)
+                            .icon_painter(make_color_svg_icon_painter(svg)));
+                }
+            }
+        }
         if (s) {
             for (const auto& mp : s->monitored_procs) {
                 if (!mp) continue;
@@ -606,6 +680,10 @@ int main(int argc, char** argv) {
                 if (id == "services")     return ktm::ui::build_services_page(*st);
                 if (id == "connections")  return ktm::ui::build_connections_page(*st);
                 if (id == "file_lock")    return ktm::ui::build_file_lock_page(*st);
+                if (id == "wsl" || id.rfind("wsl:", 0) == 0) {
+                    const std::string distro = (id.size() > 4) ? id.substr(4) : "";
+                    return ktm::ui::build_wsl_page(*st, distro);
+                }
                 if (id.rfind("mon:", 0) == 0) {
                     const uint32_t pid = static_cast<uint32_t>(std::strtoul(id.c_str() + 4, nullptr, 10));
                     return ktm::ui::build_process_monitor_page(*st, pid);
@@ -617,6 +695,44 @@ int main(int argc, char** argv) {
             })
             .bind(st->nav_menu_rev, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, uint64_t) {
                 nv.set_menu_items(build_nav_menu_items(st));
+            })
+            .bind(st->wsl_nav_visible, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, bool vis) {
+                nv.set_menu_items(build_nav_menu_items(st));
+                const std::string cur = st->nav_selected.get();
+                if (!vis && (cur == "wsl" || cur.rfind("wsl:", 0) == 0)) {
+                    static constexpr const char* kFallbackIds[] = {
+                        "processes", "performance", "app_history", "startup",
+                        "users", "details", "services", "connections", "file_lock"
+                    };
+                    const int idx = ktm::ui::first_visible_nav_page_idx(*st);
+                    const std::string fallback = kFallbackIds[idx];
+                    st->nav_selected.set(fallback);
+                    nv.set_selected_id(fallback);
+                }
+            })
+            .bind(st->wsl_menu_rev, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, uint64_t) {
+                nv.set_menu_items(build_nav_menu_items(st));
+                const std::string cur = st->nav_selected.get();
+                if (cur.rfind("wsl:", 0) == 0) {
+                    const std::string target = cur.substr(4);
+                    bool still_running = false;
+                    for (const auto& d : st->wsl_distros) {
+                        if (d.version == 2 && d.is_running && d.name == target) {
+                            still_running = true;
+                            break;
+                        }
+                    }
+                    if (!still_running) {
+                        static constexpr const char* kFallbackIds[] = {
+                            "processes", "performance", "app_history", "startup",
+                            "users", "details", "services", "connections", "file_lock"
+                        };
+                        const int idx = ktm::ui::first_visible_nav_page_idx(*st);
+                        const std::string fallback = kFallbackIds[idx];
+                        st->nav_selected.set(fallback);
+                        nv.set_selected_id(fallback);
+                    }
+                }
             })
             .bind(st->perf_summary_mode, [st](ktui::RenderNavigationView& nv, int mode) {
                 const bool summary = (mode != 0);
