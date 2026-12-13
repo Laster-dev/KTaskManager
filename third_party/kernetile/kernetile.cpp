@@ -769,7 +769,7 @@ public:
         return std::make_unique<NullCommandRecorder>();
     }
 
-    std::unique_ptr<Swapchain> create_swapchain(void* /*native_window_handle*/, uint32_t width, uint32_t height) override {
+    std::unique_ptr<Swapchain> create_swapchain(void* /*native_window_handle*/, uint32_t width, uint32_t height, bool /*transparent*/ = false) override {
         return std::make_unique<NullSwapchain>(width, height);
     }
 
@@ -6144,7 +6144,7 @@ public:
     virtual void invalidate_device_objects() {}
 };
 
-std::unique_ptr<Backend> create(void* window, void* display, bool prefer_warp = false);
+std::unique_ptr<Backend> create(void* window, void* display, bool prefer_warp = false, bool transparent_swapchain = false);
 void prewarm(void* window, bool prefer_warp = false);
 std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target& target);
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target& target);
@@ -7096,7 +7096,7 @@ public:
         m_compute_window = window;
         m_compute_display = display;
         m_external_mode = ExternalOverlayMode::None;
-        m_backend = m_config.force_cpu_fallback ? nullptr : compute::create(window, display, m_config.prefer_warp);
+        m_backend = m_config.force_cpu_fallback ? nullptr : compute::create(window, display, m_config.prefer_warp, m_config.transparent_swapchain);
         m_gpu_full_frame = true;
         m_gpu_active = false;
     }
@@ -8763,6 +8763,8 @@ public:
     float render_scale() const override { return m_dpi_scale; }
     void* get_compute_display() const override { return nullptr; }
     void* get_native_handle() const override { return static_cast<void*>(m_hwnd); }
+    bool supports_native_backdrop() const noexcept override;
+    bool set_native_backdrop(uint8_t backdrop_type, bool is_dark) override;
 
     void present_rgba8(const uint8_t* rgba, uint32_t width, uint32_t height) override;
     void present_rgba8_region(const uint8_t* rgba, uint32_t width, uint32_t height,
@@ -8834,6 +8836,10 @@ private:
     bool m_decorated = true;
     bool m_is_popup = false;
     bool m_transparent = false;
+    bool m_has_no_redirection_bitmap = false;
+    bool m_native_backdrop_active = false;
+    bool m_native_backdrop_dark = true;
+    uint8_t m_native_backdrop_type = 0;
     float m_opacity = 1.0f;
     float m_dpi_scale = 1.0f;
     uint32_t m_refresh_rate = 60;
@@ -17862,6 +17868,9 @@ void start_wallpaper_load_async(const std::shared_ptr<BlurredWallpaperCache>& ho
         }
         if (Window* win = Window::active_window(); win && Window::is_live_window(win) && !win->is_closed()) {
             win->request_redraw();
+            if (auto* pw = win->platform_window()) {
+                pw->invalidate();
+            }
         }
     }).detach();
 }
@@ -17958,7 +17967,19 @@ bool MicaBackdropEngine::build_mica_grid(WindowBackdrop backdrop,
     float tint_opacity;
     float luminosity_opacity;
 
-    if (backdrop == WindowBackdrop::MicaAlt) {
+    if (backdrop == WindowBackdrop::Acrylic) {
+        if (is_dark) {
+            tint_r = tint_g = tint_b = 0x2C / 255.0f;
+            fallback_r = fallback_g = fallback_b = 0x2C / 255.0f;
+            tint_opacity = 0.65f;
+            luminosity_opacity = 0.96f;
+        } else {
+            tint_r = tint_g = tint_b = 0xFC / 255.0f;
+            fallback_r = fallback_g = fallback_b = 0xF3 / 255.0f;
+            tint_opacity = 0.65f;
+            luminosity_opacity = 0.96f;
+        }
+    } else if (backdrop == WindowBackdrop::MicaAlt) {
         if (is_dark) {
             tint_r = tint_g = tint_b = 0x0A / 255.0f;
             fallback_r = fallback_g = fallback_b = 0x20 / 255.0f;
@@ -18523,7 +18544,12 @@ void Application::step(float dt) {
 std::shared_ptr<Window> Application::create_window(const WindowDesc& desc) {
     if (!m_backend) return nullptr;
 
-    auto plat_win = m_backend->create_window(desc);
+    WindowDesc effective_desc = desc;
+    if (!effective_desc.transparent && effective_desc.type != WindowType::Popup &&
+        Window::hardware_acceleration_enabled()) {
+        effective_desc.use_composition = true;
+    }
+    auto plat_win = m_backend->create_window(effective_desc);
     if (!plat_win) return nullptr;
 
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
@@ -18683,6 +18709,9 @@ Window::Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bo
       m_platform_window(std::move(platform_window)),
       m_show_titlebar(show_titlebar) {
     s_live_windows.push_back(this);
+    if (!s_active_window && !is_popup) {
+        s_active_window = this;
+    }
     RenderBox::s_destroy_hook = &Window::on_render_box_destroyed;
     m_event_dispatcher.set_on_cursor_changed([this](CursorShape cursor) {
         if (m_platform_window) {
@@ -18726,6 +18755,13 @@ Window::Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bo
         if (!is_popup) {
             kernetile::text::prewarm_text_engine_async();
             if (s_hardware_acceleration_enabled) {
+                if (m_platform_window->supports_native_backdrop()) {
+                    const bool is_dark = ThemeContext::current().is_dark;
+                    m_native_backdrop_active = m_platform_window->set_native_backdrop(
+                        static_cast<uint8_t>(m_backdrop), is_dark);
+                    m_native_backdrop_synced_type = m_backdrop;
+                    m_native_backdrop_synced_dark = is_dark;
+                }
                 if (void* native = m_platform_window->get_native_handle()) {
                     kernetile::KerneTileRenderer::prewarm_gpu_async(native, false);
                 }
@@ -19300,13 +19336,28 @@ void Window::ensure_renderer() {
         // 逐像素透明 OS 浮窗或关闭硬件加速时统一走轻量 CPU 瓦片光栅器
         cfg.force_cpu_fallback = true;
     }
+    if (!m_external_d3d12_mode && !is_transparent_os_popup && !m_transparent_background &&
+        !m_owner_window && s_hardware_acceleration_enabled &&
+        m_platform_window && m_platform_window->supports_native_backdrop()) {
+        cfg.transparent_swapchain = true;
+    }
     m_renderer = kernetile::KerneTileRenderer::create(cfg);
     if (!m_external_d3d12_mode && !is_transparent_os_popup) {
         m_last_native_handle = m_platform_window->get_native_handle();
         m_renderer->set_compute_target(m_last_native_handle,
                                        m_platform_window->get_compute_display());
+        if (m_renderer->compute_ready() && !m_transparent_background && !m_owner_window) {
+            const bool is_dark = ThemeContext::current().is_dark;
+            m_native_backdrop_active = m_platform_window->set_native_backdrop(
+                static_cast<uint8_t>(m_backdrop), is_dark);
+            m_native_backdrop_synced_type = m_backdrop;
+            m_native_backdrop_synced_dark = is_dark;
+        } else {
+            m_native_backdrop_active = false;
+        }
     } else if (is_transparent_os_popup) {
         m_last_native_handle = m_platform_window->get_native_handle();
+        m_native_backdrop_active = false;
     }
     m_renderer_w = w;
     m_renderer_h = h;
@@ -19388,7 +19439,7 @@ void Window::paint_scene(PaintContext& ctx, Vec2 sz, Vec2 client_sz, float tb_h,
     if (m_owner_window != nullptr && m_transparent_background) {
         ctx.set_os_popup_surface(true);
     }
-    if (!mica_flag && !m_transparent_background) {
+    if (!mica_flag && !m_transparent_background && !m_native_backdrop_active) {
         const Theme& t = ThemeContext::current();
         const Color base_bg = m_owner_window
             ? Color{t.colors.flyout_surface.r, t.colors.flyout_surface.g, t.colors.flyout_surface.b, 1.0f}
@@ -19404,7 +19455,7 @@ void Window::paint_scene(PaintContext& ctx, Vec2 sz, Vec2 client_sz, float tb_h,
             m_root_render_box->paint(ctx);
         }
         ctx.pop_clip();
-        m_titlebar.paint(ctx, sz, title(), m_window_focused, is_resizable(), is_maximized(), is_always_on_top(), mica_flag);
+        m_titlebar.paint(ctx, sz, title(), m_window_focused, is_resizable(), is_maximized(), is_always_on_top(), mica_flag || m_native_backdrop_active);
         if (m_titlebar_center_box) {
             const float avail_left = 152.0f;
             const float avail_right = m_titlebar.buttons_left(sz, is_resizable()) - 12.0f;
@@ -19588,8 +19639,17 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
         const Theme& old_theme = m_transition_ctrl.ripple_old_theme();
         const Theme& new_theme = m_transition_ctrl.ripple_new_theme();
 
-        const bool old_mica = MaterialPainter::sample_window_backdrop(
-            m_backdrop, old_theme.is_dark, focus_progress, monitor_uv, m_transparent_background, mica_grid);
+        if (m_renderer->compute_ready() && !m_owner_window &&
+            (m_native_backdrop_synced_type != m_backdrop || m_native_backdrop_synced_dark != new_theme.is_dark)) {
+            m_native_backdrop_active = m_platform_window->set_native_backdrop(
+                static_cast<uint8_t>(m_backdrop), new_theme.is_dark);
+            m_native_backdrop_synced_type = m_backdrop;
+            m_native_backdrop_synced_dark = new_theme.is_dark;
+        }
+        const bool old_mica = m_native_backdrop_active
+            ? false
+            : MaterialPainter::sample_window_backdrop(
+                m_backdrop, old_theme.is_dark, focus_progress, monitor_uv, m_transparent_background, mica_grid);
         m_renderer->set_mica_backdrop(old_mica, mica_grid);
 
         m_renderer->begin_frame();
@@ -19605,21 +19665,25 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
             ctx.push_clip(circle_bounds, radius);
 
             std::array<uint32_t, 16> new_mica_grid{};
-            const bool new_mica = MaterialPainter::sample_window_backdrop(
-                m_backdrop, new_theme.is_dark, focus_progress, monitor_uv, m_transparent_background, new_mica_grid);
-            Color ripple_bg = new_theme.is_dark
-                ? Color{0x20 / 255.0f, 0x20 / 255.0f, 0x20 / 255.0f, 1.0f}
-                : Color{0xEA / 255.0f, 0xED / 255.0f, 0xF1 / 255.0f, 1.0f};
-            if (new_mica) {
-                float ar = 0.0f, ag = 0.0f, ab = 0.0f;
-                for (uint32_t packed : new_mica_grid) {
-                    ar += static_cast<float>(packed & 255u) / 255.0f;
-                    ag += static_cast<float>((packed >> 8u) & 255u) / 255.0f;
-                    ab += static_cast<float>((packed >> 16u) & 255u) / 255.0f;
+            const bool new_mica = m_native_backdrop_active
+                ? false
+                : MaterialPainter::sample_window_backdrop(
+                    m_backdrop, new_theme.is_dark, focus_progress, monitor_uv, m_transparent_background, new_mica_grid);
+            if (!m_native_backdrop_active) {
+                Color ripple_bg = new_theme.is_dark
+                    ? Color{0x20 / 255.0f, 0x20 / 255.0f, 0x20 / 255.0f, 1.0f}
+                    : Color{0xEA / 255.0f, 0xED / 255.0f, 0xF1 / 255.0f, 1.0f};
+                if (new_mica) {
+                    float ar = 0.0f, ag = 0.0f, ab = 0.0f;
+                    for (uint32_t packed : new_mica_grid) {
+                        ar += static_cast<float>(packed & 255u) / 255.0f;
+                        ag += static_cast<float>((packed >> 8u) & 255u) / 255.0f;
+                        ab += static_cast<float>((packed >> 16u) & 255u) / 255.0f;
+                    }
+                    ripple_bg = Color{ar / 16.0f, ag / 16.0f, ab / 16.0f, 1.0f};
                 }
-                ripple_bg = Color{ar / 16.0f, ag / 16.0f, ab / 16.0f, 1.0f};
+                ctx.draw_rect(Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), ripple_bg, 0.0f, 0.0f);
             }
-            ctx.draw_rect(Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), ripple_bg, 0.0f, 0.0f);
             paint_scene(ctx, sz, client_sz, tb_h, new_mica);
             ctx.pop_clip();
         }
@@ -19631,17 +19695,26 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
         const Theme& old_theme = m_transition_ctrl.crossfade_old_theme();
         const Theme& new_theme = m_transition_ctrl.crossfade_new_theme();
 
-        const bool mica_active = MaterialPainter::blend_window_backdrop(
-            m_backdrop,
-            old_theme.is_dark,
-            new_theme.is_dark,
-            old_theme.colors.background,
-            new_theme.colors.background,
-            focus_progress,
-            monitor_uv,
-            ease,
-            m_transparent_background,
-            mica_grid);
+        if (m_renderer->compute_ready() && !m_owner_window &&
+            (m_native_backdrop_synced_type != m_backdrop || m_native_backdrop_synced_dark != new_theme.is_dark)) {
+            m_native_backdrop_active = m_platform_window->set_native_backdrop(
+                static_cast<uint8_t>(m_backdrop), new_theme.is_dark);
+            m_native_backdrop_synced_type = m_backdrop;
+            m_native_backdrop_synced_dark = new_theme.is_dark;
+        }
+        const bool mica_active = m_native_backdrop_active
+            ? false
+            : MaterialPainter::blend_window_backdrop(
+                m_backdrop,
+                old_theme.is_dark,
+                new_theme.is_dark,
+                old_theme.colors.background,
+                new_theme.colors.background,
+                focus_progress,
+                monitor_uv,
+                ease,
+                m_transparent_background,
+                mica_grid);
         m_renderer->set_mica_backdrop(mica_active, mica_grid);
 
         Theme blended = Theme::lerp(old_theme, new_theme, ease);
@@ -19655,9 +19728,19 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
         m_transition_ctrl.settle_completed_transitions();
         request_redraw();
     } else {
-        const bool mica_active = MaterialPainter::sample_window_backdrop(
-            m_backdrop, ThemeContext::current().is_dark, focus_progress, monitor_uv,
-            m_transparent_background, mica_grid);
+        const bool cur_dark = ThemeContext::current().is_dark;
+        if (m_renderer->compute_ready() && !m_transparent_background && !m_owner_window &&
+            (m_native_backdrop_synced_type != m_backdrop || m_native_backdrop_synced_dark != cur_dark)) {
+            m_native_backdrop_active = m_platform_window->set_native_backdrop(
+                static_cast<uint8_t>(m_backdrop), cur_dark);
+            m_native_backdrop_synced_type = m_backdrop;
+            m_native_backdrop_synced_dark = cur_dark;
+        }
+        const bool mica_active = m_native_backdrop_active
+            ? false
+            : MaterialPainter::sample_window_backdrop(
+                m_backdrop, cur_dark, focus_progress, monitor_uv,
+                m_transparent_background, mica_grid);
         m_renderer->set_mica_backdrop(mica_active, mica_grid);
 
         m_renderer->begin_frame();
@@ -21183,7 +21266,7 @@ void Window::init_internal_hooks() {
 
     m_platform_window->on_moved([this](Vec2) {
         dismiss_auto_os_popups();
-        if (m_backdrop != WindowBackdrop::None) {
+        if (m_backdrop != WindowBackdrop::None && !m_native_backdrop_active) {
             request_redraw();
         }
     });
@@ -21221,6 +21304,9 @@ void Window::init_internal_hooks() {
 
     m_platform_window->on_focus_changed([this](bool focused) {
         m_window_focused = focused;
+        if (focused && !m_owner_window) {
+            s_active_window = this;
+        }
         m_transition_ctrl.reset_clock();
         if (!focused) {
             m_touch_lp_active = false;
@@ -23288,21 +23374,21 @@ BoxPaintResult FluentBoxStyle::paint_background(
     Color bg = data.background_color;
     Color bd = data.border_color;
     if (data.theme_card) {
-        if (theme.is_dark) {
-            const float bg_a = std::clamp(0.046f + 0.032f * hover_k - 0.014f * press_k, 0.028f, 0.10f);
-            const float bd_a = std::clamp(0.068f + 0.058f * hover_k, 0.055f, 0.16f);
-            bg = Color{1.0f, 1.0f, 1.0f, bg_a};
-            bd = Color{1.0f, 1.0f, 1.0f, bd_a};
-        } else {
-            const float bg_a = std::clamp(0.72f + 0.22f * hover_k - 0.08f * press_k, 0.62f, 0.96f);
-            const float bd_a = std::clamp(0.058f + 0.044f * hover_k, 0.045f, 0.13f);
-            bg = Color{1.0f, 1.0f, 1.0f, bg_a};
-            bd = Color{0.0f, 0.0f, 0.0f, bd_a};
-        }
+        const float rest_a = theme.colors.card_surface.a;
+        const float hover_a = theme.colors.card_surface_hover.a;
+        const float press_a = theme.colors.card_surface_pressed.a;
+        const float bg_a = press_k > 0.0f
+            ? (rest_a + (press_a - rest_a) * press_k + (hover_a - rest_a) * hover_k * (1.0f - press_k))
+            : (rest_a + (hover_a - rest_a) * hover_k);
+        const float bd_rest = theme.colors.card_stroke.a;
+        const float bd_hov = theme.colors.card_stroke_hover.a;
+        const float bd_a = bd_rest + (bd_hov - bd_rest) * hover_k;
+        bg = Color{1.0f, 1.0f, 1.0f, bg_a};
+        bd = theme.is_dark ? Color{1.0f, 1.0f, 1.0f, bd_a} : Color{0.0f, 0.0f, 0.0f, bd_a};
     }
 
     if (data.acrylic_grain) {
-        Color grain_bg = (bg.a > 0.001f) ? bg : (theme.is_dark ? Color{0.12f, 0.14f, 0.18f, 0.56f} : Color{0.96f, 0.97f, 0.99f, 0.64f});
+        Color grain_bg = (bg.a > 0.001f) ? bg : (theme.is_dark ? Color{0.12f, 0.14f, 0.18f, 0.56f} : Color{0.96f, 0.97f, 0.99f, 0.28f});
         context.draw_acrylic_panel(paint_rect, grain_bg, clip_radius, data.grain_amount, data.grain_scale);
     } else if (bg.a > 0.001f) {
         if (data.corner_radii) {
@@ -24744,8 +24830,8 @@ ResolvedButtonStyle ButtonStyleResolver::resolve(const ButtonStyleConfig& cfg,
                 break;
             case ButtonVariant::Standard:
             default:
-                idle_bg         = Color{1.0f, 1.0f, 1.0f, 0.70f};
-                hover_bg        = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.50f};
+                idle_bg         = Color{1.0f, 1.0f, 1.0f, 0.35f};
+                hover_bg        = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.25f};
                 pressed_bg      = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.30f};
                 idle_border     = Color{0.0f, 0.0f, 0.0f, 0.058f};
                 hover_border    = Color{0.0f, 0.0f, 0.0f, 0.058f};
@@ -29448,11 +29534,11 @@ ResolvedComboBoxStyle ComboBoxStyleResolver::resolve(const ComboBoxStyleConfig& 
         style.scrollbar_thumb    = Color{1.0f, 1.0f, 1.0f, 0.38f};
     } else {
         if (state.is_pressed || state.is_open) {
-            style.background = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.35f};
+            style.background = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.22f};
         } else if (state.is_hovered) {
-            style.background = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.58f};
+            style.background = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.45f};
         } else {
-            style.background = Color{1.0f, 1.0f, 1.0f, 0.75f};
+            style.background = Color{1.0f, 1.0f, 1.0f, 0.35f};
         }
 
         style.border             = Color{0.0f, 0.0f, 0.0f, 0.08f};
@@ -34408,21 +34494,20 @@ void FluentExpanderStyle::paint_frame_and_header(PaintContext& ctx,
 
     Color hdr_bg, body_bg, border, divider, title_col, sub_col, chev_col;
     if (theme.is_dark) {
-        hdr_bg = state.is_pressed ? Color{1.0f, 1.0f, 1.0f, 0.035f}
-               : (state.is_hovered ? Color{1.0f, 1.0f, 1.0f, 0.068f} : Color{1.0f, 1.0f, 1.0f, 0.048f});
-        body_bg = Color{1.0f, 1.0f, 1.0f, 0.028f};
+        hdr_bg = state.is_pressed ? theme.colors.card_surface_pressed
+               : (state.is_hovered ? theme.colors.card_surface_hover : theme.colors.card_surface);
+        body_bg = theme.colors.layer_surface;
         border = Color{1.0f, 1.0f, 1.0f, 0.075f};
         divider = Color{1.0f, 1.0f, 1.0f, 0.07f};
         title_col = Color{1.0f, 1.0f, 1.0f, data.disabled ? 0.36f : 0.96f};
         sub_col = Color{1.0f, 1.0f, 1.0f, data.disabled ? 0.28f : 0.64f};
         chev_col = Color{1.0f, 1.0f, 1.0f, data.disabled ? 0.30f : 0.80f};
     } else {
-        hdr_bg = state.is_pressed ? Color{0.96f, 0.96f, 0.96f, 0.72f}
-               : (state.is_hovered ? Color{252.0f / 255.0f, 252.0f / 255.0f, 252.0f / 255.0f, 0.88f}
-                                   : Color{1.0f, 1.0f, 1.0f, 0.72f});
-        body_bg = Color{1.0f, 1.0f, 1.0f, 0.45f};
-        border = Color{0.0f, 0.0f, 0.0f, 0.075f};
-        divider = Color{0.0f, 0.0f, 0.0f, 0.07f};
+        hdr_bg = state.is_pressed ? theme.colors.card_surface_pressed
+               : (state.is_hovered ? theme.colors.card_surface_hover : theme.colors.card_surface);
+        body_bg = theme.colors.layer_surface;
+        border = theme.colors.card_stroke;
+        divider = theme.colors.divider_stroke;
         title_col = Color{0.0f, 0.0f, 0.0f, data.disabled ? 0.36f : 0.90f};
         sub_col = Color{0.0f, 0.0f, 0.0f, data.disabled ? 0.28f : 0.58f};
         chev_col = Color{0.0f, 0.0f, 0.0f, data.disabled ? 0.30f : 0.72f};
@@ -36962,7 +37047,7 @@ void FluentInfoBarStyle::resolve_colors(InfoBarSeverity sev, const Theme& theme,
                 break;
             case InfoBarSeverity::Informational:
             default:
-                bg       = Color{244.0f / 255.0f, 244.0f / 255.0f, 244.0f / 255.0f, 0.95f};
+                bg       = Color{1.0f, 1.0f, 1.0f, 0.24f};
                 icon_col = Color{0.0f, 95.0f / 255.0f, 184.0f / 255.0f, 1.0f};
                 break;
         }
@@ -41156,8 +41241,8 @@ ResolvedNavigationViewStyle NavigationViewStyleResolver::resolve(const Theme& th
         s.pane_overlay_bg        = Color{36.0f / 255.0f, 38.0f / 255.0f, 44.0f / 255.0f, 0.82f};
         s.pane_overlay_border    = Color{1.0f, 1.0f, 1.0f, 0.09f};
         s.pane_overlay_shadow    = Color{0.0f, 0.0f, 0.0f, 0.42f};
-        s.content_surface_bg     = Color{1.0f, 1.0f, 1.0f, 0.032f};
-        s.content_surface_border = Color{1.0f, 1.0f, 1.0f, 0.065f};
+        s.content_surface_bg     = theme.colors.layer_surface;
+        s.content_surface_border = theme.colors.layer_stroke;
 
         s.item_hover_bg          = Color{1.0f, 1.0f, 1.0f, 0.0605f};
         s.item_pressed_bg        = Color{1.0f, 1.0f, 1.0f, 0.0419f};
@@ -41178,8 +41263,8 @@ ResolvedNavigationViewStyle NavigationViewStyleResolver::resolve(const Theme& th
         s.pane_overlay_bg        = Color{248.0f / 255.0f, 249.0f / 255.0f, 252.0f / 255.0f, 0.84f};
         s.pane_overlay_border    = Color{0.0f, 0.0f, 0.0f, 0.09f};
         s.pane_overlay_shadow    = Color{0.0f, 0.0f, 0.0f, 0.16f};
-        s.content_surface_bg     = Color{1.0f, 1.0f, 1.0f, 0.55f};
-        s.content_surface_border = Color{0.0f, 0.0f, 0.0f, 0.065f};
+        s.content_surface_bg     = theme.colors.layer_surface;
+        s.content_surface_border = theme.colors.layer_stroke;
 
         s.item_hover_bg          = Color{0.0f, 0.0f, 0.0f, 0.038f};
         s.item_pressed_bg        = Color{0.0f, 0.0f, 0.0f, 0.025f};
@@ -41201,9 +41286,9 @@ ResolvedNavigationViewStyle NavigationViewStyleResolver::resolve(const Theme& th
 
 void NavigationViewStyleResolver::paint_settings_gear(PaintContext& ctx, Rect r, Color col, float angle_rad, float scale) {
     if (col.a <= 0.001f) return;
-    // Microsoft Fluent UI System Icons (Settings 24 Regular) SVG Path
+    // 16x16 整数网格对齐设置齿轮路径
     static constexpr const char* kSettingsSvgPath =
-        "M12.012 2.25c.734.008 1.465.093 2.182.253a.75.75 0 0 1 .582.649l.17 1.527a1.384 1.384 0 0 0 1.927 1.116l1.401-.615a.75.75 0 0 1 .85.174 9.792 9.792 0 0 1 2.204 3.792.75.75 0 0 1-.271.825l-1.242.916a1.381 1.381 0 0 0 0 2.226l1.243.915a.75.75 0 0 1 .272.826 9.797 9.797 0 0 1-2.204 3.792.75.75 0 0 1-.848.175l-1.407-.617a1.38 1.38 0 0 0-1.926 1.114l-.169 1.526a.75.75 0 0 1-.572.647 9.518 9.518 0 0 1-4.406 0 .75.75 0 0 1-.572-.647l-.168-1.524a1.382 1.382 0 0 0-1.926-1.11l-1.406.616a.75.75 0 0 1-.849-.175 9.798 9.798 0 0 1-2.204-3.796.75.75 0 0 1 .272-.826l1.243-.916a1.38 1.38 0 0 0 0-2.226l-1.243-.914a.75.75 0 0 1-.271-.826 9.793 9.793 0 0 1 2.204-3.792.75.75 0 0 1 .85-.174l1.4.615a1.387 1.387 0 0 0 1.93-1.118l.17-1.526a.75.75 0 0 1 .583-.65c.717-.159 1.45-.243 2.201-.252Zm0 1.5a9.135 9.135 0 0 0-1.354.117l-.109.977A2.886 2.886 0 0 1 6.525 7.17l-.898-.394a8.293 8.293 0 0 0-1.348 2.317l.798.587a2.881 2.881 0 0 1 0 4.643l-.799.588c.32.842.776 1.626 1.348 2.322l.905-.397a2.882 2.882 0 0 1 4.017 2.318l.11.984c.889.15 1.798.15 2.687 0l.11-.984a2.881 2.881 0 0 1 4.018-2.322l.905.396a8.296 8.296 0 0 0 1.347-2.318l-.798-.588a2.881 2.881 0 0 1 0-4.643l.796-.587a8.293 8.293 0 0 0-1.348-2.317l-.896.393a2.884 2.884 0 0 1-4.023-2.324l-.11-.976a8.988 8.988 0 0 0-1.333-.117ZM12 8.25a3.75 3.75 0 1 1 0 7.5 3.75 3.75 0 0 1 0-7.5Zm0 1.5a2.25 2.25 0 1 0 0 4.5 2.25 2.25 0 0 0 0-4.5Z";
+        "M4.695 12.789C4.513 12.789 4.333 12.823 4.156 12.891C4.026 12.943 3.893 12.997 3.758 13.055L3.5 13.164C3.37 13.221 3.237 13.276 3.102 13.328C2.924 13.396 2.745 13.43 2.563 13.43C2.406 13.43 2.263 13.397 2.133 13.332C2.003 13.267 1.885 13.174 1.781 13.055C1.714 12.977 1.634 12.872 1.543 12.742C1.452 12.612 1.357 12.469 1.258 12.313C1.159 12.156 1.06 11.991 0.961 11.816C0.862 11.642 0.775 11.473 0.699 11.309C0.624 11.145 0.563 10.99 0.516 10.844C0.469 10.698 0.445 10.576 0.445 10.477C0.445 10.289 0.492 10.121 0.586 9.973C0.68 9.824 0.796 9.689 0.934 9.566C1.072 9.444 1.223 9.328 1.387 9.219C1.551 9.109 1.702 8.993 1.84 8.871C1.978 8.749 2.094 8.618 2.188 8.48C2.281 8.342 2.328 8.182 2.328 8C2.328 7.823 2.281 7.664 2.188 7.523C2.094 7.383 1.977 7.251 1.836 7.129C1.695 7.007 1.544 6.888 1.383 6.773C1.221 6.659 1.07 6.538 0.93 6.41C0.789 6.283 0.672 6.146 0.578 6C0.484 5.854 0.438 5.688 0.438 5.5C0.438 5.406 0.462 5.286 0.512 5.141C0.561 4.995 0.625 4.839 0.703 4.672C0.781 4.505 0.871 4.335 0.973 4.16C1.074 3.986 1.176 3.819 1.277 3.66C1.379 3.501 1.477 3.357 1.57 3.227C1.664 3.096 1.745 2.995 1.813 2.922C1.917 2.807 2.035 2.719 2.168 2.656C2.301 2.594 2.443 2.563 2.594 2.563C2.776 2.563 2.953 2.596 3.125 2.664C3.297 2.732 3.469 2.806 3.641 2.887C3.813 2.967 3.986 3.042 4.16 3.109C4.335 3.177 4.513 3.211 4.695 3.211C4.93 3.211 5.132 3.139 5.301 2.996C5.47 2.853 5.576 2.667 5.617 2.438L5.898 0.906C5.94 0.688 6.035 0.508 6.184 0.367C6.332 0.227 6.516 0.135 6.734 0.094C6.943 0.057 7.154 0.033 7.367 0.02C7.581 0.007 7.792 0 8 0C8.219 0 8.438 0.008 8.656 0.023C8.875 0.039 9.091 0.068 9.305 0.109C9.523 0.151 9.703 0.242 9.844 0.383C9.984 0.523 10.076 0.703 10.117 0.922C10.143 1.047 10.167 1.174 10.188 1.305L10.313 2.055C10.339 2.18 10.362 2.307 10.383 2.438C10.424 2.661 10.531 2.846 10.703 2.992C10.875 3.138 11.076 3.211 11.305 3.211C11.487 3.211 11.667 3.177 11.844 3.109C11.979 3.057 12.112 3.003 12.242 2.945L12.5 2.836C12.635 2.779 12.768 2.724 12.898 2.672C13.076 2.604 13.255 2.57 13.438 2.57C13.599 2.57 13.743 2.603 13.871 2.668C14 2.733 14.115 2.826 14.219 2.945C14.286 3.023 14.366 3.128 14.457 3.258C14.548 3.388 14.643 3.531 14.742 3.688C14.841 3.844 14.94 4.009 15.039 4.184C15.138 4.358 15.225 4.527 15.301 4.691C15.376 4.855 15.438 5.01 15.484 5.156C15.531 5.302 15.555 5.424 15.555 5.523C15.555 5.716 15.508 5.885 15.414 6.031C15.32 6.177 15.204 6.311 15.066 6.434C14.928 6.556 14.777 6.672 14.613 6.781C14.449 6.891 14.298 7.007 14.16 7.129C14.022 7.251 13.906 7.382 13.813 7.52C13.719 7.658 13.672 7.818 13.672 8C13.672 8.177 13.719 8.336 13.813 8.477C13.906 8.617 14.023 8.749 14.164 8.871C14.305 8.993 14.456 9.112 14.617 9.227C14.779 9.341 14.93 9.462 15.07 9.59C15.211 9.717 15.328 9.854 15.422 10C15.516 10.146 15.562 10.313 15.563 10.5C15.562 10.604 15.538 10.728 15.488 10.871C15.439 11.014 15.375 11.169 15.297 11.336C15.219 11.503 15.129 11.672 15.027 11.844C14.926 12.016 14.824 12.18 14.723 12.336C14.621 12.492 14.522 12.635 14.426 12.766C14.329 12.896 14.247 13 14.18 13.078C14.076 13.193 13.96 13.281 13.832 13.344C13.704 13.406 13.565 13.438 13.414 13.438C13.242 13.438 13.066 13.404 12.887 13.336C12.707 13.268 12.529 13.194 12.352 13.113C12.174 13.033 11.997 12.958 11.82 12.891C11.643 12.823 11.471 12.789 11.305 12.789C11.076 12.789 10.898 12.836 10.773 12.93C10.648 13.023 10.552 13.145 10.484 13.293C10.417 13.441 10.368 13.605 10.34 13.785C10.311 13.965 10.281 14.138 10.25 14.305L10.102 15.094C10.06 15.318 9.966 15.499 9.82 15.637C9.674 15.775 9.49 15.865 9.266 15.906C9.057 15.943 8.848 15.967 8.637 15.98C8.426 15.993 8.214 16 8 16C7.781 16 7.563 15.992 7.344 15.977C7.125 15.961 6.909 15.932 6.695 15.891C6.477 15.849 6.297 15.757 6.156 15.613C6.016 15.47 5.924 15.289 5.883 15.07C5.846 14.883 5.813 14.695 5.781 14.508L5.719 14.125C5.688 13.938 5.654 13.75 5.617 13.563C5.576 13.339 5.469 13.154 5.297 13.008C5.125 12.862 4.924 12.789 4.695 12.789Z M9.117 14.922C9.138 14.807 9.161 14.665 9.188 14.496C9.214 14.327 9.242 14.154 9.273 13.977C9.305 13.799 9.339 13.63 9.375 13.469C9.411 13.307 9.448 13.177 9.484 13.078C9.63 12.688 9.865 12.375 10.188 12.141C10.51 11.906 10.883 11.789 11.305 11.789C11.445 11.789 11.608 11.814 11.793 11.863C11.978 11.913 12.168 11.971 12.363 12.039C12.559 12.107 12.747 12.177 12.93 12.25C13.112 12.323 13.273 12.385 13.414 12.438C13.659 12.146 13.875 11.837 14.063 11.512C14.25 11.186 14.414 10.849 14.555 10.5L14.555 10.492L13.359 9.477C13.141 9.294 12.971 9.074 12.852 8.816C12.732 8.559 12.672 8.286 12.672 8C12.672 7.714 12.733 7.44 12.855 7.18C12.978 6.919 13.148 6.698 13.367 6.516L14.547 5.531L14.547 5.523C14.547 5.518 14.536 5.488 14.516 5.434C14.495 5.379 14.482 5.349 14.477 5.344C14.352 5.021 14.202 4.712 14.027 4.418C13.853 4.124 13.656 3.841 13.438 3.57L13.43 3.57L11.961 4.102C11.753 4.174 11.539 4.211 11.32 4.211C10.966 4.211 10.641 4.125 10.344 3.953C10.094 3.813 9.887 3.625 9.723 3.391C9.559 3.156 9.451 2.898 9.398 2.617L9.133 1.094C8.758 1.031 8.38 1 8 1C7.813 1 7.625 1.007 7.438 1.02C7.25 1.033 7.065 1.052 6.883 1.078C6.836 1.339 6.792 1.596 6.75 1.852C6.708 2.107 6.659 2.362 6.602 2.617C6.555 2.846 6.474 3.059 6.359 3.254C6.245 3.449 6.104 3.617 5.938 3.758C5.771 3.898 5.583 4.009 5.375 4.09C5.167 4.171 4.943 4.211 4.703 4.211C4.469 4.211 4.247 4.172 4.039 4.094L4.031 4.094L2.594 3.563L2.586 3.563C2.346 3.859 2.13 4.168 1.938 4.488C1.745 4.809 1.581 5.146 1.445 5.5L1.445 5.508L2.641 6.523C2.859 6.706 3.029 6.926 3.148 7.184C3.268 7.441 3.328 7.714 3.328 8C3.328 8.286 3.267 8.56 3.145 8.82C3.022 9.081 2.852 9.302 2.633 9.484L1.453 10.469L1.453 10.477C1.453 10.482 1.464 10.512 1.484 10.566C1.505 10.621 1.518 10.651 1.523 10.656C1.648 10.979 1.798 11.288 1.973 11.582C2.147 11.876 2.344 12.159 2.563 12.43L2.57 12.43L4.039 11.898C4.247 11.826 4.461 11.789 4.68 11.789C5.034 11.789 5.359 11.875 5.656 12.047C5.906 12.188 6.113 12.375 6.277 12.609C6.441 12.844 6.549 13.102 6.602 13.383L6.867 14.906C7.242 14.969 7.62 15 8 15C8.188 15 8.375 14.993 8.563 14.98C8.75 14.967 8.935 14.948 9.117 14.922Z M5 8C5 7.583 5.078 7.193 5.234 6.828C5.391 6.464 5.604 6.146 5.875 5.875C6.146 5.604 6.464 5.391 6.828 5.234C7.193 5.078 7.583 5 8 5C8.417 5 8.807 5.078 9.172 5.234C9.536 5.391 9.854 5.604 10.125 5.875C10.396 6.146 10.609 6.464 10.766 6.828C10.922 7.193 11 7.583 11 8C11 8.417 10.922 8.807 10.766 9.172C10.609 9.536 10.396 9.854 10.125 10.125C9.854 10.396 9.536 10.609 9.172 10.766C8.807 10.922 8.417 11 8 11C7.583 11 7.193 10.922 6.828 10.766C6.464 10.609 6.146 10.396 5.875 10.125C5.604 9.854 5.391 9.536 5.234 9.172C5.078 8.807 5 8.417 5 8Z M10 8C10 7.724 9.948 7.465 9.844 7.223C9.74 6.98 9.596 6.768 9.414 6.586C9.232 6.404 9.02 6.26 8.777 6.156C8.535 6.052 8.276 6 8 6C7.724 6 7.465 6.052 7.223 6.156C6.98 6.26 6.768 6.404 6.586 6.586C6.404 6.768 6.26 6.98 6.156 7.223C6.052 7.465 6 7.724 6 8C6 8.276 6.052 8.535 6.156 8.777C6.26 9.02 6.404 9.232 6.586 9.414C6.768 9.596 6.98 9.74 7.223 9.844C7.465 9.948 7.724 10 8 10C8.276 10 8.535 9.948 8.777 9.844C9.02 9.74 9.232 9.596 9.414 9.414C9.596 9.232 9.74 9.02 9.844 8.777C9.948 8.535 10 8.276 10 8Z";
 
     Rect dst = r;
     if (std::abs(scale - 1.0f) > 0.005f) {
@@ -41213,7 +41298,7 @@ void NavigationViewStyleResolver::paint_settings_gear(PaintContext& ctx, Rect r,
         float hh = r.height() * 0.5f * scale;
         dst = Rect::from_xywh(cx - hw, cy - hh, hw * 2.0f, hh * 2.0f);
     }
-    SvgEngine::draw_svg_path(ctx, kSettingsSvgPath, 24.0f, 24.0f, dst, col, 0.0f, true, angle_rad);
+    SvgEngine::draw_svg_path(ctx, kSettingsSvgPath, 16.0f, 16.0f, dst, col, 0.0f, true, angle_rad);
 }
 
 void NavigationViewStyleResolver::paint_builtin_icon(PaintContext& ctx, NavigationIcon icon, Rect r, Color col, float angle_rad) {
@@ -41226,102 +41311,89 @@ void NavigationViewStyleResolver::paint_builtin_icon(PaintContext& ctx, Navigati
     const char* path_d = nullptr;
     switch (icon) {
         case NavigationIcon::Home:
-            path_d = "M10.55 2.533a2.25 2.25 0 0 1 2.9 0l6.75 5.695c.508.427.8 1.056.8 1.72v9.802a1.75 1.75 0 0 1-1.75 1.75h-3a1.75 1.75 0 0 1-1.75-1.75v-5a.75.75 0 0 0-.75-.75h-3.5a.75.75 0 0 0-.75.75v5a1.75 1.75 0 0 1-1.75 1.75h-3A1.75 1.75 0 0 1 3 19.75V9.947c0-.663.292-1.292.8-1.72l6.75-5.694Zm1.933 1.147a.75.75 0 0 0-.966 0l-6.75 5.695a.75.75 0 0 0-.267.573v9.802c0 .138.112.25.25.25h3a.25.25 0 0 0 .25-.25v-5a2.25 2.25 0 0 1 2.25-2.25h3.5a2.25 2.25 0 0 1 2.25 2.25v5c0 .138.112.25.25.25h3a.25.25 0 0 0 .25-.25V9.948a.75.75 0 0 0-.267-.573l-6.75-5.695Z";
+            path_d = "M8 1.3L1 7.5V14.5C1 14.78 1.22 15 1.5 15H6C6.28 15 6.5 14.78 6.5 14.5V10H9.5V14.5C9.5 14.78 9.72 15 10 15H14.5C14.78 15 15 14.78 15 14.5V7.5L8 1.3ZM14 14H10.5V9.5C10.5 9.22 10.28 9 10 9H6C5.72 9 5.5 9.22 5.5 9.5V14H2V7.95L8 2.65L14 7.95V14Z";
             break;
         case NavigationIcon::Controls:
-            path_d = "M5.25 3A2.25 2.25 0 0 0 3 5.25v4.5A2.25 2.25 0 0 0 5.25 12h4.5A2.25 2.25 0 0 0 12 9.75v-4.5A2.25 2.25 0 0 0 9.75 3h-4.5Zm-.75 2.25a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5ZM14.25 3A2.25 2.25 0 0 0 12 5.25v4.5A2.25 2.25 0 0 0 14.25 12h4.5A2.25 2.25 0 0 0 21 9.75v-4.5A2.25 2.25 0 0 0 18.75 3h-4.5Zm-.75 2.25a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5ZM5.25 12A2.25 2.25 0 0 0 3 14.25v4.5A2.25 2.25 0 0 0 5.25 21h4.5A2.25 2.25 0 0 0 12 18.75v-4.5A2.25 2.25 0 0 0 9.75 12h-4.5Zm-.75 2.25a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5ZM14.25 12A2.25 2.25 0 0 0 12 14.25v4.5A2.25 2.25 0 0 0 14.25 21h4.5A2.25 2.25 0 0 0 21 18.75v-4.5A2.25 2.25 0 0 0 18.75 12h-4.5Zm-.75 2.25a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5Z";
+            path_d = "M2 1H6C6.55 1 7 1.45 7 2V6C7 6.55 6.55 7 6 7H2C1.45 7 1 6.55 1 6V2C1 1.45 1.45 1 2 1ZM2 2V6H6V2H2ZM10 1H14C14.55 1 15 1.45 15 2V6C15 6.55 14.55 7 14 7H10C9.45 7 9 6.55 9 6V2C9 1.45 9.45 1 10 1ZM10 2V6H14V2H10ZM2 9H6C6.55 9 7 9.45 7 10V14C7 14.55 6.55 15 6 15H2C1.45 15 1 14.55 1 14V10C1 9.45 1.45 9 2 9ZM2 10V14H6V10H2ZM10 9H14C14.55 9 15 9.45 15 10V14C15 14.55 14.55 15 14 15H10C9.45 15 9 14.55 9 14V10C9 9.45 9.45 9 10 9ZM10 10V14H14V10H10Z";
             break;
         case NavigationIcon::Inputs:
-            path_d = "M4.75 5A2.75 2.75 0 0 0 2 7.75v8.5A2.75 2.75 0 0 0 4.75 19h14.5A2.75 2.75 0 0 0 22 16.25v-8.5A2.75 2.75 0 0 0 19.25 5H4.75ZM3.5 7.75c0-.69.56-1.25 1.25-1.25h14.5c.69 0 1.25.56 1.25 1.25v8.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-8.5ZM6.75 9a.75.75 0 0 0 0 1.5h6.5a.75.75 0 0 0 0-1.5h-6.5Zm0 4.5a.75.75 0 0 0 0 1.5h4.5a.75.75 0 0 0 0-1.5h-4.5ZM16.5 9a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0v-4.5A.75.75 0 0 1 16.5 9Z";
+            path_d = "M2 3H14C14.55 3 15 3.45 15 4V12C15 12.55 14.55 13 14 13H2C1.45 13 1 12.55 1 12V4C1 3.45 1.45 3 2 3ZM2 4V12H14V4H2ZM4 6H9V7H4V6ZM4 9H7V10H4V9ZM11 6H12V10H11V6Z";
             break;
         case NavigationIcon::Progress:
-            path_d = "M3 8a.75.75 0 0 1 .75-.75h5.34a3.251 3.251 0 0 1 5.82 0h5.34a.75.75 0 0 1 0 1.5h-5.34a3.251 3.251 0 0 1-5.82 0H3.75A.75.75 0 0 1 3 8Zm9 1.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5ZM3.75 15.25a.75.75 0 0 0 0 1.5h2.34a3.251 3.251 0 0 0 5.82 0h8.34a.75.75 0 0 0 0-1.5h-8.34a3.251 3.251 0 0 0-5.82 0H3.75ZM9 17.75a1.75 1.75 0 1 1 0-3.5 1.75 1.75 0 0 1 0 3.5Z";
+            path_d = "M1 4.5C1 4.22 1.22 4 1.5 4H5.1A2.5 2.5 0 0 1 9.9 4H14.5C14.78 4 15 4.22 15 4.5C15 4.78 14.78 5 14.5 5H9.9A2.5 2.5 0 0 1 5.1 5H1.5C1.22 5 1 4.78 1 4.5ZM7.5 6A1.5 1.5 0 1 0 7.5 3A1.5 1.5 0 0 0 7.5 6ZM1 11.5C1 11.22 1.22 11 1.5 11H3.1A2.5 2.5 0 0 1 7.9 11H14.5C14.78 11 15 11.22 15 11.5C15 11.78 14.78 12 14.5 12H7.9A2.5 2.5 0 0 1 3.1 12H1.5C1.22 12 1 11.78 1 11.5ZM5.5 13A1.5 1.5 0 1 0 5.5 10A1.5 1.5 0 0 0 5.5 13Z";
             break;
         case NavigationIcon::ComboBox:
-            path_d = "M5.25 4A2.25 2.25 0 0 0 3 6.25v11.5A2.25 2.25 0 0 0 5.25 20h13.5A2.25 2.25 0 0 0 21 17.75V6.25A2.25 2.25 0 0 0 18.75 4H5.25Zm-.75 2.25a.75.75 0 0 1 .75-.75h13.5a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-.75.75H5.25a.75.75 0 0 1-.75-.75V6.25Zm3.25 3a.75.75 0 0 0 0 1.5h5.5a.75.75 0 0 0 0-1.5h-5.5Zm0 4a.75.75 0 0 0 0 1.5h5.5a.75.75 0 0 0 0-1.5h-5.5Zm8.03-2.53a.75.75 0 0 1 1.06 0l.97.97a.75.75 0 0 1 0 1.06l-.97.97a.75.75 0 1 1-1.06-1.06l.44-.44-.44-.44a.75.75 0 0 1 0-1.06Z";
+            path_d = "M2 2H14C14.55 2 15 2.45 15 3V13C15 13.55 14.55 14 14 14H2C1.45 14 1 13.55 1 13V3C1 2.45 1.45 2 2 2ZM2 3V13H14V3H2ZM4 6H9V7H4V6ZM4 9H9V10H4V9ZM10.5 6.5L12.5 8.5L10.5 10.5L11.2 11.2L13.9 8.5L11.2 5.8L10.5 6.5Z";
             break;
         case NavigationIcon::Layout:
-            path_d = "M5.25 4A2.25 2.25 0 0 0 3 6.25v11.5A2.25 2.25 0 0 0 5.25 20h13.5A2.25 2.25 0 0 0 21 17.75V6.25A2.25 2.25 0 0 0 18.75 4H5.25Zm-.75 2.25a.75.75 0 0 1 .75-.75H8.5v13H5.25a.75.75 0 0 1-.75-.75V6.25Zm5.5 12.25v-13h8.75a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-.75.75H10Z";
+            path_d = "M2 2H14C14.55 2 15 2.45 15 3V13C15 13.55 14.55 14 14 14H2C1.45 14 1 13.55 1 13V3C1 2.45 1.45 2 2 2ZM2 3V13H5V3H2ZM6 3V13H14V3H6Z";
             break;
         case NavigationIcon::Palette:
-            path_d = "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10c1.38 0 2.5-1.12 2.5-2.5 0-.61-.23-1.17-.6-1.6-.36-.42-.58-.96-.58-1.55 0-1.24 1.01-2.25 2.25-2.25H17c2.76 0 5-2.24 5-5 0-3.87-4.48-7.1-10-7.1Zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z";
+            path_d = "M8 1C4.13 1 1 4.13 1 8C1 11.87 4.13 15 8 15C8.83 15 9.5 14.33 9.5 13.5C9.5 13.11 9.35 12.76 9.11 12.5C8.88 12.24 8.75 11.9 8.75 11.5C8.75 10.67 9.42 10 10.25 10H12C13.66 10 15 8.66 15 7C15 3.69 11.87 1 8 1ZM4.5 8A1 1 0 1 1 4.5 6A1 1 0 0 1 4.5 8ZM6.5 5A1 1 0 1 1 6.5 3A1 1 0 0 1 6.5 5ZM9.5 5A1 1 0 1 1 9.5 3A1 1 0 0 1 9.5 5ZM11.5 8A1 1 0 1 1 11.5 6A1 1 0 0 1 11.5 8Z";
             break;
         case NavigationIcon::Info:
-            path_d = "M12 2c5.523 0 10 4.477 10 10s-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2Zm0 1.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Zm0 6.75a.75.75 0 0 1 .75.75v5.5a.75.75 0 0 1-1.5 0V11a.75.75 0 0 1 .75-.75Zm0-3.25a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z";
+            path_d = "M8 1C11.87 1 15 4.13 15 8C15 11.87 11.87 15 8 15C4.13 15 1 11.87 1 8C1 4.13 4.13 1 8 1ZM8 2C4.69 2 2 4.69 2 8C2 11.31 4.69 14 8 14C11.31 14 14 11.31 14 8C14 4.69 11.31 2 8 2ZM7.5 7H8.5V12H7.5V7ZM8 4.2A0.8 0.8 0 1 1 8 5.8A0.8 0.8 0 0 1 8 4.2Z";
             break;
         case NavigationIcon::Star:
-            path_d = "M10.788 3.103c.495-1.004 1.926-1.004 2.421 0l2.358 4.777 5.273.766c1.107.161 1.549 1.522.748 2.303l-3.816 3.72.901 5.25c.19 1.103-.968 1.944-1.959 1.424l-4.716-2.48-4.715 2.48c-.99.52-2.148-.32-1.96-1.424l.901-5.25-3.815-3.72c-.801-.78-.359-2.142.748-2.303L8.43 7.88l2.358-4.777Z";
+            path_d = "M8 1L10.1 5.3L14.8 6L11.4 9.3L12.2 14L8 11.8L3.8 14L4.6 9.3L1.2 6L5.9 5.3L8 1Z";
             break;
         case NavigationIcon::Search:
-            path_d = "M10 2.5a7.5 7.5 0 0 1 5.964 12.05l4.743 4.743a.75.75 0 0 1-1.06 1.06l-4.743-4.742A7.5 7.5 0 1 1 10 2.5Zm0 1.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12Z";
+            path_d = "M6.5 1C9.54 1 12 3.46 12 6.5C12 7.84 11.52 9.07 10.72 10.02L14.85 14.15C15.05 14.35 15.05 14.66 14.85 14.85C14.66 15.05 14.35 15.05 14.15 14.85L10.02 10.72C9.07 11.52 7.84 12 6.5 12C3.46 12 1 9.54 1 6.5C1 3.46 3.46 1 6.5 1ZM6.5 2C4.01 2 2 4.01 2 6.5C2 8.99 4.01 11 6.5 11C8.99 11 11 8.99 11 6.5C11 4.01 8.99 2 6.5 2Z";
             break;
         case NavigationIcon::Folder:
-            path_d = "M4.25 4A2.25 2.25 0 0 0 2 6.25v11.5A2.25 2.25 0 0 0 4.25 20h15.5A2.25 2.25 0 0 0 22 17.75V8.75A2.25 2.25 0 0 0 19.75 6.5h-7.03l-1.9-1.9A2.25 2.25 0 0 0 9.23 4H4.25Zm-.75 2.25a.75.75 0 0 1 .75-.75h4.98c.2 0 .39.08.53.22L12.1 8h7.65a.75.75 0 0 1 .75.75v9a.75.75 0 0 1-.75.75H4.25a.75.75 0 0 1-.75-.75V6.25Z";
+            path_d = "M2 2H6.5L8 3.5H14C14.55 3.5 15 3.95 15 4.5V13C15 13.55 14.55 14 14 14H2C1.45 14 1 13.55 1 13V3C1 2.45 1.45 2 2 2ZM2 3V13H14V4.5H7.59L6.09 3H2Z";
             break;
         case NavigationIcon::Code:
-            path_d = "M8.03 7.47a.75.75 0 0 1 0 1.06L4.56 12l3.47 3.47a.75.75 0 1 1-1.06 1.06l-4-4a.75.75 0 0 1 0-1.06l4-4a.75.75 0 0 1 1.06 0Zm7.94 0a.75.75 0 0 1 1.06 0l4 4a.75.75 0 0 1 0 1.06l-4 4a.75.75 0 1 1-1.06-1.06L19.44 12l-3.47-3.47a.75.75 0 0 1 0-1.06Zm-2.55-2.2a.75.75 0 0 1 .55.9l-2.5 10a.75.75 0 1 1-1.45-.36l2.5-10a.75.75 0 0 1 .9-.54Z";
+            path_d = "M5.2 4.3L1.5 8L5.2 11.7L4.5 12.4L0.1 8L4.5 3.6L5.2 4.3ZM10.8 4.3L14.5 8L10.8 11.7L11.5 12.4L15.9 8L11.5 3.6L10.8 4.3ZM9.4 3L6.6 13H5.6L8.4 3H9.4Z";
             break;
         case NavigationIcon::Sparkles:
-            path_d = "M12 2.5a.75.75 0 0 1 .71.51l1.62 4.86 4.86 1.62a.75.75 0 0 1 0 1.42l-4.86 1.62-1.62 4.86a.75.75 0 0 1-1.42 0l-1.62-4.86-4.86-1.62a.75.75 0 0 1 0-1.42l4.86-1.62 1.62-4.86A.75.75 0 0 1 12 2.5Zm0 3.12-1.06 3.18a.75.75 0 0 1-.47.47L7.29 10.33l3.18 1.06a.75.75 0 0 1 .47.47L12 15.04l1.06-3.18a.75.75 0 0 1 .47-.47l3.18-1.06-3.18-1.06a.75.75 0 0 1-.47-.47L12 5.62Z";
+            path_d = "M8 1L9.4 5.6L14 7L9.4 8.4L8 13L6.6 8.4L2 7L6.6 5.6L8 1ZM8 4.3L7.3 6.3L5.3 7L7.3 7.7L8 9.7L8.7 7.7L10.7 7L8.7 6.3L8 4.3Z";
             break;
         case NavigationIcon::BasicInput:
-            // Checkbox Checked 24 Regular (WinUI 3 Gallery: Basic input)
-            path_d = "M5.25 3A2.25 2.25 0 0 0 3 5.25v13.5A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V5.25A2.25 2.25 0 0 0 18.75 3H5.25Zm-.75 2.25a.75.75 0 0 1 .75-.75h13.5a.75.75 0 0 1 .75.75v13.5a.75.75 0 0 1-.75.75H5.25a.75.75 0 0 1-.75-.75V5.25Zm12.28 3.22a.75.75 0 0 1 0 1.06l-5.75 5.75a.75.75 0 0 1-1.06 0l-2.75-2.75a.75.75 0 1 1 1.06-1.06l2.22 2.22 5.22-5.22a.75.75 0 0 1 1.06 0Z";
+            path_d = "M2 1H14C14.55 1 15 1.45 15 2V14C15 14.55 14.55 15 14 15H2C1.45 15 1 14.55 1 14V2C1 1.45 1.45 1 2 1ZM2 2V14H14V2H2ZM11.8 5.2L6.8 10.2L4.2 7.6L3.5 8.3L6.8 11.6L12.5 5.9L11.8 5.2Z";
             break;
         case NavigationIcon::Collections:
-            // Grid 3x3 24 Regular (WinUI 3 Gallery: Collections)
-            path_d = "M5.25 3A2.25 2.25 0 0 0 3 5.25v13.5A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V5.25A2.25 2.25 0 0 0 18.75 3H5.25Zm-.75 2.25a.75.75 0 0 1 .75-.75H8.5v4h-4v-3.25Zm5.5-.75h4v4h-4v-4Zm5.5 0h3.25a.75.75 0 0 1 .75.75V8.5h-4v-4Zm4 5.5v4h-4v-4h4Zm0 5.5v3.25a.75.75 0 0 1-.75.75H15.5v-4h4Zm-5.5 4h-4v-4h4v4Zm-5.5 0H5.25a.75.75 0 0 1-.75-.75V15.5h4v4Zm-4-5.5v-4h4v4h-4Zm5.5-4h4v4h-4v-4Z";
+            path_d = "M2 1H14C14.55 1 15 1.45 15 2V14C15 14.55 14.55 15 14 15H2C1.45 15 1 14.55 1 14V2C1 1.45 1.45 1 2 1ZM2 2V5H5V2H2ZM6 2V5H10V2H6ZM11 2V5H14V2H11ZM14 6H11V10H14V6ZM14 11H11V14H14V11ZM10 14V11H6V14H10ZM5 14V11H2V14H5ZM2 10H5V6H2V10ZM6 6V10H10V6H6Z";
             break;
         case NavigationIcon::DateTime:
-            // Calendar Clock 24 Regular (WinUI 3 Gallery: Date & time)
-            path_d = "M7.75 3a.75.75 0 0 1 .75.75V5h7V3.75a.75.75 0 0 1 1.5 0V5h1.25A2.75 2.75 0 0 1 21 7.75v4.06a6.47 6.47 0 0 0-1.5-.81V9.5h-15v8.75c0 .69.56 1.25 1.25 1.25h5.52c.24.54.56 1.04.95 1.5H5.75A2.75 2.75 0 0 1 3 18.25V7.75A2.75 2.75 0 0 1 5.75 5H7V3.75A.75.75 0 0 1 7.75 3ZM4.5 8h15v-.25c0-.69-.56-1.25-1.25-1.25H5.75c-.69 0-1.25.56-1.25 1.25V8Zm12.5 4a5 5 0 1 1 0 10 5 5 0 0 1 0-10Zm0 1.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm0 1a.75.75 0 0 1 .75.75V17h1.25a.75.75 0 0 1 0 1.5H17a.75.75 0 0 1-.75-.75v-2.5a.75.75 0 0 1 .75-.75Z";
+            path_d = "M4 1H5V2H11V1H12V2H13.5C14.33 2 15 2.67 15 3.5V7.5H14V6H2V12.5C2 12.78 2.22 13 2.5 13H6.5V14H2.5C1.67 14 1 13.33 1 12.5V3.5C1 2.67 1.67 2 2.5 2H4V1ZM2 5H14V3.5C14 3.22 13.78 3 13.5 3H2.5C2.22 3 2 3.22 2 3.5V5ZM11.5 8A3.5 3.5 0 1 1 11.5 15A3.5 3.5 0 0 1 11.5 8ZM11.5 9A2.5 2.5 0 1 0 11.5 14A2.5 2.5 0 0 0 11.5 9ZM11 10H12V11.5H13V12.5H11V10Z";
             break;
         case NavigationIcon::Dialogs:
-            // Chat 24 Regular (WinUI 3 Gallery: Dialogs & flyouts)
-            path_d = "M12 3c4.97 0 9 3.694 9 8.25s-4.03 8.25-9 8.25c-1.36 0-2.65-.277-3.81-.773l-3.65.99a.75.75 0 0 1-.915-.92l.95-3.44A7.82 7.82 0 0 1 3 11.25C3 6.694 7.03 3 12 3Zm0 1.5c-4.142 0-7.5 3.022-7.5 6.75 0 1.38.46 2.66 1.25 3.73a.75.75 0 0 1 .119.644l-.618 2.24 2.4-.65a.75.75 0 0 1 .505.043A7.89 7.89 0 0 0 12 18c4.142 0 7.5-3.022 7.5-6.75S16.142 4.5 12 4.5ZM8.75 9.25h6.5a.75.75 0 0 1 0 1.5h-6.5a.75.75 0 0 1 0-1.5Zm0 3.25h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5Z";
+            path_d = "M8 2C11.87 2 15 4.46 15 7.5C15 10.54 11.87 13 8 13C7.05 13 6.14 12.85 5.31 12.58L2.5 14L3.25 11.35C1.85 10.35 1 9 1 7.5C1 4.46 4.13 2 8 2ZM8 3C4.69 3 2 5.01 2 7.5C2 8.79 2.75 9.96 4.02 10.77L4.35 10.98L3.9 12.45L5.25 11.77L5.54 11.62L5.85 11.72C6.53 11.9 7.25 12 8 12C11.31 12 14 9.99 14 7.5C14 5.01 11.31 3 8 3ZM5 6H11V7H5V6ZM5 8H9V9H5V8Z";
             break;
         case NavigationIcon::LayoutPanel:
-            // Content View / Layout Card 24 Regular (WinUI 3 Gallery: Layout)
-            path_d = "M4.75 4A2.75 2.75 0 0 0 2 6.75v10.5A2.75 2.75 0 0 0 4.75 20h14.5A2.75 2.75 0 0 0 22 17.25V6.75A2.75 2.75 0 0 0 19.25 4H4.75ZM3.5 6.75c0-.69.56-1.25 1.25-1.25h14.5c.69 0 1.25.56 1.25 1.25v10.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25V6.75ZM6.25 7.5A1.25 1.25 0 0 0 5 8.75v2.5c0 .69.56 1.25 1.25 1.25h3.5c.69 0 1.25-.56 1.25-1.25v-2.5c0-.69-.56-1.25-1.25-1.25h-3.5Zm.25 1.5h3v2h-3V9Zm6.75-1a.75.75 0 0 0 0 1.5h5a.75.75 0 0 0 0-1.5h-5Zm0 3a.75.75 0 0 0 0 1.5h5a.75.75 0 0 0 0-1.5h-5Zm-7.5 3.5a.75.75 0 0 0 0 1.5h12.5a.75.75 0 0 0 0-1.5H5.75Z";
+            path_d = "M2 2H14C14.55 2 15 2.45 15 3V13C15 13.55 14.55 14 14 14H2C1.45 14 1 13.55 1 13V3C1 2.45 1.45 2 2 2ZM2 3V13H14V3H2ZM3 4H7V8H3V4ZM4 5V7H6V5H4ZM8 5H13V6H8V5ZM8 7H13V8H8V7ZM3 10H13V11H3V10Z";
             break;
         case NavigationIcon::Media:
-            // Play Box / Media 24 Regular (WinUI 3 Gallery: Media)
-            path_d = "M5.25 4A2.25 2.25 0 0 0 3 6.25v11.5A2.25 2.25 0 0 0 5.25 20h13.5A2.25 2.25 0 0 0 21 17.75V6.25A2.25 2.25 0 0 0 18.75 4H5.25Zm-.75 2.25a.75.75 0 0 1 .75-.75h13.5a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-.75.75H5.25a.75.75 0 0 1-.75-.75V6.25Zm5.55 2.13a.75.75 0 0 0-1.15.63v5.98a.75.75 0 0 0 1.15.63l4.75-2.99a.75.75 0 0 0 0-1.26l-4.75-2.99Zm.35 1.99 2.59 1.63-2.59 1.63v-3.26Z";
+            path_d = "M2 2H14C14.55 2 15 2.45 15 3V13C15 13.55 14.55 14 14 14H2C1.45 14 1 13.55 1 13V3C1 2.45 1.45 2 2 2ZM2 3V13H14V3H2ZM6 5L11.5 8L6 11V5ZM7 6.7V9.3L9.4 8L7 6.7Z";
             break;
         case NavigationIcon::MenusToolbars:
-            // Save 24 Regular (WinUI 3 Gallery: Menus & toolbars)
-            path_d = "M5.25 3A2.25 2.25 0 0 0 3 5.25v13.5A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V7.96a2.25 2.25 0 0 0-.659-1.591l-2.71-2.71A2.25 2.25 0 0 0 16.04 3H5.25ZM4.5 5.25a.75.75 0 0 1 .75-.75H7v4.25A1.75 1.75 0 0 0 8.75 10.5h5.5A1.75 1.75 0 0 0 16 8.75V4.5h.04a.75.75 0 0 1 .53.22l2.71 2.71a.75.75 0 0 1 .22.53v10.79a.75.75 0 0 1-.75.75H17v-5.25A1.75 1.75 0 0 0 15.25 12.5h-6.5A1.75 1.75 0 0 0 7 14.25v5.25H5.25a.75.75 0 0 1-.75-.75V5.25Zm4 9a.25.25 0 0 1 .25-.25h6.5a.25.25 0 0 1 .25.25v5.25h-7v-5.25ZM8.5 4.5h6v4.25a.25.25 0 0 1-.25.25h-5.5a.25.25 0 0 1-.25-.25V4.5Z";
+            path_d = "M2 1H11.5L15 4.5V14C15 14.55 14.55 15 14 15H2C1.45 15 1 14.55 1 14V2C1 1.45 1.45 1 2 1ZM2 2V14H4V9H12V14H14V4.91L11.09 2H10V6H5V2H2ZM6 2V5H9V2H6ZM5 10V14H11V10H5Z";
             break;
         case NavigationIcon::Motion:
-            // Flash 24 Regular (WinUI 3 Gallery: Motion)
-            path_d = "M13.52 2.28a.75.75 0 0 1 .48.7V9h4.25a.75.75 0 0 1 .61 1.19l-7.5 10.5a.75.75 0 0 1-1.36-.44V15H5.75a.75.75 0 0 1-.61-1.19l7.5-10.5a.75.75 0 0 1 .88-.28ZM12.5 5.56 7.21 13.5h3.54a.75.75 0 0 1 .75.75v4.19l5.29-7.94h-3.54a.75.75 0 0 1-.75-.75V5.56Z";
+            path_d = "M9 1L3 9H7.5L6.5 15L13 7H8.5L9 1ZM8.05 4.2L7.55 8H10.9L7.95 11.8L8.45 8H5.1L8.05 4.2Z";
             break;
         case NavigationIcon::Navigation:
-            // Navigation Hamburger 24 Regular (WinUI 3 Gallery: Navigation)
-            path_d = "M3.75 6a.75.75 0 0 0 0 1.5h16.5a.75.75 0 0 0 0-1.5H3.75Zm0 5.25a.75.75 0 0 0 0 1.5h16.5a.75.75 0 0 0 0-1.5H3.75Zm0 5.25a.75.75 0 0 0 0 1.5h16.5a.75.75 0 0 0 0-1.5H3.75Z";
+            path_d = "M2 3H14V4H2V3ZM2 7.5H14V8.5H2V7.5ZM2 12H14V13H2V12Z";
             break;
         case NavigationIcon::Scrolling:
-            // Arrow Sort / Up-Down 24 Regular (WinUI 3 Gallery: Scrolling)
-            path_d = "M8.25 4.22a.75.75 0 0 1 1.06 0l3 3a.75.75 0 1 1-1.06 1.06L9.5 6.53v12.72a.75.75 0 0 1-1.5 0V6.53L6.25 8.28a.75.75 0 1 1-1.06-1.06l3-3Zm7.5 15.56a.75.75 0 0 1-1.06 0l-3-3a.75.75 0 1 1 1.06-1.06l1.75 1.75V4.75a.75.75 0 0 1 1.5 0v12.72l1.75-1.75a.75.75 0 1 1 1.06 1.06l-3 3Z";
+            path_d = "M5 2L8 5L7.3 5.7L5.5 3.9V14H4.5V3.9L2.7 5.7L2 5L5 2ZM11 14L8 11L8.7 10.3L10.5 12.1V2H11.5V12.1L13.3 10.3L14 11L11 14Z";
             break;
         case NavigationIcon::System:
-            // Laptop 24 Regular (WinUI 3 Gallery: System)
-            path_d = "M5.75 5A2.25 2.25 0 0 0 3.5 7.25v8.5A2.25 2.25 0 0 0 5.75 18h12.5a2.25 2.25 0 0 0 2.25-2.25v-8.5A2.25 2.25 0 0 0 18.25 5H5.75ZM5 7.25a.75.75 0 0 1 .75-.75h12.5a.75.75 0 0 1 .75.75v8.5a.75.75 0 0 1-.75.75H5.75a.75.75 0 0 1-.75-.75v-8.5Zm-2.25 12a.75.75 0 0 0 0 1.5h18.5a.75.75 0 0 0 0-1.5H2.75Z";
+            path_d = "M3 3H13C13.55 3 14 3.45 14 4V11C14 11.55 13.55 12 13 12H3C2.45 12 2 11.55 2 11V4C2 3.45 2.45 3 3 3ZM3 4V11H13V4H3ZM1 13H15V14H1V13Z";
             break;
         case NavigationIcon::Text:
-            // Text Font Aa 24 Regular (WinUI 3 Gallery: Text)
-            path_d = "M8.81 4.25a.75.75 0 0 1 .7.48l4.25 11a.75.75 0 1 1-1.4.54L11.2 13.25H6.42l-1.16 3.02a.75.75 0 1 1-1.4-.54l4.25-11a.75.75 0 0 1 .7-.48ZM7 11.75h3.62L8.81 7.04 7 11.75Zm10.5-2.5c1.79 0 3 1.09 3 2.85v4.15a.75.75 0 0 1-1.5 0v-.68a2.78 2.78 0 0 1-2.1.88c-1.53 0-2.65-.97-2.65-2.35 0-1.46 1.17-2.32 2.95-2.46l1.8-.14v-.3c0-.95-.61-1.45-1.5-1.45-.75 0-1.35.33-1.65.87a.75.75 0 1 1-1.3-.75c.54-.95 1.61-1.62 2.95-1.62Zm1.5 3.63-1.68.13c-1.02.08-1.57.45-1.57 1.09 0 .6.49 1.05 1.25 1.05 1.15 0 2-.76 2-1.85v-.42Z";
+            path_d = "M5 2H6L9.5 12H8.4L7.4 9H3.6L2.6 12H1.5L5 2ZM4 8H7L5.5 3.6L4 8ZM11.5 6C13.16 6 14 6.84 14 8.5V12H13V11.3C12.55 11.78 11.93 12 11.2 12C9.98 12 9 11.25 9 10.1C9 8.9 10.05 8.2 11.6 8.1L13 8V7.8C13 7.15 12.5 6.8 11.6 6.8C10.95 6.8 10.45 7.05 10.2 7.5L9.3 7.1C9.7 6.4 10.5 6 11.5 6ZM13 8.9L11.7 9C10.6 9.08 10 9.45 10 10.05C10 10.65 10.5 11.1 11.3 11.1C12.3 11.1 13 10.45 13 9.5V8.9Z";
             break;
         case NavigationIcon::Windowing:
-            // Window Multiple 24 Regular (WinUI 3 Gallery: Windowing)
-            path_d = "M5.25 4A2.25 2.25 0 0 0 3 6.25v9.5A2.25 2.25 0 0 0 5.25 18h1.5v-1.5h-1.5a.75.75 0 0 1-.75-.75V8.5h11v.75h1.5v-3A2.25 2.25 0 0 0 14.75 4H5.25Zm-.75 3V6.25a.75.75 0 0 1 .75-.75h9.5a.75.75 0 0 1 .75.75V7h-11ZM9.25 10A2.25 2.25 0 0 0 7 12.25v6.5A2.25 2.25 0 0 0 9.25 21h9.5A2.25 2.25 0 0 0 21 18.75v-6.5A2.25 2.25 0 0 0 18.75 10h-9.5Zm-.75 2.25a.75.75 0 0 1 .75-.75h9.5a.75.75 0 0 1 .75.75V13h-11v-.75Zm0 2.25h11v4.25a.75.75 0 0 1-.75.75h-9.5a.75.75 0 0 1-.75-.75V14.5Z";
+            path_d = "M2 1H11C11.55 1 12 1.45 12 2V5H11V4H2V10H4V11H2C1.45 11 1 10.55 1 10V2C1 1.45 1.45 1 2 1ZM2 2V3H11V2H2ZM5 5H14C14.55 5 15 5.45 15 6V14C15 14.55 14.55 15 14 15H5C4.45 15 4 14.55 4 14V6C4 5.45 4.45 5 5 5ZM5 6V7H14V6H5ZM5 8V14H14V8H5Z";
             break;
         default:
             break;
     }
 
     if (path_d) {
-        SvgEngine::draw_svg_path(ctx, path_d, 24.0f, 24.0f, r, col, 0.0f, true, angle_rad);
+        SvgEngine::draw_svg_path(ctx, path_d, 16.0f, 16.0f, r, col, 0.0f, true, angle_rad);
     }
 }
 
@@ -41566,8 +41638,8 @@ void FluentNavigationViewStyle::paint_left_row(PaintContext& ctx,
     paint_item_pointer_reveal(ctx, state, theme, r, style.item_radius, !item.disabled(), (row.depth > 0) ? label_alpha : 1.0f);
 
     const float indent = static_cast<float>(row.depth) * 24.0f;
-    const float icon_cx = std::round(r.min_x + 20.0f + indent);
-    const float icon_cy = std::round(r.min_y + r.height() * 0.5f);
+    const float icon_cx = r.min_x + 20.0f + indent;
+    const float icon_cy = r.min_y + r.height() * 0.5f;
     Rect icon_rect = Rect::from_xywh(icon_cx - 8.0f, icon_cy - 8.0f, 16.0f, 16.0f);
     Color ic = item.disabled() ? style.item_disabled_text
              : (is_selected ? style.icon_selected_color : style.icon_color);
@@ -41923,13 +41995,16 @@ void FluentNavigationViewStyle::paint_top_nav(PaintContext& ctx,
         Color ic = item.disabled() ? style.item_disabled_text
                  : (is_sel ? style.icon_selected_color : style.icon_color);
         if (tl.is_settings) {
-            Rect ir = Rect::from_xywh(std::round(tl.rect.min_x + (tl.rect.width() - 16.0f) * 0.5f),
-                                      std::round(tl.rect.min_y + (tl.rect.height() - 16.0f) * 0.5f), 16.0f, 16.0f);
+            Rect ir = Rect::from_xywh(tl.rect.min_x + (tl.rect.width() - 16.0f) * 0.5f,
+                                      tl.rect.min_y + (tl.rect.height() - 16.0f) * 0.5f,
+                                      16.0f, 16.0f);
             NavigationViewStyleResolver::paint_settings_gear(ctx, ir, ic, m_settings_gear_angle, is_prs ? 0.90f : 1.0f);
         } else {
             float tx = tl.rect.min_x + 12.0f;
             if (item.icon() != NavigationIcon::None || item.icon_painter()) {
-                Rect ir = Rect::from_xywh(std::round(tx), std::round(tl.rect.min_y + (tl.rect.height() - 16.0f) * 0.5f), 16.0f, 16.0f);
+                Rect ir = Rect::from_xywh(tx,
+                                          tl.rect.min_y + (tl.rect.height() - 16.0f) * 0.5f,
+                                          16.0f, 16.0f);
                 if (item.icon_painter()) item.icon_painter()(ctx, ir, ic);
                 else NavigationViewStyleResolver::paint_builtin_icon(ctx, item.icon(), ir, ic);
                 tx += 22.0f;
@@ -45869,7 +45944,7 @@ ResolvedRadioStyle RadioStyleResolver::resolve(const RadioCardStyleConfig& cfg,
         style.icon_idle = Color{0.82f, 0.84f, 0.88f, 1.0f};
         style.label_idle = Color{0.76f, 0.79f, 0.84f, 1.0f};
     } else {
-        style.background = state.is_hovered ? Color{0.0f, 0.0f, 0.0f, 0.045f} : Color{1.0f, 1.0f, 1.0f, 0.75f};
+        style.background = state.is_hovered ? Color{0.0f, 0.0f, 0.0f, 0.045f} : theme.colors.card_surface;
         style.border_idle = Color{0.0f, 0.0f, 0.0f, 0.14f};
         style.accent = Color{0.0f, 95.0f / 255.0f, 184.0f / 255.0f, 1.0f};
         style.dot_bg = Color::white();
@@ -47382,8 +47457,8 @@ void FluentSegmentedControlStyle::paint(PaintContext& ctx,
     const Color pill_bg = theme.is_dark
         ? (state.is_disabled ? Color{1.0f, 1.0f, 1.0f, 0.06f}
                              : (state.pressed_index == data.selected_index ? Color{1.0f, 1.0f, 1.0f, 0.095f} : Color{1.0f, 1.0f, 1.0f, 0.125f}))
-        : (state.is_disabled ? Color{1.0f, 1.0f, 1.0f, 0.55f}
-                             : (state.pressed_index == data.selected_index ? Color{1.0f, 1.0f, 1.0f, 0.90f} : Color{1.0f, 1.0f, 1.0f, 0.99f}));
+        : (state.is_disabled ? Color{1.0f, 1.0f, 1.0f, 0.22f}
+                             : (state.pressed_index == data.selected_index ? Color{1.0f, 1.0f, 1.0f, 0.48f} : Color{1.0f, 1.0f, 1.0f, 0.58f}));
     const Color pill_border = theme.is_dark
         ? Color{1.0f, 1.0f, 1.0f, state.is_disabled ? 0.04f : 0.08f}
         : Color{0.0f, 0.0f, 0.0f, state.is_disabled ? 0.04f : 0.06f};
@@ -48192,13 +48267,14 @@ void FluentSettingsCardStyle::paint(PaintContext& ctx,
     if (t.is_dark) {
         if (data.is_nested) {
             bg = (data.is_click_enabled && !data.disabled)
-                ? (state.is_pressed ? Color{1, 1, 1, 0.03f} : (state.is_hovered ? Color{1, 1, 1, 0.045f} : Color::transparent()))
+                ? (state.is_pressed ? t.colors.subtle_fill_tertiary : (state.is_hovered ? t.colors.subtle_fill_secondary : Color::transparent()))
                 : Color::transparent();
             bd = Color::transparent();
         } else {
             bg = (data.is_click_enabled && !data.disabled)
-                ? (state.is_pressed ? Color{1, 1, 1, 0.034f} : (state.is_hovered ? Color{1, 1, 1, 0.072f} : Color{1, 1, 1, 0.048f}))
-                : Color{1, 1, 1, 0.048f};
+                ? (state.is_pressed ? t.colors.card_surface_pressed
+                   : (state.is_hovered ? t.colors.card_surface_hover : t.colors.card_surface))
+                : t.colors.card_surface;
             bd = Color{1, 1, 1, 0.075f};
         }
         title_col = Color{1, 1, 1, data.disabled ? 0.36f : 0.96f};
@@ -48207,15 +48283,15 @@ void FluentSettingsCardStyle::paint(PaintContext& ctx,
     } else {
         if (data.is_nested) {
             bg = (data.is_click_enabled && !data.disabled)
-                ? (state.is_pressed ? Color{0, 0, 0, 0.04f} : (state.is_hovered ? Color{0, 0, 0, 0.028f} : Color::transparent()))
+                ? (state.is_pressed ? t.colors.subtle_fill_tertiary : (state.is_hovered ? t.colors.subtle_fill_secondary : Color::transparent()))
                 : Color::transparent();
             bd = Color::transparent();
         } else {
             bg = (data.is_click_enabled && !data.disabled)
-                ? (state.is_pressed ? Color{0.96f, 0.96f, 0.96f, 0.72f}
-                   : (state.is_hovered ? Color{252.0f / 255.0f, 252.0f / 255.0f, 252.0f / 255.0f, 0.90f} : Color{1, 1, 1, 0.72f}))
-                : Color{1, 1, 1, 0.72f};
-            bd = Color{0, 0, 0, 0.075f};
+                ? (state.is_pressed ? t.colors.card_surface_pressed
+                   : (state.is_hovered ? t.colors.card_surface_hover : t.colors.card_surface))
+                : t.colors.card_surface;
+            bd = t.colors.card_stroke;
         }
         title_col = Color{0, 0, 0, data.disabled ? 0.36f : 0.90f};
         desc_col  = Color{0, 0, 0, data.disabled ? 0.28f : 0.56f};
@@ -48426,20 +48502,20 @@ void FluentSettingsExpanderStyle::paint(PaintContext& ctx,
 
     Color hdr_bg, body_bg, bd, div_col, title_col, desc_col, icon_col;
     if (t.is_dark) {
-        hdr_bg = state.is_pressed ? Color{1, 1, 1, 0.035f}
-               : (state.is_hovered ? Color{1, 1, 1, 0.072f} : Color{1, 1, 1, 0.048f});
-        body_bg = Color{1, 1, 1, 0.026f};
+        hdr_bg = state.is_pressed ? t.colors.card_surface_pressed
+               : (state.is_hovered ? t.colors.card_surface_hover : t.colors.card_surface);
+        body_bg = t.colors.layer_surface;
         bd = Color{1, 1, 1, 0.075f};
         div_col = Color{1, 1, 1, 0.065f};
         title_col = Color{1, 1, 1, data.disabled ? 0.36f : 0.96f};
         desc_col  = Color{1, 1, 1, data.disabled ? 0.28f : 0.62f};
         icon_col  = Color{1, 1, 1, data.disabled ? 0.32f : 0.88f};
     } else {
-        hdr_bg = state.is_pressed ? Color{0.96f, 0.96f, 0.96f, 0.72f}
-               : (state.is_hovered ? Color{252.0f / 255.0f, 252.0f / 255.0f, 252.0f / 255.0f, 0.90f} : Color{1, 1, 1, 0.72f});
-        body_bg = Color{1, 1, 1, 0.44f};
-        bd = Color{0, 0, 0, 0.075f};
-        div_col = Color{0, 0, 0, 0.065f};
+        hdr_bg = state.is_pressed ? t.colors.card_surface_pressed
+               : (state.is_hovered ? t.colors.card_surface_hover : t.colors.card_surface);
+        body_bg = t.colors.layer_surface;
+        bd = t.colors.card_stroke;
+        div_col = t.colors.divider_stroke;
         title_col = Color{0, 0, 0, data.disabled ? 0.36f : 0.90f};
         desc_col  = Color{0, 0, 0, data.disabled ? 0.28f : 0.56f};
         icon_col  = Color{0, 0, 0, data.disabled ? 0.32f : 0.78f};
@@ -52385,10 +52461,10 @@ void FluentTextAreaStyle::paint(PaintContext& ctx,
         border      = Color{1.0f, 1.0f, 1.0f, state.is_disabled ? 0.05f : 0.08f};
         bottom_line = Color{1.0f, 1.0f, 1.0f, state.is_disabled ? 0.06f : 0.54f};
     } else {
-        bg = state.is_disabled ? Color{0.96f, 0.96f, 0.96f, 0.55f}
-           : (state.is_focused ? Color{1.0f, 1.0f, 1.0f, 1.0f}
-                               : (state.is_hovered ? Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.65f}
-                                                   : Color{1.0f, 1.0f, 1.0f, 0.72f}));
+        bg = state.is_disabled ? Color{0.96f, 0.96f, 0.96f, 0.16f}
+           : (state.is_focused ? Color{1.0f, 1.0f, 1.0f, 0.65f}
+                               : (state.is_hovered ? Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.25f}
+                                                   : Color{1.0f, 1.0f, 1.0f, 0.35f}));
         border      = Color{0.0f, 0.0f, 0.0f, state.is_disabled ? 0.05f : 0.08f};
         bottom_line = Color{0.0f, 0.0f, 0.0f, state.is_disabled ? 0.06f : 0.45f};
     }
@@ -64414,19 +64490,28 @@ void SvgEngine::draw_svg_xml(PaintContext& ctx,
     uint64_t base_key = combine_hash(combine_hash(xml_hash, px_w), px_h);
     uint64_t atlas_key = combine_hash(base_key, static_cast<uint64_t>(angle_bucket) + 0x517cc1b727220a95ULL);
 
+    Rect aligned_dst = dst_rect;
+    if (ctx.pixel_snapping() && angle_bucket == 0) {
+        const float inv_s = 1.0f / scale;
+        aligned_dst.min_x = std::round(dst_rect.min_x * scale) * inv_s;
+        aligned_dst.min_y = std::round(dst_rect.min_y * scale) * inv_s;
+        aligned_dst.max_x = aligned_dst.min_x + static_cast<float>(px_w) * inv_s;
+        aligned_dst.max_y = aligned_dst.min_y + static_cast<float>(px_h) * inv_s;
+    }
+
     if (ctx.has_cached_mask(atlas_key)) {
-        ctx.draw_alpha_mask(atlas_key, dst_rect, px_w, px_h, nullptr, tint);
+        ctx.draw_alpha_mask(atlas_key, aligned_dst, px_w, px_h, nullptr, tint);
         return;
     }
 
     auto base_mask = rasterize_base_r8(base_key, svg_xml, px_w, px_h);
     if (angle_bucket == 0) {
-        ctx.draw_alpha_mask(atlas_key, dst_rect, px_w, px_h, base_mask->data(), tint);
+        ctx.draw_alpha_mask(atlas_key, aligned_dst, px_w, px_h, base_mask->data(), tint);
     } else {
         std::vector<uint8_t> rotated(static_cast<size_t>(px_w) * px_h, 0);
         float quant_rad = (static_cast<float>(angle_bucket) / 120.0f) * kTwoPi;
         rotate_r8_bilinear(base_mask->data(), px_w, px_h, quant_rad, rotated.data());
-        ctx.draw_alpha_mask(atlas_key, dst_rect, px_w, px_h, rotated.data(), tint);
+        ctx.draw_alpha_mask(atlas_key, aligned_dst, px_w, px_h, rotated.data(), tint);
     }
 }
 
@@ -64447,9 +64532,18 @@ void SvgEngine::draw_svg_xml_color(PaintContext& ctx,
     const uint64_t base_key = combine_hash(combine_hash(xml_hash, px_w), px_h);
     const uint64_t color_key = combine_hash(base_key, 0x535647434F4C4F52ULL); // "SVGCOLOR"
 
+    Rect aligned_dst = dst_rect;
+    if (ctx.pixel_snapping()) {
+        const float inv_s = 1.0f / scale;
+        aligned_dst.min_x = std::round(dst_rect.min_x * scale) * inv_s;
+        aligned_dst.min_y = std::round(dst_rect.min_y * scale) * inv_s;
+        aligned_dst.max_x = aligned_dst.min_x + static_cast<float>(px_w) * inv_s;
+        aligned_dst.max_y = aligned_dst.min_y + static_cast<float>(px_h) * inv_s;
+    }
+
     auto rgba = rasterize_base_rgba8(base_key, svg_xml, px_w, px_h);
     if (rgba && !rgba->empty()) {
-        ctx.draw_image(color_key, dst_rect, px_w, px_h, rgba->data(), 0.0f, Color{1.0f, 1.0f, 1.0f, alpha});
+        ctx.draw_image(color_key, aligned_dst, px_w, px_h, rgba->data(), 0.0f, Color{1.0f, 1.0f, 1.0f, alpha});
     }
 }
 
@@ -76241,7 +76335,7 @@ void query_frameless_resize_insets(float dpi_scale, int& out_x, int& out_y) noex
     }
 }
 
-void apply_frameless_dwm_chrome(HWND hwnd, bool maximized, bool dark_mode_enabled) {
+void apply_frameless_dwm_chrome(HWND hwnd, bool maximized, bool dark_mode_enabled, bool full_client_backdrop = false) {
     if (!hwnd) return;
     HMODULE dwm = get_dwm_module();
     if (!dwm) return;
@@ -76260,11 +76354,29 @@ void apply_frameless_dwm_chrome(HWND hwnd, bool maximized, bool dark_mode_enable
     }
     if (auto extend_fn = reinterpret_cast<DwmExtendFrameFn>(GetProcAddress(dwm, "DwmExtendFrameIntoClientArea"))) {
         // 对齐 CUI.Core Window::UpdateDwmChrome():
-        // 非最大化时仅延伸底部 1px {0,0,0,1} 保留 DWM 原生阴影，避免顶部延伸触发 Win10 Aero Caption 裁切
-        DwmMargins margins = maximized ? DwmMargins{0, 0, 0, 0} : DwmMargins{0, 0, 0, 1};
+        // 非最大化时仅延伸底部 1px {0,0,0,1} 保留 DWM 原生阴影，避免顶部延伸触发 Win10 Aero Caption 裁切；
+        // 启用 Win11 原生系统背景材质 (Mica / MicaAlt / Acrylic) 时需全客户区延伸 {-1,-1,-1,-1}。
+        DwmMargins margins = full_client_backdrop
+            ? DwmMargins{-1, -1, -1, -1}
+            : (maximized ? DwmMargins{0, 0, 0, 0} : DwmMargins{0, 0, 0, 1});
         extend_fn(hwnd, &margins);
     }
     SetWindowRgn(hwnd, nullptr, FALSE);
+}
+
+bool is_win11_22h2_or_newer() noexcept {
+    static const bool s_supported = []() noexcept -> bool {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (!ntdll) return false;
+        using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+        auto rtl_get_version = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
+        if (!rtl_get_version) return false;
+        OSVERSIONINFOW osvi{};
+        osvi.dwOSVersionInfoSize = sizeof(osvi);
+        if (rtl_get_version(&osvi) != 0) return false;
+        return (osvi.dwMajorVersion > 10) || (osvi.dwMajorVersion == 10 && osvi.dwBuildNumber >= 22621);
+    }();
+    return s_supported;
 }
 } // namespace
 
@@ -76322,6 +76434,15 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
         ex_style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
         if (m_transparent) {
             ex_style |= WS_EX_LAYERED;
+        }
+    }
+    if (desc.use_composition && desc.type != WindowType::Popup && !m_transparent && is_win11_22h2_or_newer()) {
+        // DirectComposition 透明合成交换链必须关闭 HWND GDI 重定向位图，否则背景会被白色 GDI 表面遮挡
+        ex_style |= 0x00200000L; // WS_EX_NOREDIRECTIONBITMAP
+        m_has_no_redirection_bitmap = true;
+        if (!m_decorated) {
+            // 无边框自绘标题栏模式下移除 WS_SYSMENU，防止 DWM 在全客户区透明框架下绘制原生控制按钮与自绘按钮重叠
+            style &= ~WS_SYSMENU;
         }
     }
 
@@ -76772,13 +76893,95 @@ void Win32Window::update_dwm_chrome() {
     if (!m_hwnd || m_decorated || m_transparent) return;
     const bool maximized = IsZoomed(m_hwnd) != FALSE;
     m_last_maximized = maximized;
-    apply_frameless_dwm_chrome(m_hwnd, maximized, true);
+    if (m_native_backdrop_active) {
+        // 原生材质已全客户区延伸 {-1,-1,-1,-1}，最大化/还原切换时仅更新圆角偏好，避免重复调用 DwmExtendFrameIntoClientArea 触发 DWM 重建材质表面导致卡顿
+        if (HMODULE dwm = get_dwm_module()) {
+            if (auto set_attr = reinterpret_cast<DwmSetAttrFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+                constexpr DWORD kDwmwaWindowCornerPreference = 33;
+                constexpr DWORD kDwmwcpDoNotRound = 1;
+                constexpr DWORD kDwmwcpRound = 2;
+                DWORD pref = maximized ? kDwmwcpDoNotRound : kDwmwcpRound;
+                set_attr(m_hwnd, kDwmwaWindowCornerPreference, &pref, sizeof(pref));
+            }
+        }
+        return;
+    }
+    apply_frameless_dwm_chrome(m_hwnd, maximized, m_native_backdrop_dark, false);
+}
+
+bool Win32Window::supports_native_backdrop() const noexcept {
+    if (m_transparent || !m_has_no_redirection_bitmap) return false;
+    return is_win11_22h2_or_newer() && get_dwm_module() != nullptr;
+}
+
+bool Win32Window::set_native_backdrop(uint8_t backdrop_type, bool is_dark) {
+    m_native_backdrop_dark = is_dark;
+    m_native_backdrop_type = backdrop_type;
+    if (!m_hwnd || m_transparent || !supports_native_backdrop()) {
+        m_native_backdrop_active = false;
+        return false;
+    }
+    HMODULE dwm = get_dwm_module();
+    if (!dwm) {
+        m_native_backdrop_active = false;
+        return false;
+    }
+    auto set_attr = reinterpret_cast<DwmSetAttrFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"));
+    auto extend_fn = reinterpret_cast<DwmExtendFrameFn>(GetProcAddress(dwm, "DwmExtendFrameIntoClientArea"));
+    if (!set_attr || !extend_fn) {
+        m_native_backdrop_active = false;
+        return false;
+    }
+
+    constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
+    constexpr DWORD kDwmwaSystemBackdropType = 38;
+    constexpr DWORD kDwmsbtNone = 1;
+    constexpr DWORD kDwmsbtMainWindow = 2;      // Mica
+    constexpr DWORD kDwmsbtTransientWindow = 3; // Acrylic
+    constexpr DWORD kDwmsbtTabbedWindow = 4;    // MicaAlt
+
+    BOOL dark_mode = is_dark ? TRUE : FALSE;
+    set_attr(m_hwnd, kDwmwaUseImmersiveDarkMode, &dark_mode, sizeof(dark_mode));
+
+    DWORD dwm_backdrop = kDwmsbtNone;
+    switch (backdrop_type) {
+        case 1: dwm_backdrop = kDwmsbtMainWindow; break;
+        case 2: dwm_backdrop = kDwmsbtTabbedWindow; break;
+        case 3: dwm_backdrop = kDwmsbtTransientWindow; break;
+        default: dwm_backdrop = kDwmsbtNone; break;
+    }
+
+    const HRESULT hr = set_attr(m_hwnd, kDwmwaSystemBackdropType, &dwm_backdrop, sizeof(dwm_backdrop));
+    if (FAILED(hr) || backdrop_type == 0) {
+        m_native_backdrop_active = false;
+        if (!m_decorated) {
+            update_dwm_chrome();
+        } else {
+            DwmMargins margins{0, 0, 0, 0};
+            extend_fn(m_hwnd, &margins);
+        }
+        return false;
+    }
+
+    m_native_backdrop_active = true;
+    if (!m_decorated) {
+        apply_frameless_dwm_chrome(m_hwnd, IsZoomed(m_hwnd) != FALSE, is_dark, true);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    } else {
+        DwmMargins margins{-1, -1, -1, -1};
+        extend_fn(m_hwnd, &margins);
+    }
+    return true;
 }
 
 void Win32Window::update_window_style() {
     DWORD style = WS_OVERLAPPEDWINDOW;
     if (!m_resizable) {
         style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    }
+    if (!m_decorated && m_has_no_redirection_bitmap) {
+        style &= ~WS_SYSMENU;
     }
     SetWindowLongW(m_hwnd, GWL_STYLE, style);
     if (!m_decorated) {
@@ -77558,10 +77761,13 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, m_hwnd, 0};
                 TrackMouseEvent(&tme);
 
-                // 窄范围交由 DwmDefWindowProc 处理，启用 Win11 最大化按钮悬停分屏布局 (Snap Layouts)
-                LRESULT dwm_res = 0;
-                if (call_dwm_def_window_proc(m_hwnd, msg, wparam, lparam, &dwm_res)) {
-                    return dwm_res;
+                if (!m_native_backdrop_active) {
+                    // 窄范围交由 DwmDefWindowProc 处理，启用 Win11 最大化按钮悬停分屏布局 (Snap Layouts)
+                    // 注意：开启全客户区透明材质时调用 DwmDefWindowProc 会让 DWM 在右上角绘制原生控制按钮与自绘按钮重叠
+                    LRESULT dwm_res = 0;
+                    if (call_dwm_def_window_proc(m_hwnd, msg, wparam, lparam, &dwm_res)) {
+                        return dwm_res;
+                    }
                 }
             }
             break;
@@ -78914,6 +79120,7 @@ inline HRESULT dynamic_d3d_compile(
 
 #include <d3d11.h>
 #include <dxgi1_6.h>
+#include <dcomp.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -79162,8 +79369,8 @@ std::shared_ptr<SharedD3D11Device> take_prewarmed_d3d11_device(bool prefer_warp,
 
 class D3D11Backend final : public Backend {
 public:
-    explicit D3D11Backend(void* window, bool prefer_warp)
-        : m_hwnd(static_cast<HWND>(window)), m_external(false) {
+    explicit D3D11Backend(void* window, bool prefer_warp, bool transparent_swapchain = false)
+        : m_hwnd(static_cast<HWND>(window)), m_external(false), m_transparent_swapchain(transparent_swapchain) {
         if (!m_hwnd || !IsWindow(m_hwnd)) return;
         m_shared = take_prewarmed_d3d11_device(prefer_warp, window);
         if (!m_shared) return;
@@ -79461,13 +79668,45 @@ private:
                 sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
                 sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
                 ComPtr<IDXGISwapChain1> sc1;
-                HRESULT hr = m_shared->factory2->CreateSwapChainForHwnd(
-                    m_device.Get(), m_hwnd, &sd, nullptr, nullptr, &sc1);
+                HRESULT hr = E_FAIL;
+                if (m_transparent_swapchain) {
+                    using DCompCreateDeviceFn = HRESULT(WINAPI*)(IDXGIDevice*, REFIID, void**);
+                    static HMODULE s_dcomp_mod = LoadLibraryW(L"dcomp.dll");
+                    static auto s_dcomp_create = s_dcomp_mod
+                        ? reinterpret_cast<DCompCreateDeviceFn>(GetProcAddress(s_dcomp_mod, "DCompositionCreateDevice"))
+                        : nullptr;
+                    if (s_dcomp_create && SUCCEEDED(s_dcomp_create(nullptr, IID_PPV_ARGS(&m_dcomp_device))) && m_dcomp_device) {
+                        sd.Scaling = DXGI_SCALING_STRETCH;
+                        sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+                        hr = m_shared->factory2->CreateSwapChainForComposition(
+                            m_device.Get(), &sd, nullptr, &sc1);
+                        if (SUCCEEDED(hr) && sc1 &&
+                            SUCCEEDED(m_dcomp_device->CreateTargetForHwnd(m_hwnd, TRUE, &m_dcomp_target)) &&
+                            SUCCEEDED(m_dcomp_device->CreateVisual(&m_dcomp_visual)) &&
+                            SUCCEEDED(m_dcomp_visual->SetContent(sc1.Get())) &&
+                            SUCCEEDED(m_dcomp_target->SetRoot(m_dcomp_visual.Get())) &&
+                            SUCCEEDED(m_dcomp_device->Commit())) {
+                            // DirectComposition 透明交换链绑定成功
+                        } else {
+                            sc1.Reset();
+                            m_dcomp_visual.Reset();
+                            m_dcomp_target.Reset();
+                            m_dcomp_device.Reset();
+                            hr = E_FAIL;
+                        }
+                    }
+                }
                 if (FAILED(hr)) {
-                    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-                    sd.Scaling = DXGI_SCALING_STRETCH;
+                    sd.Scaling = DXGI_SCALING_NONE;
+                    sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
                     hr = m_shared->factory2->CreateSwapChainForHwnd(
                         m_device.Get(), m_hwnd, &sd, nullptr, nullptr, &sc1);
+                    if (FAILED(hr)) {
+                        sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+                        sd.Scaling = DXGI_SCALING_STRETCH;
+                        hr = m_shared->factory2->CreateSwapChainForHwnd(
+                            m_device.Get(), m_hwnd, &sd, nullptr, nullptr, &sc1);
+                    }
                 }
                 if (SUCCEEDED(hr) && sc1) {
                     m_swapchain = sc1;
@@ -79896,8 +80135,12 @@ private:
 
     HWND m_hwnd{nullptr};
     bool m_external{true};
+    bool m_transparent_swapchain{false};
     std::shared_ptr<SharedD3D11Device> m_shared;
     ComPtr<IDXGISwapChain> m_swapchain;
+    ComPtr<IDCompositionDevice> m_dcomp_device;
+    ComPtr<IDCompositionTarget> m_dcomp_target;
+    ComPtr<IDCompositionVisual> m_dcomp_visual;
     uint32_t m_sc_w{0}, m_sc_h{0};
     bool m_trimmed_after_init{false};
     bool m_pending_trim{false};
@@ -79960,9 +80203,9 @@ void prewarm(void* window, bool prefer_warp) {
     }).detach();
 }
 
-std::unique_ptr<Backend> create(void* window, void*, bool prefer_warp) {
+std::unique_ptr<Backend> create(void* window, void*, bool prefer_warp, bool transparent_swapchain) {
     if (!window) return nullptr;
-    auto backend = std::make_unique<D3D11Backend>(window, prefer_warp);
+    auto backend = std::make_unique<D3D11Backend>(window, prefer_warp, transparent_swapchain);
     return backend->ready() ? std::move(backend) : nullptr;
 }
 
@@ -80178,7 +80421,8 @@ public:
     [[nodiscard]] std::unique_ptr<Swapchain> create_swapchain(
         void* native_window_handle, 
         uint32_t width, 
-        uint32_t height) override;
+        uint32_t height,
+        bool transparent = false) override;
 
     void submit(std::unique_ptr<CommandRecorder> recorder) override;
     void wait_idle() override;
@@ -80544,6 +80788,7 @@ private:
 
 // ===== BEGIN core/src/hal/d3d12/d3d12_swapchain.hpp =====
 
+#include <dcomp.h>
 #include <vector>
 
 namespace kernetile::hal::d3d12 {
@@ -80558,7 +80803,8 @@ public:
         ID3D12CommandQueue* queue,
         HWND hwnd,
         uint32_t width,
-        uint32_t height)
+        uint32_t height,
+        bool transparent = false)
         : m_device(device), m_width(width), m_height(height)
     {
         DXGI_SWAP_CHAIN_DESC1 sd{};
@@ -80575,10 +80821,41 @@ public:
         sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
 
         ComPtr<IDXGISwapChain1> swapchain1;
-        HRESULT hr = factory->CreateSwapChainForHwnd(queue, hwnd, &sd, nullptr, nullptr, &swapchain1);
+        HRESULT hr = E_FAIL;
+        if (transparent && hwnd) {
+            using DCompCreateDeviceFn = HRESULT(WINAPI*)(IDXGIDevice*, REFIID, void**);
+            static HMODULE s_dcomp_mod = LoadLibraryW(L"dcomp.dll");
+            static auto s_dcomp_create = s_dcomp_mod
+                ? reinterpret_cast<DCompCreateDeviceFn>(GetProcAddress(s_dcomp_mod, "DCompositionCreateDevice"))
+                : nullptr;
+            if (s_dcomp_create && SUCCEEDED(s_dcomp_create(nullptr, IID_PPV_ARGS(&m_dcomp_device))) && m_dcomp_device) {
+                sd.Scaling = DXGI_SCALING_STRETCH;
+                sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+                hr = factory->CreateSwapChainForComposition(queue, &sd, nullptr, &swapchain1);
+                if (SUCCEEDED(hr) && swapchain1 &&
+                    SUCCEEDED(m_dcomp_device->CreateTargetForHwnd(hwnd, TRUE, &m_dcomp_target)) &&
+                    SUCCEEDED(m_dcomp_device->CreateVisual(&m_dcomp_visual)) &&
+                    SUCCEEDED(m_dcomp_visual->SetContent(swapchain1.Get())) &&
+                    SUCCEEDED(m_dcomp_target->SetRoot(m_dcomp_visual.Get())) &&
+                    SUCCEEDED(m_dcomp_device->Commit())) {
+                    // DirectComposition 透明交换链绑定成功
+                } else {
+                    swapchain1.Reset();
+                    m_dcomp_visual.Reset();
+                    m_dcomp_target.Reset();
+                    m_dcomp_device.Reset();
+                    hr = E_FAIL;
+                }
+            }
+        }
         if (FAILED(hr)) {
-            sd.Scaling = DXGI_SCALING_STRETCH;
+            sd.Scaling = DXGI_SCALING_NONE;
+            sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
             hr = factory->CreateSwapChainForHwnd(queue, hwnd, &sd, nullptr, nullptr, &swapchain1);
+            if (FAILED(hr)) {
+                sd.Scaling = DXGI_SCALING_STRETCH;
+                hr = factory->CreateSwapChainForHwnd(queue, hwnd, &sd, nullptr, nullptr, &swapchain1);
+            }
         }
         if (!throw_if_failed(hr, "CreateSwapChainForHwnd failed") || !swapchain1) return;
         if (!throw_if_failed(swapchain1.As(&m_swapchain), "Query IDXGISwapChain3 failed") || !m_swapchain) return;
@@ -80680,6 +80957,9 @@ private:
     uint32_t m_rtv_descriptor_size{0};
     ComPtr<IDXGISwapChain3> m_swapchain;
     ComPtr<ID3D12DescriptorHeap> m_rtv_heap;
+    ComPtr<IDCompositionDevice> m_dcomp_device;
+    ComPtr<IDCompositionTarget> m_dcomp_target;
+    ComPtr<IDCompositionVisual> m_dcomp_visual;
     std::vector<std::unique_ptr<D3D12Texture>> m_back_buffers;
 };
 
@@ -82264,7 +82544,7 @@ std::unique_ptr<CommandRecorder> D3D12Device::wrap_external_command_list(
     );
 }
 
-std::unique_ptr<Swapchain> D3D12Device::create_swapchain(void* native_window_handle, uint32_t width, uint32_t height) {
+std::unique_ptr<Swapchain> D3D12Device::create_swapchain(void* native_window_handle, uint32_t width, uint32_t height, bool transparent) {
     if (!m_factory || !m_queue) return nullptr;
     std::lock_guard<std::mutex> lock(m_queue_mutex);
     return std::make_unique<D3D12Swapchain>(
@@ -82273,7 +82553,8 @@ std::unique_ptr<Swapchain> D3D12Device::create_swapchain(void* native_window_han
         m_queue.Get(),
         static_cast<HWND>(native_window_handle),
         width,
-        height
+        height,
+        transparent
     );
 }
 
@@ -82516,11 +82797,12 @@ class D3D12Backend final : public Backend {
 public:
     static constexpr size_t kMaxFramesInFlight = 4;
 
-    explicit D3D12Backend(void* window, bool prefer_warp)
+    explicit D3D12Backend(void* window, bool prefer_warp, bool transparent_swapchain = false)
         : m_window(window),
           m_device(take_prewarmed_device(prefer_warp, window)),
           m_slot_count(2),
-          m_external(false) {
+          m_external(false),
+          m_transparent_swapchain(transparent_swapchain) {
         init_common(true);
         release_prewarm_pipeline_hold();
     }
@@ -82926,7 +83208,7 @@ private:
     void resize(const Frame& frame) {
         if (!m_external) {
             if (!m_swapchain) {
-                m_swapchain = m_device->create_swapchain(m_window, frame.width, frame.height);
+                m_swapchain = m_device->create_swapchain(m_window, frame.width, frame.height, m_transparent_swapchain);
             } else if (m_swapchain->get_width() != frame.width || m_swapchain->get_height() != frame.height) {
                 wait_all_frames();
                 m_swapchain->resize(frame.width, frame.height);
@@ -83243,6 +83525,7 @@ private:
     size_t m_frame_slot{0};
     uint32_t m_blur_idle_frames{0};
     bool m_external{false};
+    bool m_transparent_swapchain{false};
     DXGI_FORMAT m_external_rtv_format{DXGI_FORMAT_R8G8B8A8_UNORM};
     bool m_failed{false};
 };
@@ -83273,9 +83556,9 @@ void prewarm(void* window, bool prefer_warp) {
     }).detach();
 }
 
-std::unique_ptr<Backend> create(void* window, void*, bool prefer_warp) {
+std::unique_ptr<Backend> create(void* window, void*, bool prefer_warp, bool transparent_swapchain) {
     if (!window) return nullptr;
-    auto backend = std::make_unique<D3D12Backend>(window, prefer_warp);
+    auto backend = std::make_unique<D3D12Backend>(window, prefer_warp, transparent_swapchain);
     return backend->ready() ? std::move(backend) : nullptr;
 }
 
@@ -83600,7 +83883,7 @@ std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target& target) 
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
-std::unique_ptr<Backend> create(void*, void*, bool) { return nullptr; }
+std::unique_ptr<Backend> create(void*, void*, bool, bool) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
@@ -85033,7 +85316,7 @@ void prewarm(void*, bool) {
     prewarm_webgpu(shader_source);
 }
 
-std::unique_ptr<Backend> create(void* window, void*, bool) {
+std::unique_ptr<Backend> create(void* window, void*, bool, bool) {
     if (window) {
         if (int id = start_webgpu(shader_source, static_cast<int>(reinterpret_cast<uintptr_t>(window)))) {
             return std::make_unique<WebBackend>(id);
@@ -86897,7 +87180,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
-std::unique_ptr<Backend> create(void*, void*, bool) { return nullptr; }
+std::unique_ptr<Backend> create(void*, void*, bool, bool) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
@@ -89755,7 +90038,7 @@ void prewarm(void*, bool) {
     });
 }
 
-std::unique_ptr<Backend> create(void* window, void* display, bool) {
+std::unique_ptr<Backend> create(void* window, void* display, bool, bool) {
     if (!window && !display) return nullptr;
     auto backend = std::make_unique<MetalBackend>();
     if (backend->setup(window, display)) {
@@ -91643,7 +91926,7 @@ void macos_tray_set_menu(void* handle, const std::vector<std::pair<std::string, 
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
-std::unique_ptr<Backend> create(void*, void*, bool) { return nullptr; }
+std::unique_ptr<Backend> create(void*, void*, bool, bool) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }
@@ -92050,7 +92333,7 @@ std::vector<size_t> grapheme_boundaries(std::string_view text) {
 
 namespace kernetile::compute {
 void prewarm(void*, bool) {}
-std::unique_ptr<Backend> create(void*, void*, bool) { return nullptr; }
+std::unique_ptr<Backend> create(void*, void*, bool, bool) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d12(const ExternalD3D12Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d11(const ExternalD3D11Target&) { return nullptr; }
 std::unique_ptr<Backend> create_external_d3d9(const ExternalD3D9Target&) { return nullptr; }

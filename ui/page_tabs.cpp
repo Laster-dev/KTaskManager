@@ -1268,6 +1268,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                             ktui::ComboBox {
                                 ktui::ComboBoxItem(KTMT("Mica")),
                                 ktui::ComboBoxItem(KTMT("Mica Alt")),
+                                ktui::ComboBoxItem(KTMT("Acrylic")),
                                 ktui::ComboBoxItem(KTMT("Solid color"))
                             }
                             .selected_index(state.backdrop_idx.get())
@@ -1276,9 +1277,10 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                                 static constexpr ktui::WindowBackdrop kMap[] = {
                                     ktui::WindowBackdrop::Mica,
                                     ktui::WindowBackdrop::MicaAlt,
+                                    ktui::WindowBackdrop::Acrylic,
                                     ktui::WindowBackdrop::None
                                 };
-                                if (state.window && idx >= 0 && idx < 3) {
+                                if (state.window && idx >= 0 && idx < 4) {
                                     state.window->set_backdrop(kMap[idx]);
                                 }
                                 save_ui_config(state);

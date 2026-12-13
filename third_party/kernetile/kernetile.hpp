@@ -587,7 +587,8 @@ public:
     [[nodiscard]] virtual std::unique_ptr<Swapchain> create_swapchain(
         void* native_window_handle, 
         uint32_t width, 
-        uint32_t height) = 0;
+        uint32_t height,
+        bool transparent = false) = 0;
 
     virtual void submit(std::unique_ptr<CommandRecorder> recorder) = 0;
     virtual void wait_idle() = 0;
@@ -1858,6 +1859,7 @@ struct RendererConfig {
     bool enable_pixel_snapping{true};    // R2: 是否启用分数 DPI 物理像素网格对齐 (默认开启，可手动关闭)
     bool enable_font_gamma{true};        // 暗色/亮色文字光渗补偿 (Irradiation Illusion Compensation，默认开启，可手动关闭)
     bool enable_acrylic_grain{false};    // 零纹理亚克力微颗粒噪点 (Zero-Texture Acrylic Micro-Grain，按需开启)
+    bool transparent_swapchain{false};   // 透明合成交换链 (Windows DirectComposition 预乘 Alpha，用于系统原生 Mica/Acrylic)
 };
 
 struct FrameStats {
@@ -2534,6 +2536,7 @@ struct WindowDesc {
     bool pixel_snapping_enabled = true;
     bool font_gamma_enabled = true;
     bool acrylic_grain_enabled = false;
+    bool use_composition = false;    // 是否启用 DirectComposition 无重定向位图窗口 (Windows 11 原生材质必需)
 };
 
 // 键盘修饰键状态
@@ -3378,6 +3381,16 @@ public:
     virtual void set_decorated(bool decorated) = 0;
     virtual bool is_decorated() const = 0;
     virtual void set_titlebar_hit_test_callback(Fn<TitlebarHitTest(PointF local_pos)> cb) = 0;
+
+    // 原生系统级窗口背景材质 (Windows 11 22H2+ DWMWA_SYSTEMBACKDROP_TYPE)
+    // backdrop_type: 0=None, 1=Mica, 2=MicaAlt, 3=Acrylic
+    // 返回 true 表示原生系统已接管背景材质（配合透明交换链）；返回 false 表示回退到内置自算材质
+    [[nodiscard]] virtual bool supports_native_backdrop() const noexcept { return false; }
+    [[nodiscard]] virtual bool set_native_backdrop(uint8_t backdrop_type, bool is_dark) {
+        (void)backdrop_type;
+        (void)is_dark;
+        return false;
+    }
 
     // ==================== 显示器与 DPI ====================
     virtual float dpi_scale() const = 0;
@@ -5294,7 +5307,12 @@ struct ColorPalette {
     Color flyout_surface;            // Flyout / Menu / Calendar 浮层底板
     Color flyout_stroke;             // Flyout 浮层 1px 描边
     Color card_surface;              // 卡片容器背景
+    Color card_surface_hover;        // 卡片容器悬停背景
+    Color card_surface_pressed;      // 卡片容器按下背景
     Color card_stroke;               // 卡片容器 1px 描边
+    Color card_stroke_hover;         // 卡片容器悬停 1px 描边
+    Color layer_surface;             // 内容区/展开体次级分层底板
+    Color layer_stroke;              // 内容区/展开体次级分层描边
     Color subtle_fill_secondary;     // 透明列表项/导航项悬停底色
     Color subtle_fill_tertiary;      // 透明列表项/导航项按下底色
     Color divider_stroke;            // 细分隔线
@@ -5344,7 +5362,12 @@ struct ColorPalette {
         out.flyout_surface            = mix_c(a.flyout_surface, b.flyout_surface);
         out.flyout_stroke             = mix_c(a.flyout_stroke, b.flyout_stroke);
         out.card_surface              = mix_c(a.card_surface, b.card_surface);
+        out.card_surface_hover        = mix_c(a.card_surface_hover, b.card_surface_hover);
+        out.card_surface_pressed      = mix_c(a.card_surface_pressed, b.card_surface_pressed);
         out.card_stroke               = mix_c(a.card_stroke, b.card_stroke);
+        out.card_stroke_hover         = mix_c(a.card_stroke_hover, b.card_stroke_hover);
+        out.layer_surface             = mix_c(a.layer_surface, b.layer_surface);
+        out.layer_stroke              = mix_c(a.layer_stroke, b.layer_stroke);
         out.subtle_fill_secondary     = mix_c(a.subtle_fill_secondary, b.subtle_fill_secondary);
         out.subtle_fill_tertiary      = mix_c(a.subtle_fill_tertiary, b.subtle_fill_tertiary);
         out.divider_stroke            = mix_c(a.divider_stroke, b.divider_stroke);
@@ -5596,7 +5619,12 @@ struct Theme {
         t.colors.flyout_surface            = Color{44.0f / 255.0f, 44.0f / 255.0f, 44.0f / 255.0f, 0.74f};
         t.colors.flyout_stroke             = Color{1.0f, 1.0f, 1.0f, 0.09f};
         t.colors.card_surface              = Color{1.0f, 1.0f, 1.0f, 0.0512f};
+        t.colors.card_surface_hover        = Color{1.0f, 1.0f, 1.0f, 0.075f};
+        t.colors.card_surface_pressed      = Color{1.0f, 1.0f, 1.0f, 0.035f};
         t.colors.card_stroke               = Color{0.0f, 0.0f, 0.0f, 0.10f};
+        t.colors.card_stroke_hover         = Color{1.0f, 1.0f, 1.0f, 0.126f};
+        t.colors.layer_surface             = Color{1.0f, 1.0f, 1.0f, 0.030f};
+        t.colors.layer_stroke              = Color{1.0f, 1.0f, 1.0f, 0.065f};
         t.colors.subtle_fill_secondary     = Color{1.0f, 1.0f, 1.0f, 0.0605f};
         t.colors.subtle_fill_tertiary      = Color{1.0f, 1.0f, 1.0f, 0.0419f};
         t.colors.divider_stroke            = Color{1.0f, 1.0f, 1.0f, 0.0837f};
@@ -5647,17 +5675,22 @@ struct Theme {
         t.colors.focus_ring = Color{0.0f, 0.0f, 0.0f, 0.8956f};                                     // FocusStrokeColorOuter (Light)
 
         // WinUI 3 / Fluent 2 Light 精细语义令牌
-        t.colors.control_fill_default      = Color{1.0f, 1.0f, 1.0f, 0.70f};
-        t.colors.control_fill_secondary    = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.50f};
-        t.colors.control_fill_tertiary     = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.30f};
-        t.colors.control_fill_input_active = Color{1.0f, 1.0f, 1.0f, 1.0f};
-        t.colors.control_fill_disabled     = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.30f};
+        t.colors.control_fill_default      = Color{1.0f, 1.0f, 1.0f, 0.35f};
+        t.colors.control_fill_secondary    = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.25f};
+        t.colors.control_fill_tertiary     = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.16f};
+        t.colors.control_fill_input_active = Color{1.0f, 1.0f, 1.0f, 0.65f};
+        t.colors.control_fill_disabled     = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.16f};
         t.colors.control_stroke_default    = Color{0.0f, 0.0f, 0.0f, 0.0578f};
         t.colors.control_stroke_bottom     = Color{0.0f, 0.0f, 0.0f, 0.4458f};
         t.colors.flyout_surface            = Color{252.0f / 255.0f, 252.0f / 255.0f, 252.0f / 255.0f, 0.80f};
         t.colors.flyout_stroke             = Color{0.0f, 0.0f, 0.0f, 0.08f};
-        t.colors.card_surface              = Color{1.0f, 1.0f, 1.0f, 0.70f};
-        t.colors.card_stroke               = Color{0.0f, 0.0f, 0.0f, 0.0578f};
+        t.colors.card_surface              = Color{1.0f, 1.0f, 1.0f, 0.18f};
+        t.colors.card_surface_hover        = Color{1.0f, 1.0f, 1.0f, 0.28f};
+        t.colors.card_surface_pressed      = Color{1.0f, 1.0f, 1.0f, 0.14f};
+        t.colors.card_stroke               = Color{0.0f, 0.0f, 0.0f, 0.055f};
+        t.colors.card_stroke_hover         = Color{0.0f, 0.0f, 0.0f, 0.099f};
+        t.colors.layer_surface             = Color{1.0f, 1.0f, 1.0f, 0.10f};
+        t.colors.layer_stroke              = Color{0.0f, 0.0f, 0.0f, 0.05f};
         t.colors.subtle_fill_secondary     = Color{0.0f, 0.0f, 0.0f, 0.0373f};
         t.colors.subtle_fill_tertiary      = Color{0.0f, 0.0f, 0.0f, 0.0241f};
         t.colors.divider_stroke            = Color{0.0f, 0.0f, 0.0f, 0.0578f};
@@ -16333,12 +16366,14 @@ public:
 
             const float cx = r.min_x + r.width() * 0.5f;
             if (is_dark) {
-                // 弯月图标 (外圆 + 右上遮挡圆)
-                const Color cut_bg = (m_pressed_region == kRegionTheme) ? Color{0.24f, 0.25f, 0.28f, 1.0f}
-                                   : (m_hover_region == kRegionTheme) ? Color{0.20f, 0.21f, 0.24f, 1.0f}
-                                   : bar_bg;
-                ctx.draw_rect(Rect::from_xywh(cx - 5.5f, cy - 5.5f, 11.0f, 11.0f), text_primary, 5.5f, 0.0f);
-                ctx.draw_rect(Rect::from_xywh(cx - 2.0f, cy - 7.0f, 9.5f, 9.5f), cut_bg, 4.75f, 0.0f);
+                // 矢量弯月图标 (真实路径填充，避免在透明亚克力/云母标题栏上露出实心遮挡圆)
+                Path moon;
+                moon.move_to(cx + 0.8f, cy - 5.2f);
+                moon.cubic_to(cx - 3.6f, cy - 5.2f, cx - 5.8f, cy - 1.2f, cx - 4.4f, cy + 2.4f);
+                moon.cubic_to(cx - 2.8f, cy + 5.6f, cx + 2.2f, cy + 5.6f, cx + 5.2f, cy + 1.8f);
+                moon.cubic_to(cx + 1.6f, cy + 3.0f, cx - 1.6f, cy - 0.6f, cx + 0.8f, cy - 5.2f);
+                moon.close();
+                ctx.draw_path_fill(moon, text_primary);
             } else {
                 // 太阳图标 (中心圆 + 8 向光芒)
                 ctx.draw_rect(Rect::from_xywh(cx - 3.2f, cy - 3.2f, 6.4f, 6.4f), text_primary, 3.2f, 1.2f);
@@ -18604,11 +18639,12 @@ private:
 
 namespace ktui {
 
-// 窗口自算材质类型 (严格对齐 Windows 11 WinUI 3 MicaController 官方规范)
+// 窗口材质类型 (Windows 11 22H2+ 优先直调 DWM 原生材质，其余平台/旧版系统自动回退到自算壁纸材质)
 enum class WindowBackdrop : uint8_t {
     None = 0,     // 纯色背景
     Mica = 1,     // 标准云母 (Base)：D2D1 Luminosity Blend (1.0) + TintOpacity (暗 #202020 80% / 亮 #F3F3F3 50%)，失焦平滑退化为 Fallback 纯色
-    MicaAlt = 2   // 深层云母 (Tabbed)：D2D1 Luminosity Blend (暗 0.96 / 亮 1.0) + TintOpacity (暗 #0A0A0A 0% / 亮 #DADADA 50%)
+    MicaAlt = 2,  // 深层云母 (Tabbed)：D2D1 Luminosity Blend (暗 0.96 / 亮 1.0) + TintOpacity (暗 #0A0A0A 0% / 亮 #DADADA 50%)
+    Acrylic = 3   // 亚克力 (Acrylic / Transient)：Windows 11+ 直调 DWMSBT_TRANSIENTWINDOW，其余平台回退自算壁纸亚克力色场
 };
 
 // 自算云母壁纸缓存与 4x4 屏幕空间色场采样器
@@ -18786,10 +18822,20 @@ public:
         return had;
     }
 
-    // ==================== 自算云母背景材质与主题切换动画 ====================
+    // ==================== 窗口背景材质与主题切换动画 ====================
     void set_backdrop(WindowBackdrop backdrop) {
         if (m_backdrop != backdrop) {
             m_backdrop = backdrop;
+            if (m_platform_window && !m_owner_window && !m_transparent_background &&
+                s_hardware_acceleration_enabled && m_platform_window->supports_native_backdrop()) {
+                const bool is_dark = ThemeContext::current().is_dark;
+                m_native_backdrop_active = m_platform_window->set_native_backdrop(
+                    static_cast<uint8_t>(m_backdrop), is_dark);
+                m_native_backdrop_synced_type = m_backdrop;
+                m_native_backdrop_synced_dark = is_dark;
+            } else {
+                m_native_backdrop_synced_dark = !m_native_backdrop_synced_dark; // 触发下帧重同步原生 DWM 材质
+            }
             request_redraw();
             if (m_platform_window) m_platform_window->invalidate();
         }
@@ -19051,6 +19097,9 @@ private:
     bool m_font_gamma_enabled{true};
     bool m_acrylic_grain_enabled{false};
     WindowBackdrop m_backdrop{WindowBackdrop::Mica};
+    bool m_native_backdrop_active{false};
+    WindowBackdrop m_native_backdrop_synced_type{WindowBackdrop::None};
+    bool m_native_backdrop_synced_dark{true};
 
     Vec2 m_last_pointer_pos{0.0f, 0.0f};
     bool m_has_last_pointer{false};
@@ -19200,14 +19249,6 @@ public:
     }
 
     void set_theme(const Theme& t) {
-        Theme old_t = theme.get();
-        if (old_t.is_dark != t.is_dark) {
-            for (auto& win : m_windows) {
-                if (win && !win->is_closed()) {
-                    win->start_theme_ripple(old_t, t, win->last_pointer_pos());
-                }
-            }
-        }
         theme.set(t);
     }
 
@@ -44184,54 +44225,54 @@ private:
 namespace ktui::fluent_icons {
 
 inline constexpr const char* kChevronLeft =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M15.71 4.29a1 1 0 0 1 0 1.42L9.41 12l6.3 6.29a1 1 0 1 1-1.42 1.42l-7-7a1 1 0 0 1 0-1.42l7-7a1 1 0 0 1 1.42 0z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M10.35 3.15a.5.5 0 0 1 0 .7L6.21 8l4.14 4.15a.5.5 0 0 1-.7.7l-4.5-4.5a.5.5 0 0 1 0-.7l4.5-4.5a.5.5 0 0 1 .7 0z'/>"
     "</svg>";
 
 inline constexpr const char* kChevronRight =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M8.29 4.29a1 1 0 0 1 1.42 0l7 7a1 1 0 0 1 0 1.42l-7 7a1 1 0 1 1-1.42-1.42L14.59 12 8.29 5.71a1 1 0 0 1 0-1.42z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M5.65 3.15a.5.5 0 0 1 .7 0l4.5 4.5a.5.5 0 0 1 0 .7l-4.5 4.5a.5.5 0 0 1-.7-.7L9.79 8 5.65 3.85a.5.5 0 0 1 0-.7z'/>"
     "</svg>";
 
 inline constexpr const char* kChevronUp =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M4.29 15.71a1 1 0 0 1 0-1.42l7-7a1 1 0 0 1 1.42 0l7 7a1 1 0 1 1-1.42 1.42L12 9.41l-6.29 6.3a1 1 0 0 1-1.42 0z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M3.15 10.35a.5.5 0 0 1 0-.7l4.5-4.5a.5.5 0 0 1 .7 0l4.5 4.5a.5.5 0 0 1-.7.7L8 6.21l-4.15 4.14a.5.5 0 0 1-.7 0z'/>"
     "</svg>";
 
 inline constexpr const char* kChevronDown =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M4.29 8.29a1 1 0 0 1 1.42 0L12 14.59l6.29-6.3a1 1 0 1 1 1.42 1.42l-7 7a1 1 0 0 1-1.42 0l-7-7a1 1 0 0 1 0-1.42z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M3.15 5.65a.5.5 0 0 1 .7 0L8 9.79l4.15-4.14a.5.5 0 0 1 .7.7l-4.5 4.5a.5.5 0 0 1-.7 0l-4.5-4.5a.5.5 0 0 1 0-.7z'/>"
     "</svg>";
 
 inline constexpr const char* kClose =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M6.22 6.22a.75.75 0 0 1 1.06 0L12 10.94l4.72-4.72a.75.75 0 1 1 1.06 1.06L13.06 12l4.72 4.72a.75.75 0 1 1-1.06 1.06L12 13.06l-4.72 4.72a.75.75 0 0 1-1.06-1.06L10.94 12 6.22 7.28a.75.75 0 0 1 0-1.06z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M3.65 3.65a.5.5 0 0 1 .7 0L8 7.29l3.65-3.64a.5.5 0 0 1 .7.7L8.71 8l3.64 3.65a.5.5 0 0 1-.7.7L8 8.71l-3.65 3.64a.5.5 0 0 1-.7-.7L7.29 8 3.65 4.35a.5.5 0 0 1 0-.7z'/>"
     "</svg>";
 
 inline constexpr const char* kSearch =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M10.5 3.5a7 7 0 1 0 4.38 12.46l4.33 4.33a.75.75 0 1 0 1.06-1.06l-4.33-4.33A7 7 0 0 0 10.5 3.5zm0 1.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M6.5 1C9.54 1 12 3.46 12 6.5C12 7.84 11.52 9.07 10.72 10.02L14.85 14.15C15.05 14.35 15.05 14.66 14.85 14.85C14.66 15.05 14.35 15.05 14.15 14.85L10.02 10.72C9.07 11.52 7.84 12 6.5 12C3.46 12 1 9.54 1 6.5C1 3.46 3.46 1 6.5 1ZM6.5 2C4.01 2 2 4.01 2 6.5C2 8.99 4.01 11 6.5 11C8.99 11 11 8.99 11 6.5C11 4.01 8.99 2 6.5 2Z'/>"
     "</svg>";
 
 inline constexpr const char* kCalendar =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M7 2.75a.75.75 0 0 1 1.5 0V4h7V2.75a.75.75 0 0 1 1.5 0V4h1.25A2.75 2.75 0 0 1 21 6.75v11.5A2.75 2.75 0 0 1 18.25 21H5.75A2.75 2.75 0 0 1 3 18.25V6.75A2.75 2.75 0 0 1 5.75 4H7V2.75zM4.5 9.5v8.75c0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25V9.5h-15zm1.25-4c-.69 0-1.25.56-1.25 1.25V8h15V6.75c0-.69-.56-1.25-1.25-1.25H5.75z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M4 1H5V2H11V1H12V2H13.5C14.33 2 15 2.67 15 3.5V12.5C15 13.33 14.33 14 13.5 14H2.5C1.67 14 1 13.33 1 12.5V3.5C1 2.67 1.67 2 2.5 2H4V1ZM2 5H14V3.5C14 3.22 13.78 3 13.5 3H2.5C2.22 3 2 3.22 2 3.5V5ZM2 6V12.5C2 12.78 2.22 13 2.5 13H13.5C13.78 13 14 12.78 14 12.5V6H2Z'/>"
     "</svg>";
 
 inline constexpr const char* kEye =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M12 5C6.5 5 2.2 8.7 1.1 12c1.1 3.3 5.4 7 10.9 7s9.8-3.7 10.9-7C21.8 8.7 17.5 5 12 5zm0 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M8 3C4.2 3 1.4 5.6 0.6 8C1.4 10.4 4.2 13 8 13C11.8 13 14.6 10.4 15.4 8C14.6 5.6 11.8 3 8 3ZM8 12C4.9 12 2.5 9.9 1.7 8C2.5 6.1 4.9 4 8 4C11.1 4 13.5 6.1 14.3 8C13.5 9.9 11.1 12 8 12ZM8 5.5A2.5 2.5 0 1 0 8 10.5A2.5 2.5 0 0 0 8 5.5ZM8 9.5A1.5 1.5 0 1 1 8 6.5A1.5 1.5 0 0 1 8 9.5Z'/>"
     "</svg>";
 
 inline constexpr const char* kMoreHorizontal =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-    "<path fill='#FFFFFF' d='M6 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z'/>"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    "<path fill='#FFFFFF' d='M4 7a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2z'/>"
     "</svg>";
 
 inline void draw_centered(PaintContext& ctx, const char* svg_xml, Rect container, float icon_size, Color tint) {
     Rect ir = Rect::from_xywh(
-        std::round(container.min_x + (container.width() - icon_size) * 0.5f),
-        std::round(container.min_y + (container.height() - icon_size) * 0.5f),
+        container.min_x + (container.width() - icon_size) * 0.5f,
+        container.min_y + (container.height() - icon_size) * 0.5f,
         icon_size,
         icon_size);
     SvgEngine::draw_svg_xml(ctx, svg_xml, ir, tint);
@@ -44240,8 +44281,8 @@ inline void draw_centered(PaintContext& ctx, const char* svg_xml, Rect container
 inline void draw_icon(PaintContext& ctx, std::string_view icon_src, Rect container, float icon_size, Color tint) {
     if (icon_src.empty()) return;
     Rect ir = Rect::from_xywh(
-        std::round(container.min_x + (container.width() - icon_size) * 0.5f),
-        std::round(container.min_y + (container.height() - icon_size) * 0.5f),
+        container.min_x + (container.width() - icon_size) * 0.5f,
+        container.min_y + (container.height() - icon_size) * 0.5f,
         icon_size,
         icon_size);
     if (icon_src.front() == '<') {

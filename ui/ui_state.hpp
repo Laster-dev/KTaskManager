@@ -144,7 +144,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::shared_ptr<std::atomic<bool>> update_busy = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> update_cancel = std::make_shared<std::atomic<bool>>(false);
     std::function<void(const std::string&, const std::string&)> on_tray_notify;
-    ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=None
+    ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=Acrylic, 3=None
     ktui::State<int> ui_density{1};        // 0=紧凑, 1=正常, 2=宽松
     ktui::State<int> menu_scale_idx{1};    // 右键菜单大小: 0=紧凑, 1=标准, 2=大, 3=特大
     ktui::State<bool> hardware_acceleration{false}; // 默认关闭硬件加速，开启后使用 DirectX 11

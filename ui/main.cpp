@@ -111,13 +111,9 @@ auto make_svg_icon_painter(const char* svg_xml) {
         const float rscale = (ctx.render_scale() > 0.01f) ? ctx.render_scale() : 1.0f;
         const float ui_s = std::max(0.5f, ktui::Window::global_ui_scale());
         const float dpi_s = rscale / ui_s;
-        const float target_px = std::round(16.0f * dpi_s);
-        const float inv_r = 1.0f / rscale;
-        const float logical_sz = target_px * inv_r;
-        const float cx = (r.min_x + r.max_x) * 0.5f;
-        const float cy = (r.min_y + r.max_y) * 0.5f;
-        const float x0 = std::round((cx - logical_sz * 0.5f) * rscale) * inv_r;
-        const float y0 = std::round((cy - logical_sz * 0.5f) * rscale) * inv_r;
+        const float logical_sz = std::round(16.0f * dpi_s) / rscale;
+        const float x0 = (r.min_x + r.max_x - logical_sz) * 0.5f;
+        const float y0 = (r.min_y + r.max_y - logical_sz) * 0.5f;
         ktui::SvgEngine::draw_svg_xml(ctx, svg_xml, ktui::Rect::from_xywh(x0, y0, logical_sz, logical_sz), c);
     };
 }
@@ -169,6 +165,7 @@ int main(int argc, char** argv) {
         if (!is_admin) {
             const ktm::AppConfig boot_cfg = ktm::AppConfig::load();
             if (boot_cfg.auto_elevate_on_startup) {
+                ::AllowSetForegroundWindow(ASFW_ANY);
                 if (ktm::SystemController::try_launch_via_scheduled_task() ||
                     ktm::SystemController::relaunch_as_admin().ok()) {
                     if (SUCCEEDED(com_hr)) ::CoUninitialize();
@@ -305,9 +302,10 @@ int main(int argc, char** argv) {
     static constexpr ktui::WindowBackdrop kBackdropMap[] = {
         ktui::WindowBackdrop::Mica,
         ktui::WindowBackdrop::MicaAlt,
+        ktui::WindowBackdrop::Acrylic,
         ktui::WindowBackdrop::None
     };
-    const int bd_idx = std::clamp(state->backdrop_idx.get(), 0, 2);
+    const int bd_idx = std::clamp(state->backdrop_idx.get(), 0, 3);
     win->set_backdrop(kBackdropMap[bd_idx]);
     if (state->always_on_top.get()) {
         win->set_always_on_top(true);
@@ -635,6 +633,7 @@ int main(int argc, char** argv) {
             ::SetWindowPos(main_hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
+    const bool had_fg_before_show = (main_hwnd && ::GetForegroundWindow() == main_hwnd);
     win->show();
     if (main_hwnd && state->saved_window_maximized && !smoke_pages) {
         ::ShowWindow(main_hwnd, SW_SHOWMAXIMIZED);
@@ -647,7 +646,25 @@ int main(int argc, char** argv) {
         }).detach();
     }
     if (!smoke_pages) {
-        ktm::win32_tray::activate_window_foreground(main_hwnd);
+        if (main_hwnd && ::GetForegroundWindow() != main_hwnd) {
+            ktm::win32_tray::activate_window_foreground(main_hwnd);
+        }
+        if (!had_fg_before_show && main_hwnd) {
+            const ktui::WindowBackdrop target_bd = kBackdropMap[bd_idx];
+            app.dispatcher().post_task([w = win.get(), main_hwnd, target_bd]() {
+                if (!w || w->is_closed() || !::IsWindow(main_hwnd)) return;
+                if (::GetForegroundWindow() != main_hwnd) {
+                    ktm::win32_tray::activate_window_foreground(main_hwnd);
+                }
+                ::SendMessageW(main_hwnd, WM_NCACTIVATE, FALSE, static_cast<LPARAM>(-1));
+                ::SendMessageW(main_hwnd, WM_NCACTIVATE, TRUE, static_cast<LPARAM>(-1));
+                if (target_bd != ktui::WindowBackdrop::None) {
+                    w->set_backdrop(ktui::WindowBackdrop::None);
+                    w->set_backdrop(target_bd);
+                }
+                w->request_redraw();
+            });
+        }
 
         ktm::win32_tray::TrayCallbacks tray_cbs{};
         tray_cbs.user_data = state.get();

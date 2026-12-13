@@ -17,6 +17,7 @@
 {"Adjust Windows 11 native Mica and solid background effects", {"调整 Windows 11 原生云母 (Mica) 与纯色背景效果", "調整 Windows 11 原生雲母 (Mica) 與純色背景效果", "Windows 11 ネイティブの Mica と単色背景の効果を調整します", "Windows 11 네이티브 Mica 및 단색 배경 효과 조정", "Ajuster les effets Mica natifs de Windows 11 et l'arrière-plan uni", "Windows 11-Mica und einfarbige Hintergrundeffekte anpassen", "Ajustar los efectos Mica nativos de Windows 11 y el fondo sólido"}},
 {"Mica", {"Mica 云母", "Mica 雲母", "Mica", "Mica", "Mica", "Mica", "Mica"}},
 {"Mica Alt", {"MicaAlt 深层云母", "MicaAlt 深層雲母", "Mica Alt", "Mica Alt", "Mica Alt", "Mica Alt", "Mica Alt"}},
+{"Acrylic", {"Acrylic 亚克力", "Acrylic 壓克力", "Acrylic", "Acrylic", "Acrylique", "Acryl", "Acrílico"}},
 {"Solid color", {"纯色背景", "純色背景", "単色", "단색", "Couleur unie", "Einfarbig", "Color sólido"}},
 {"Default start page", {"默认起始页", "預設起始頁面", "既定の開始ページ", "기본 시작 페이지", "Page de démarrage par défaut", "Standardstartseite", "Página de inicio predeterminada"}},
 {"Page opened by default when Task Manager starts", {"启动任务管理器时默认打开的页面", "啟動工作管理員時預設開啟的頁面", "タスク マネージャー起動時に既定で開くページ", "작업 관리자 시작 시 기본으로 열리는 페이지", "Page ouverte par défaut au démarrage du Gestionnaire des tâches", "Beim Start des Task-Managers standardmäßig geöffnete Seite", "Página que se abre de forma predeterminada al iniciar el Administrador de tareas"}},

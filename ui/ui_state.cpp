@@ -1178,7 +1178,7 @@ void apply_ui_density(UiAppState& state, int density) noexcept {
     ktui::Window::set_global_ui_scale(1.12f);
     // Tie context menu scale directly to interface density (Compact / Normal / Comfortable)
     static constexpr float kMenuScales[3] = {0.85f, 1.0f, 1.15f};
-    ktui::MenuFlyoutMetrics::set_scale(kMenuScales[clamped]);
+    ktui::MenuFlyout::set_scale(kMenuScales[clamped]);
     state.menu_scale_idx.set(clamped);
     if (state.window) {
         mark_subtree_needs_layout(state.window->root_render_box());
@@ -1260,7 +1260,7 @@ void trim_process_memory(UiAppState& state, bool deep_tray_release) {
 void apply_menu_scale(UiAppState& state, int idx) noexcept {
     static constexpr float kMenuScales[] = {0.85f, 1.0f, 1.15f, 1.3f};
     (void)state;
-    ktui::MenuFlyoutMetrics::set_scale(kMenuScales[std::clamp(idx, 0, 3)]);
+    ktui::MenuFlyout::set_scale(kMenuScales[std::clamp(idx, 0, 3)]);
 }
 
 void load_ui_config(UiAppState& state) {

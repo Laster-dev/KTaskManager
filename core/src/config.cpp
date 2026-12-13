@@ -189,7 +189,7 @@ AppConfig AppConfig::load(const std::string& path) {
         cfg.theme_mode = 0;
     }
     cfg.is_dark = get_bool("is_dark", cfg.is_dark);
-    cfg.backdrop_idx = std::clamp(get_int("backdrop_idx", cfg.backdrop_idx), 0, 2);
+    cfg.backdrop_idx = std::clamp(get_int("backdrop_idx", cfg.backdrop_idx), 0, 3);
     cfg.ui_density = std::clamp(get_int("ui_density", cfg.ui_density), 0, 2);
     cfg.menu_scale_idx = std::clamp(get_int("menu_scale_idx", cfg.menu_scale_idx), 0, 3);
     cfg.hardware_acceleration = get_bool("hardware_acceleration", cfg.hardware_acceleration);

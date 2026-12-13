@@ -184,7 +184,7 @@ void activate_window_foreground(HWND hwnd) noexcept {
 
     if (::IsIconic(hwnd)) {
         ::ShowWindow(hwnd, SW_RESTORE);
-    } else {
+    } else if (!::IsWindowVisible(hwnd)) {
         ::ShowWindow(hwnd, SW_SHOWNORMAL);
     }
 
