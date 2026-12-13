@@ -1309,6 +1309,21 @@ void apply_menu_scale(UiAppState& state, int idx) noexcept {
     ktui::MenuFlyout::set_scale(kMenuScales[std::clamp(idx, 0, 3)]);
 }
 
+int visible_nav_page_count(const UiAppState& state) noexcept {
+    int count = 0;
+    for (int i = 0; i < 9; ++i) {
+        if (state.nav_page_visible[i].get()) ++count;
+    }
+    return count;
+}
+
+int first_visible_nav_page_idx(const UiAppState& state) noexcept {
+    for (int i = 0; i < 9; ++i) {
+        if (state.nav_page_visible[i].get()) return i;
+    }
+    return 0;
+}
+
 void load_ui_config(UiAppState& state) {
     ktm::AppConfig cfg = ktm::AppConfig::load();
     state.theme_mode.set(std::clamp(cfg.theme_mode, 0, 2));
@@ -1322,12 +1337,29 @@ void load_ui_config(UiAppState& state) {
     state.language_idx.set(std::clamp(cfg.language_idx, 0, 8));
     ktm::i18n::set_language(static_cast<ktm::i18n::Language>(state.language_idx.get()));
 
+    for (int i = 0; i < 9; ++i) {
+        bool vis = true;
+        for (const auto& hidden : cfg.hidden_nav_pages) {
+            if (hidden == kDefaultPageIds[i]) {
+                vis = false;
+                break;
+            }
+        }
+        state.nav_page_visible[i].set(vis);
+    }
+    if (visible_nav_page_count(state) == 0) {
+        state.nav_page_visible[0].set(true);
+    }
+
     int def_idx = 0;
     for (int i = 0; i < 9; ++i) {
         if (cfg.default_page == kDefaultPageIds[i]) {
             def_idx = i;
             break;
         }
+    }
+    if (!state.nav_page_visible[def_idx].get()) {
+        def_idx = first_visible_nav_page_idx(state);
     }
     state.default_page_idx.set(def_idx);
     state.nav_selected.set(kDefaultPageIds[def_idx]);
@@ -1428,6 +1460,12 @@ void save_ui_config(UiAppState& state) {
     const int def_idx = std::clamp(state.default_page_idx.get(), 0, 8);
     cfg.default_page = kDefaultPageIds[def_idx];
     cfg.nav_pane_open = state.nav_pane_open;
+    cfg.hidden_nav_pages.clear();
+    for (int i = 0; i < 9; ++i) {
+        if (!state.nav_page_visible[i].get()) {
+            cfg.hidden_nav_pages.emplace_back(kDefaultPageIds[i]);
+        }
+    }
 
     cfg.always_on_top = state.always_on_top.get();
     cfg.minimize_to_tray = state.minimize_to_tray.get();
@@ -1557,7 +1595,13 @@ void start_download_update(const std::shared_ptr<UiAppState>& state, bool auto_i
     state->update_cancel->store(false, std::memory_order_relaxed);
     state->update_stage.set(4);
     state->update_progress.set(0.0f);
-    state->update_status_text.set(std::string(KTMT("Downloading update")) + " " + state->latest_release.tag_name + "...");
+    state->update_progress_indeterminate.set(state->latest_release.asset_size == 0);
+    const std::string init_dl_msg = std::string(KTMT("Downloading update")) + " " + state->latest_release.tag_name + "...";
+    state->update_status_text.set(init_dl_msg);
+    if (state->update_banner_open.get()) {
+        state->update_banner_title.set(KTMT("Downloading update"));
+        state->update_banner_message.set(init_dl_msg);
+    }
 
     const ktm::UpdateReleaseInfo release = state->latest_release;
     const ktm::UpdateProxyConfig proxy_cfg = current_update_proxy_config(*state);
@@ -1567,31 +1611,41 @@ void start_download_update(const std::shared_ptr<UiAppState>& state, bool auto_i
     std::weak_ptr<UiAppState> weak_state = state;
 
     std::thread([weak_state, app, release, proxy_cfg, auto_install_when_ready, busy, cancel]() {
-        auto last_post = std::chrono::steady_clock::now() - std::chrono::milliseconds(200);
-        auto on_progress = [weak_state, app, &last_post](uint64_t dl, uint64_t total) {
+        const auto dl_start = std::chrono::steady_clock::now();
+        auto last_post = dl_start - std::chrono::milliseconds(200);
+        auto on_progress = [weak_state, app, dl_start, &last_post](uint64_t dl, uint64_t total) {
             const auto now = std::chrono::steady_clock::now();
             if (now - last_post < std::chrono::milliseconds(120) && (total == 0 || dl < total)) {
                 return;
             }
             last_post = now;
+            const double elapsed_sec = std::max(0.1, std::chrono::duration<double>(now - dl_start).count());
+            const uint64_t bps = static_cast<uint64_t>(static_cast<double>(dl) / elapsed_sec);
             const float pct = (total > 0) ? std::clamp(static_cast<float>(dl) / static_cast<float>(total), 0.0f, 1.0f) : 0.0f;
-            app->dispatcher().post_task([weak_state, dl, total, pct]() {
+            app->dispatcher().post_task([weak_state, dl, total, pct, bps]() {
                 auto st = weak_state.lock();
                 if (!st) return;
+                st->update_progress_indeterminate.set(total == 0);
                 st->update_progress.set(pct);
-                char buf[128]{};
+                const std::string speed_str = fmt_bytes(bps) + "/s";
+                char buf[192]{};
                 if (total > 0) {
-                    std::snprintf(buf, sizeof(buf), "%s %.0f%% (%s / %s)",
+                    std::snprintf(buf, sizeof(buf), "%s %.0f%% (%s / %s · %s)",
                                   KTMT("Downloading update"),
                                   static_cast<double>(pct * 100.0f),
                                   fmt_bytes(dl).c_str(),
-                                  fmt_bytes(total).c_str());
+                                  fmt_bytes(total).c_str(),
+                                  speed_str.c_str());
                 } else {
-                    std::snprintf(buf, sizeof(buf), "%s (%s)",
+                    std::snprintf(buf, sizeof(buf), "%s (%s · %s)",
                                   KTMT("Downloading update"),
-                                  fmt_bytes(dl).c_str());
+                                  fmt_bytes(dl).c_str(),
+                                  speed_str.c_str());
                 }
                 st->update_status_text.set(buf);
+                if (st->update_banner_open.get()) {
+                    st->update_banner_message.set(buf);
+                }
             });
         };
 
@@ -1601,9 +1655,15 @@ void start_download_update(const std::shared_ptr<UiAppState>& state, bool auto_i
         app->dispatcher().post_task([weak_state, release, res, auto_install_when_ready]() {
             auto st = weak_state.lock();
             if (!st) return;
+            st->update_progress_indeterminate.set(false);
             if (!res.ok) {
                 st->update_stage.set(6);
-                st->update_status_text.set(res.error_message.empty() ? KTMT("Failed to download update package") : res.error_message);
+                const std::string err_msg = res.error_message.empty() ? KTMT("Failed to download update package") : res.error_message;
+                st->update_status_text.set(err_msg);
+                if (st->update_banner_open.get()) {
+                    st->update_banner_title.set(KTMT("Update failed"));
+                    st->update_banner_message.set(err_msg);
+                }
                 return;
             }
 
@@ -1661,17 +1721,25 @@ void start_check_for_updates(const std::shared_ptr<UiAppState>& state, bool manu
 
             if (!res.ok) {
                 st->update_stage.set(6);
+                st->update_release_notes.set("");
                 st->update_status_text.set(res.error_message);
                 return;
             }
 
             if (!res.has_update) {
                 st->update_stage.set(2);
+                st->update_release_notes.set("");
                 st->update_status_text.set(std::string(KTMT("You are up to date")) + " (v" + res.current_version + ")");
                 return;
             }
 
             st->latest_release = res.release;
+            std::string normalized_notes;
+            normalized_notes.reserve(res.release.release_notes.size());
+            for (char ch : res.release.release_notes) {
+                if (ch != '\r') normalized_notes.push_back(ch);
+            }
+            st->update_release_notes.set(std::move(normalized_notes));
             st->update_stage.set(3);
             std::string status = std::string(KTMT("New version available")) + ": " + res.release.tag_name;
             if (res.used_mirror) {

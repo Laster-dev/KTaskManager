@@ -477,26 +477,46 @@ int main(int argc, char** argv) {
 
     ktm::ui::UiAppState* st = state.get();
     auto build_nav_menu_items = [](ktm::ui::UiAppState* s) -> std::vector<ktui::NavigationViewItem> {
-        std::vector<ktui::NavigationViewItem> items = {
+        std::vector<ktui::NavigationViewItem> candidates;
+        candidates.reserve(9);
+        candidates.push_back(
             ktui::NavigationViewItem("processes",   KTMT("Processes"),           ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconProcesses)),
+                .icon_painter(make_svg_icon_painter(kSvgIconProcesses)));
+        candidates.push_back(
             ktui::NavigationViewItem("performance", KTMT("Performance"),         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconPerformance)),
+                .icon_painter(make_svg_icon_painter(kSvgIconPerformance)));
+        candidates.push_back(
             ktui::NavigationViewItem("app_history", KTMT("App history"),         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconAppHistory)),
+                .icon_painter(make_svg_icon_painter(kSvgIconAppHistory)));
+        candidates.push_back(
             ktui::NavigationViewItem("startup",     KTMT("Startup apps"),        ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconStartup)),
+                .icon_painter(make_svg_icon_painter(kSvgIconStartup)));
+        candidates.push_back(
             ktui::NavigationViewItem("users",       KTMT("Users"),               ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconUsers)),
+                .icon_painter(make_svg_icon_painter(kSvgIconUsers)));
+        candidates.push_back(
             ktui::NavigationViewItem("details",     KTMT("Details"),             ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconDetails)),
+                .icon_painter(make_svg_icon_painter(kSvgIconDetails)));
+        candidates.push_back(
             ktui::NavigationViewItem("services",    KTMT("Services"),            ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconServices)),
+                .icon_painter(make_svg_icon_painter(kSvgIconServices)));
+        candidates.push_back(
             ktui::NavigationViewItem("connections", KTMT("Connections"),         ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconConnections)),
+                .icon_painter(make_svg_icon_painter(kSvgIconConnections)));
+        candidates.push_back(
             ktui::NavigationViewItem("file_lock",   KTMT("File lock inspector"), ktui::NavigationIcon::None)
-                .icon_painter(make_svg_icon_painter(kSvgIconFileLock))
-        };
+                .icon_painter(make_svg_icon_painter(kSvgIconFileLock)));
+
+        std::vector<ktui::NavigationViewItem> items;
+        items.reserve(candidates.size());
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if (!s || s->nav_page_visible[i].get()) {
+                items.push_back(std::move(candidates[i]));
+            }
+        }
+        if (items.empty() && !candidates.empty()) {
+            items.push_back(std::move(candidates[0]));
+        }
         if (s) {
             for (const auto& mp : s->monitored_procs) {
                 if (!mp) continue;
@@ -595,6 +615,9 @@ int main(int argc, char** argv) {
             .bind(st->monitored_procs_rev, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, uint64_t) {
                 nv.set_menu_items(build_nav_menu_items(st));
             })
+            .bind(st->nav_menu_rev, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, uint64_t) {
+                nv.set_menu_items(build_nav_menu_items(st));
+            })
             .bind(st->perf_summary_mode, [st](ktui::RenderNavigationView& nv, int mode) {
                 const bool summary = (mode != 0);
                 nv.set_pane_display_mode(summary ? ktui::NavigationPaneDisplayMode::LeftMinimal
@@ -636,13 +659,25 @@ int main(int argc, char** argv) {
                     .is_closable(true)
                     .is_open(st->update_banner_open.get())
                     .on_action([st]() {
-                        if (st->update_stage.get() == 5 && !st->downloaded_update_path.empty()) {
+                        const int stg = st->update_stage.get();
+                        if (stg == 5 && !st->downloaded_update_path.empty()) {
                             ktm::ui::apply_downloaded_update(*st);
+                        } else if (stg == 4) {
+                            ktm::ui::cancel_update_operation(*st);
                         } else if (!st->latest_release.download_url.empty()) {
                             ktm::ui::start_download_update(st->shared_from_this(), false);
                         } else {
                             st->settings_pivot_idx.set(3);
                             st->nav_selected.set("__settings__");
+                        }
+                    })
+                    .bind(st->update_stage, [](ktui::RenderInfoBar& ib, int stg) {
+                        if (stg == 5) {
+                            ib.set_severity(ktui::InfoBarSeverity::Success);
+                        } else if (stg == 6) {
+                            ib.set_severity(ktui::InfoBarSeverity::Error);
+                        } else {
+                            ib.set_severity(ktui::InfoBarSeverity::Informational);
                         }
                     })
                     .bind(st->update_banner_title, [](ktui::RenderInfoBar& ib, const std::string& t) {

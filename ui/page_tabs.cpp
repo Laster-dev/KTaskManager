@@ -1494,6 +1494,71 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                     .bind_two_way(state.default_page_idx)
                 )
         );
+        {
+            static constexpr const char* kNavPageLabels[9] = {
+                "Processes",
+                "Performance",
+                "App history",
+                "Startup apps",
+                "Users",
+                "Details",
+                "Services",
+                "Connections",
+                "File lock inspector"
+            };
+            static constexpr const char* kNavPageIds[9] = {
+                "processes",
+                "performance",
+                "app_history",
+                "startup",
+                "users",
+                "details",
+                "services",
+                "connections",
+                "file_lock"
+            };
+            std::vector<ktui::WidgetPtr> nav_items;
+            nav_items.reserve(9);
+            for (int i = 0; i < 9; ++i) {
+                const bool is_last_visible = state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
+                nav_items.push_back(
+                    ktui::SettingsCard(KTMT(kNavPageLabels[i]))
+                        .child(
+                            ktui::ToggleSwitch()
+                                .checked(state.nav_page_visible[i].get())
+                                .disabled(is_last_visible)
+                                .on_change([&state, i](bool on) {
+                                    if (!on && visible_nav_page_count(state) == 0) {
+                                        state.nav_page_visible[i].set(true);
+                                        return;
+                                    }
+                                    if (!on) {
+                                        const int fallback_idx = first_visible_nav_page_idx(state);
+                                        if (state.default_page_idx.get() == i) {
+                                            state.default_page_idx.set(fallback_idx);
+                                        }
+                                        if (state.last_real_nav_id == kNavPageIds[i]) {
+                                            state.last_real_nav_id = kNavPageIds[fallback_idx];
+                                        }
+                                    }
+                                    state.nav_menu_rev.set(state.nav_menu_rev.get() + 1);
+                                    save_ui_config(state);
+                                })
+                                .bind(state.nav_menu_rev, [&state, i](ktui::RenderToggleSwitch& sw, uint64_t) {
+                                    const bool only_one = state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
+                                    sw.set_disabled(only_one);
+                                })
+                                .bind_two_way(state.nav_page_visible[i])
+                        )
+                );
+            }
+            cards.push_back(
+                ktui::SettingsExpander(KTMT("Sidebar navigation pages"))
+                    .description(KTMT("Choose which pages appear in the left navigation menu (keep at least one)"))
+                    .expanded(false)
+                    .items(std::move(nav_items))
+            );
+        }
         cards.push_back(
             ktui::SettingsCard(KTMT("Real-time update speed"))
                 .description(KTMT("Control the kernel sampling rate (press Space to pause/resume quickly)"))
@@ -1784,8 +1849,12 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .bind(state.update_progress, [](ktui::RenderProgressBar& pb, float v) {
                             pb.set_value(v);
                         })
-                        .bind(state.update_stage, [](ktui::RenderProgressBar& pb, int stage) {
-                            pb.set_indeterminate(stage == 1);
+                        .bind(state.update_stage, [&state](ktui::RenderProgressBar& pb, int stage) {
+                            pb.set_indeterminate(stage == 1 || (stage == 4 && state.update_progress_indeterminate.get()));
+                        })
+                        .bind(state.update_progress_indeterminate, [&state](ktui::RenderProgressBar& pb, bool indet) {
+                            const int stage = state.update_stage.get();
+                            pb.set_indeterminate(stage == 1 || (stage == 4 && indet));
                         })
                 }
                 .padding(0.0f, 4.0f)
@@ -1793,6 +1862,33 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
             .visible(state.update_stage.get() == 1 || state.update_stage.get() == 4)
             .bind(state.update_stage, [](ktui::RenderVisibility& v, int stage) {
                 v.set_visible(stage == 1 || stage == 4);
+            })
+        );
+
+        // Release notes card shown when a new version is available, downloading, or ready to install
+        cards.push_back(
+            ktui::Visibility {
+                ktui::SettingsExpander(KTMT("Release notes"))
+                    .description(state.latest_release.tag_name.empty()
+                                     ? std::string(KTMT("What's new in the latest release"))
+                                     : (state.latest_release.tag_name + " — " + KTMT("What's new in the latest release")))
+                    .expanded(true)
+                    .items({
+                        ktui::Box {
+                            ktui::Text(state.update_release_notes.get().empty()
+                                           ? KTMT("No release notes provided")
+                                           : state.update_release_notes.get())
+                                .overflow(ktui::TextOverflow::Wrap)
+                                .bind(state.update_release_notes, [](ktui::RenderText& txt, const std::string& notes) {
+                                    txt.set_text(notes.empty() ? KTMT("No release notes provided") : notes);
+                                })
+                        }
+                        .padding(12.0f, 10.0f)
+                    })
+            }
+            .visible(state.update_stage.get() == 3 || state.update_stage.get() == 4 || state.update_stage.get() == 5)
+            .bind(state.update_stage, [](ktui::RenderVisibility& v, int stage) {
+                v.set_visible(stage == 3 || stage == 4 || stage == 5);
             })
         );
 

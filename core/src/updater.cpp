@@ -443,7 +443,31 @@ bool extract_json_string(const std::string& json, const char* key, std::string& 
                 case 'r':  res.push_back('\r'); break;
                 case 't':  res.push_back('\t'); break;
                 case 'u':
-                    if (i + 4 <= end_pos) i += 4;
+                    if (i + 4 <= end_pos) {
+                        uint32_t cp = 0;
+                        bool hex_ok = true;
+                        for (int k = 0; k < 4; ++k) {
+                            const char hc = json[i + k];
+                            cp <<= 4;
+                            if (hc >= '0' && hc <= '9') cp |= static_cast<uint32_t>(hc - '0');
+                            else if (hc >= 'a' && hc <= 'f') cp |= static_cast<uint32_t>(hc - 'a' + 10);
+                            else if (hc >= 'A' && hc <= 'F') cp |= static_cast<uint32_t>(hc - 'A' + 10);
+                            else { hex_ok = false; break; }
+                        }
+                        i += 4;
+                        if (hex_ok && cp > 0) {
+                            if (cp < 0x80u) {
+                                res.push_back(static_cast<char>(cp));
+                            } else if (cp < 0x800u) {
+                                res.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                                res.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                            } else {
+                                res.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                                res.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                                res.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                            }
+                        }
+                    }
                     break;
                 default:
                     res.push_back(esc);
@@ -835,6 +859,16 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
     result.ok = true;
     result.error_message.clear();
     result.has_update = is_newer_version(result.release.tag_name, result.current_version);
+    if (result.has_update && result.release.release_notes.empty()) {
+        // Best-effort enrichment of release notes / asset size / SHA-256 when mirror redirect found a new tag
+        const bool was_mirror = result.used_mirror;
+        UpdateReleaseInfo saved = result.release;
+        if (!try_github_api()) {
+            result.release = std::move(saved);
+            result.error_message.clear();
+        }
+        result.used_mirror = was_mirror;
+    }
     return result;
 }
 

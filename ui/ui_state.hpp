@@ -5,6 +5,7 @@
 #include "ktm/process_etw_monitor.hpp"
 #include "ktm/updater.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -135,6 +136,8 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<int> update_stage{0};
     ktui::State<std::string> update_status_text{""};
     ktui::State<float> update_progress{0.0f};
+    ktui::State<bool> update_progress_indeterminate{false};
+    ktui::State<std::string> update_release_notes{""};
     ktui::State<bool> update_banner_open{false};
     ktui::State<std::string> update_banner_title{""};
     ktui::State<std::string> update_banner_message{""};
@@ -157,6 +160,12 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<int> language_idx{0};     // 0=跟随系统, 1..8 具体语言
     std::function<void()> rebuild_ui;     // 语言切换后重建整个界面（由 main 注入）
     ktui::State<int> default_page_idx{0};
+    std::array<ktui::State<bool>, 9> nav_page_visible{
+        ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true},
+        ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true},
+        ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true}
+    };
+    ktui::State<uint64_t> nav_menu_rev{0};
     ktui::State<int> font_family_idx{0};   // 0=系统默认, >0=system_fonts 索引+1
     std::string active_font_family;        // 延迟枚举系统字体前保存当前生效字体族
     ktui::State<double> font_size{13.0};
@@ -387,6 +396,9 @@ void stop_monitoring_process(UiAppState& state, uint32_t pid);
 bool is_process_monitored(const UiAppState& state, uint32_t pid) noexcept;
 void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap);
 ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid);
+
+int visible_nav_page_count(const UiAppState& state) noexcept;
+int first_visible_nav_page_idx(const UiAppState& state) noexcept;
 
 // Page builders
 ktui::WidgetPtr build_processes_page(UiAppState& state);

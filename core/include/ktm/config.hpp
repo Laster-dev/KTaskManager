@@ -20,6 +20,7 @@ struct AppConfig {
     int language_idx = 0;         // 0=跟随系统, 1=English, 2=简体中文, 3=繁體中文, 4=日本語, 5=한국어, 6=Français, 7=Deutsch, 8=Español
     std::string default_page = "processes";
     bool nav_pane_open = false;   // 侧边栏默认闭合
+    std::vector<std::string> hidden_nav_pages;
 
     bool always_on_top = false;
     bool minimize_to_tray = false;

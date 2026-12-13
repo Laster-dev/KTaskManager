@@ -81,6 +81,31 @@ std::vector<float> parse_floats(const std::string& s) {
     return out;
 }
 
+std::string serialize_strings(const std::vector<std::string>& v) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i > 0) out += ',';
+        out += v[i];
+    }
+    return out;
+}
+
+std::vector<std::string> parse_strings(const std::string& s) {
+    std::vector<std::string> out;
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t comma = s.find(',', pos);
+        std::string tok = (comma == std::string::npos) ? s.substr(pos) : s.substr(pos, comma - pos);
+        tok = trim_copy(tok);
+        if (!tok.empty()) {
+            out.push_back(std::move(tok));
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return out;
+}
+
 bool ensure_parent_dir(const std::wstring& file_path) {
     const size_t slash = file_path.find_last_of(L"\\/");
     if (slash == std::wstring::npos || slash == 0) return true;
@@ -200,6 +225,7 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.language_idx = std::clamp(get_int("language_idx", cfg.language_idx), 0, 8);
     cfg.default_page = get_str("default_page", cfg.default_page);
     cfg.nav_pane_open = get_bool("nav_pane_open", cfg.nav_pane_open);
+    if (auto it = kv.find("hidden_nav_pages"); it != kv.end()) cfg.hidden_nav_pages = parse_strings(it->second);
 
     cfg.always_on_top = get_bool("always_on_top", cfg.always_on_top);
     cfg.minimize_to_tray = get_bool("minimize_to_tray", cfg.minimize_to_tray);
@@ -285,6 +311,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("language_idx", std::to_string(cfg.language_idx));
     put("default_page", cfg.default_page);
     put("nav_pane_open", cfg.nav_pane_open ? "1" : "0");
+    if (!cfg.hidden_nav_pages.empty()) put("hidden_nav_pages", serialize_strings(cfg.hidden_nav_pages));
 
     put("always_on_top", cfg.always_on_top ? "1" : "0");
     put("minimize_to_tray", cfg.minimize_to_tray ? "1" : "0");
