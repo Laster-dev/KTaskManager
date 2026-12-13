@@ -8366,6 +8366,12 @@ private:
 
 namespace ktui {
 
+#if !defined(_WIN32)
+SystemAccentPalette query_system_accent_palette() noexcept {
+    return SystemAccentPalette{};
+}
+#endif
+
 // ==================== HeadlessDispatcher ====================
 
 void HeadlessDispatcher::post_task(Fn<void()> task) {
@@ -8695,6 +8701,7 @@ private:
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <atomic>
 #include <vector>
 
 namespace ktui {
@@ -8911,6 +8918,7 @@ private:
     DefaultFontResolver m_font_resolver;
     Fn<void(const PlatformEvent&)> m_event_callback;
     std::vector<std::pair<HWND, Win32Window*>> m_window_map;
+    std::atomic<HWND> m_primary_hwnd{nullptr};
     HANDLE m_wait_timer = nullptr;
     DWORD m_ui_thread_id = 0;
     bool m_class_registered = false;
@@ -18944,12 +18952,6 @@ std::unique_ptr<Window> Window::open_os_popup(Rect local_rect, std::shared_ptr<R
     if (!m_platform_window || !content) return nullptr;
     void* owner_handle = m_platform_window->get_native_handle();
     if (!owner_handle) return nullptr; // 无头模式自动回退主窗口内 Overlay
-#if defined(_WIN32)
-    // 若所属主窗口当前不在前台（如从托盘右键弹出菜单），不绑定 Owner，避免 Win32 自动把背景主窗口拉到前面
-    if (::GetForegroundWindow() != static_cast<HWND>(owner_handle)) {
-        owner_handle = nullptr;
-    }
-#endif
     auto& backend = Application::instance().backend();
     if (!backend.supports_os_popup()) return nullptr;
 
@@ -76695,13 +76697,18 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
 
     std::wstring wtitle = utf8_to_wstring(m_title);
 
+    HWND owner_hwnd = static_cast<HWND>(desc.parent_handle);
+    if (desc.type == WindowType::Popup && owner_hwnd && ::GetForegroundWindow() != owner_hwnd) {
+        owner_hwnd = nullptr;
+    }
+
     m_hwnd = CreateWindowExW(
         ex_style,
         kWin32ClassName,
         wtitle.c_str(),
         style,
         x, y, w, h,
-        static_cast<HWND>(desc.parent_handle),
+        owner_hwnd,
         nullptr,
         m_hinstance,
         this
@@ -77760,6 +77767,26 @@ LRESULT Win32Window::handle_message(UINT msg, WPARAM wparam, LPARAM lparam) {
             }
             break;
         }
+        case WM_DISPLAYCHANGE: {
+            HDC hdc = GetDC(m_hwnd);
+            if (hdc) {
+                const uint32_t hz = static_cast<uint32_t>(GetDeviceCaps(hdc, VREFRESH));
+                if (hz > 1) m_refresh_rate = hz;
+                ReleaseDC(m_hwnd, hdc);
+            }
+            if (!IsIconic(m_hwnd) && m_on_paint) {
+                m_on_paint();
+            }
+            break;
+        }
+        case WM_POWERBROADCAST: {
+            if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+                if (!IsIconic(m_hwnd) && m_on_paint) {
+                    m_on_paint();
+                }
+            }
+            break;
+        }
         case WM_GETOBJECT: {
             LRESULT uia_res = 0;
             if (m_uia_host.handle_get_object(wparam, lparam, uia_res)) {
@@ -78127,6 +78154,9 @@ std::unique_ptr<IPlatformWindow> Win32Backend::create_window(const WindowDesc& d
         bool found_w = false;
         for (auto& kv : m_window_map) { if (kv.first == win->hwnd()) { kv.second = win.get(); found_w = true; break; } }
         if (!found_w) m_window_map.emplace_back(win->hwnd(), win.get());
+        if (m_primary_hwnd.load(std::memory_order_relaxed) == nullptr) {
+            m_primary_hwnd.store(win->hwnd(), std::memory_order_release);
+        }
     }
     return win;
 }
@@ -78134,6 +78164,10 @@ std::unique_ptr<IPlatformWindow> Win32Backend::create_window(const WindowDesc& d
 void Win32Backend::unregister_window(HWND hwnd) {
     if (!hwnd) return;
     std::erase_if(m_window_map, [hwnd](const auto& kv) { return kv.first == hwnd; });
+    if (m_primary_hwnd.load(std::memory_order_relaxed) == hwnd) {
+        m_primary_hwnd.store(m_window_map.empty() ? nullptr : m_window_map.front().first,
+                             std::memory_order_release);
+    }
 }
 
 void Win32Backend::poll_events() {
@@ -78180,22 +78214,30 @@ void Win32Backend::wait_events(uint32_t timeout_ms) {
         DispatchMessageW(&msg);
         poll_events();
     } else {
-        // 帧间隔休眠期间忽略纯 WM_MOUSEMOVE 唤醒（按键/点击/滚轮/系统消息仍 0 延迟立即唤醒），
-        // 避免 500~1000Hz 高回报率鼠标在一帧内反复打断休眠执行数十次无效全树 HitTest！
-        constexpr DWORD kWakeMaskNoMove = QS_ALLINPUT & ~QS_MOUSEMOVE;
+        // 仅在短帧间隔休眠（<=20ms）期间忽略纯 WM_MOUSEMOVE 唤醒（避免高回报率鼠标每帧反复打断）；
+        // 长超时休眠（如光标闪烁 530ms）保留 QS_MOUSEMOVE，确保鼠标移动立即响应。
+        const DWORD wake_mask = (timeout_ms <= 20u) ? (QS_ALLINPUT & ~QS_MOUSEMOVE) : QS_ALLINPUT;
+        bool waited = false;
         if (m_wait_timer) {
             LARGE_INTEGER due_time{};
             due_time.QuadPart = -static_cast<LONGLONG>(timeout_ms) * 10000LL;
-            SetWaitableTimer(m_wait_timer, &due_time, 0, nullptr, nullptr, FALSE);
-            MsgWaitForMultipleObjectsEx(1, &m_wait_timer, INFINITE, kWakeMaskNoMove, MWMO_INPUTAVAILABLE);
-        } else {
-            MsgWaitForMultipleObjectsEx(0, nullptr, timeout_ms, kWakeMaskNoMove, MWMO_INPUTAVAILABLE);
+            if (SetWaitableTimer(m_wait_timer, &due_time, 0, nullptr, nullptr, FALSE)) {
+                MsgWaitForMultipleObjectsEx(1, &m_wait_timer, INFINITE, wake_mask, MWMO_INPUTAVAILABLE);
+                waited = true;
+            }
+        }
+        if (!waited) {
+            MsgWaitForMultipleObjectsEx(0, nullptr, timeout_ms, wake_mask, MWMO_INPUTAVAILABLE);
         }
         poll_events();
     }
 }
 
 void Win32Backend::wake() {
+    HWND hwnd = m_primary_hwnd.load(std::memory_order_acquire);
+    if (hwnd && PostMessageW(hwnd, WM_APP + 1, 0, 0)) {
+        return;
+    }
     if (m_ui_thread_id != 0) {
         PostThreadMessageW(m_ui_thread_id, WM_NULL, 0, 0);
     }
@@ -82828,7 +82870,7 @@ void D3D12Device::wait_fence(uint64_t value) {
             if (!throw_if_failed(m_fence->SetEventOnCompletion(value, m_fence_event), "SetEventOnCompletion failed")) {
                 return;
             }
-            const DWORD wait_res = WaitForSingleObject(m_fence_event, 5000);
+            const DWORD wait_res = WaitForSingleObject(m_fence_event, 2000);
             if (wait_res != WAIT_OBJECT_0) {
                 const HRESULT removed = m_device ? m_device->GetDeviceRemovedReason() : E_FAIL;
                 KT_LOG_ERR("D3D12: wait_fence timeout/error (res=%lu, removed=0x%08lX)",

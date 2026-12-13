@@ -10340,6 +10340,8 @@ private:
 // ===== BEGIN KTUI/include/ktui/core/light_mutex.hpp =====
 
 #include <atomic>
+#include <cstdint>
+#include <thread>
 
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
 #include <immintrin.h>
@@ -10355,13 +10357,24 @@ public:
     LightMutex& operator=(const LightMutex&) = delete;
 
     void lock() noexcept {
+        uint32_t spin = 0;
         while (m_flag.test_and_set(std::memory_order_acquire)) {
 #if defined(__cpp_lib_atomic_flag_test)
             while (m_flag.test(std::memory_order_relaxed)) {
-                cpu_relax();
+                if (spin < 64u) {
+                    cpu_relax();
+                    ++spin;
+                } else {
+                    std::this_thread::yield();
+                }
             }
 #else
-            cpu_relax();
+            if (spin < 64u) {
+                cpu_relax();
+                ++spin;
+            } else {
+                std::this_thread::yield();
+            }
 #endif
         }
     }
