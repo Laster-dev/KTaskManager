@@ -47998,7 +47998,10 @@ void RenderSettingsExpander::set_item_boxes(std::vector<std::shared_ptr<RenderBo
     }
     m_item_boxes = std::move(boxes);
     for (auto& it : m_item_boxes) {
-        if (it) append_child(it.get());
+        if (it) {
+            it->set_nested_in_expander(true);
+            append_child(it.get());
+        }
     }
     mark_needs_layout();
 }

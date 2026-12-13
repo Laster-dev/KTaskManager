@@ -9752,6 +9752,8 @@ public:
         return -1.0f;
     }
 
+    virtual void set_nested_in_expander(bool) noexcept {}
+
     // ==================== 命中测试 (Hit Testing, 对齐 Flutter HitTestBehavior) ====================
     [[nodiscard]] virtual HitTestBehavior get_hit_test_behavior() const noexcept {
         return hit_test_behavior;
@@ -50460,6 +50462,10 @@ public:
             m_data.is_nested = nested;
             mark_needs_layout();
         }
+    }
+
+    void set_nested_in_expander(bool nested) noexcept override {
+        set_nested(nested);
     }
 
     void perform_layout() override;
