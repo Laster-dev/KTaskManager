@@ -29741,6 +29741,7 @@ struct TextBoxData {
     bool accepts_return{false};
     bool text_wrapping{false};
     bool show_reveal_button{false};   // 密码模式下是否显示右侧显示/隐藏明文眼睛按钮
+    bool show_clear_button{false};    // 非空时是否在右侧显示清空按钮 (×)
     float font_size{13.0f};
 
     Fn<void(const std::string&)> on_change{nullptr};
@@ -31950,7 +31951,8 @@ public:
         if (m_size.x <= 1.0f) return 0.0f;
         auto style = resolve_current_style();
         const float reveal_btn_w = (m_data.is_password && m_data.show_reveal_button) ? 22.0f : 0.0f;
-        const float avail_w = std::max(10.0f, m_size.x - style.padding.horizontal() - reveal_btn_w);
+        const float clear_btn_w = (m_data.show_clear_button && !m_data.text.empty() && !m_data.is_read_only) ? 22.0f : 0.0f;
+        const float avail_w = std::max(10.0f, m_size.x - style.padding.horizontal() - reveal_btn_w - clear_btn_w);
         const std::string display_text = composed_display_text();
         return std::max(0.0f, TextMeasure::measure_width(display_text, style.font_size) - avail_w + 12.0f);
     }
@@ -32138,6 +32140,7 @@ public:
     void set_custom_padding(EdgeInsets pad) { m_custom_padding = (pad.left >= 0.0f) ? std::optional<EdgeInsets>(pad) : std::nullopt; mark_needs_layout(); }
     void set_custom_font_size(float fs) { m_custom_font_size = (fs > 0.0f) ? std::optional<float>(fs) : std::nullopt; mark_needs_layout(); }
     void set_show_reveal_button(bool show) { m_data.show_reveal_button = show; mark_needs_paint(); }
+    void set_show_clear_button(bool show) { m_data.show_clear_button = show; mark_needs_paint(); }
     void set_on_change(Fn<void(const std::string&)> cb) { m_data.on_change = std::move(cb); }
     void set_preferred_width(float w) { m_preferred_width = std::max(40.0f, w); mark_needs_layout(); }
     void set_ghost_suffix(std::string suffix) { if (m_ghost_suffix != suffix) { m_ghost_suffix = std::move(suffix); mark_needs_paint(); } }
@@ -32262,6 +32265,7 @@ struct TextBoxProps {
     bool is_read_only{false};
     bool disabled{false};
     bool show_reveal_button{false};
+    bool show_clear_button{false};
     bool smooth_caret{true};
     bool inset_shadow{false};
 
@@ -32296,6 +32300,7 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(TextBox, m_props.is_read_only, read_only, bool) ///< 是否设为只读状态
     KTUI_FLUENT_PROP_NOEXCEPT(TextBox, m_props.disabled, disabled, bool) ///< 是否禁用控件（禁用后不响应输入并降低对比度）
     KTUI_FLUENT_PROP_NOEXCEPT(TextBox, m_props.show_reveal_button, show_reveal_button, bool) ///< 密码模式下是否显示查看明文按钮
+    KTUI_FLUENT_PROP_NOEXCEPT(TextBox, m_props.show_clear_button, show_clear_button, bool) ///< 非空时是否在右侧显示一键清空 (×) 按钮
     KTUI_FLUENT_PROP_NOEXCEPT(TextBox, m_props.smooth_caret, smooth_caret, bool) ///< 是否启用二阶弹簧平滑移动输入光标
     KTUI_FLUENT_PROP_NOEXCEPT(TextBox, m_props.inset_shadow, inset_shadow, bool) ///< 是否启用凹槽内阴影质感
     KTUI_FLUENT_PROP(TextBox, m_props.on_change, on_change, Fn<void(const std::string&)>) ///< 值或选中状态发生变化时触发的回调
@@ -32422,6 +32427,7 @@ private:
         node->set_read_only(m_desc.is_read_only);
         node->set_disabled(m_desc.disabled);
         node->set_show_reveal_button(m_desc.show_reveal_button);
+        node->set_show_clear_button(m_desc.show_clear_button);
         node->set_smooth_caret(m_desc.smooth_caret);
         node->set_inset_shadow(m_desc.inset_shadow);
 

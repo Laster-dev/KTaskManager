@@ -325,6 +325,7 @@ int main(int argc, char** argv) {
     auto make_search_box = [st = state.get()]() {
         return ktui::TextBox()
             .placeholder(KTMT("Type a name, publisher, or PID to search"))
+            .show_clear_button(true)
             .bind_two_way(st->search_query);
     };
     win->set_titlebar_center_widget(make_search_box());
