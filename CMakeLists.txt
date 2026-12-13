@@ -142,7 +142,6 @@ target_link_libraries(ktm_core PUBLIC
     user32
     gdi32
     dwmapi
-    wlanapi
     ws2_32
     uuid
     shlwapi
@@ -228,7 +227,6 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
             "/ENTRY:mainCRTStartup"
             "/DELAYLOAD:dbghelp.dll"
             "/DELAYLOAD:setupapi.dll"
-            "/DELAYLOAD:wlanapi.dll"
             "/DELAYLOAD:winhttp.dll"
             "/DELAYLOAD:wtsapi32.dll"
             "/DELAYLOAD:powrprof.dll"

@@ -774,6 +774,50 @@ bool parse_gpu_engine_instance(const std::string& inst, uint32_t& pid, uint64_t&
     return !eng_type.empty();
 }
 
+struct WlanApiLoader {
+    using OpenHandleFn = DWORD(WINAPI*)(DWORD, PVOID, PDWORD, PHANDLE);
+    using CloseHandleFn = DWORD(WINAPI*)(HANDLE, PVOID);
+    using EnumInterfacesFn = DWORD(WINAPI*)(HANDLE, PVOID, PWLAN_INTERFACE_INFO_LIST*);
+    using QueryInterfaceFn = DWORD(WINAPI*)(HANDLE, const GUID*, WLAN_INTF_OPCODE, PVOID, PDWORD, PVOID*, PWLAN_OPCODE_VALUE_TYPE);
+    using FreeMemoryFn = VOID(WINAPI*)(PVOID);
+
+    HMODULE mod = nullptr;
+    OpenHandleFn open_handle = nullptr;
+    CloseHandleFn close_handle = nullptr;
+    EnumInterfacesFn enum_interfaces = nullptr;
+    QueryInterfaceFn query_interface = nullptr;
+    FreeMemoryFn free_memory = nullptr;
+
+    void init() noexcept {
+        if (mod) return;
+        mod = ::LoadLibraryW(L"wlanapi.dll");
+        if (!mod) return;
+        open_handle = reinterpret_cast<OpenHandleFn>(::GetProcAddress(mod, "WlanOpenHandle"));
+        close_handle = reinterpret_cast<CloseHandleFn>(::GetProcAddress(mod, "WlanCloseHandle"));
+        enum_interfaces = reinterpret_cast<EnumInterfacesFn>(::GetProcAddress(mod, "WlanEnumInterfaces"));
+        query_interface = reinterpret_cast<QueryInterfaceFn>(::GetProcAddress(mod, "WlanQueryInterface"));
+        free_memory = reinterpret_cast<FreeMemoryFn>(::GetProcAddress(mod, "WlanFreeMemory"));
+        if (!open_handle || !close_handle || !enum_interfaces || !query_interface || !free_memory) {
+            ::FreeLibrary(mod);
+            mod = nullptr;
+            open_handle = nullptr;
+            close_handle = nullptr;
+            enum_interfaces = nullptr;
+            query_interface = nullptr;
+            free_memory = nullptr;
+        }
+    }
+
+    [[nodiscard]] bool ready() const noexcept { return mod != nullptr; }
+
+    ~WlanApiLoader() {
+        if (mod) {
+            ::FreeLibrary(mod);
+            mod = nullptr;
+        }
+    }
+};
+
 struct WlanConnectionInfo {
     std::string ssid;
     std::string phy_type;
@@ -1005,6 +1049,7 @@ struct PerformanceCollector::Impl {
     std::unordered_map<uint64_t, PrevNetBytes> prev_net_bytes;
 
     // WLAN handle for Wi-Fi SSID & signal
+    WlanApiLoader wlan_api;
     HANDLE wlan_handle = nullptr;
 
     // Cached slow-changing metadata to avoid expensive per-tick RPC / EC IOCTLs
@@ -1054,8 +1099,10 @@ struct PerformanceCollector::Impl {
 
             emi_power.init();
             battery_dev_path = discover_battery_device_path();
+            wlan_api.init();
             DWORD neg_ver = 0;
-            if (::WlanOpenHandle(2, nullptr, &neg_ver, &wlan_handle) != ERROR_SUCCESS) {
+            if (!wlan_api.ready() ||
+                wlan_api.open_handle(2, nullptr, &neg_ver, &wlan_handle) != ERROR_SUCCESS) {
                 wlan_handle = nullptr;
             }
 
@@ -1094,7 +1141,9 @@ struct PerformanceCollector::Impl {
             }
         }
         if (wlan_handle) {
-            ::WlanCloseHandle(wlan_handle, nullptr);
+            if (wlan_api.close_handle) {
+                wlan_api.close_handle(wlan_handle, nullptr);
+            }
             wlan_handle = nullptr;
         }
     }
@@ -1728,10 +1777,10 @@ struct PerformanceCollector::Impl {
 
     std::unordered_map<std::string, WlanConnectionInfo> query_wlan_info() {
         std::unordered_map<std::string, WlanConnectionInfo> out;
-        if (!wlan_handle) return out;
+        if (!wlan_handle || !wlan_api.ready()) return out;
 
         PWLAN_INTERFACE_INFO_LIST if_list = nullptr;
-        if (::WlanEnumInterfaces(wlan_handle, nullptr, &if_list) != ERROR_SUCCESS || !if_list) {
+        if (wlan_api.enum_interfaces(wlan_handle, nullptr, &if_list) != ERROR_SUCCESS || !if_list) {
             return out;
         }
         for (DWORD i = 0; i < if_list->dwNumberOfItems; ++i) {
@@ -1739,8 +1788,8 @@ struct PerformanceCollector::Impl {
             if (iface.isState != wlan_interface_state_connected) continue;
             DWORD data_size = 0;
             PWLAN_CONNECTION_ATTRIBUTES conn = nullptr;
-            if (::WlanQueryInterface(wlan_handle, &iface.InterfaceGuid, wlan_intf_opcode_current_connection,
-                                     nullptr, &data_size, reinterpret_cast<PVOID*>(&conn), nullptr) == ERROR_SUCCESS &&
+            if (wlan_api.query_interface(wlan_handle, &iface.InterfaceGuid, wlan_intf_opcode_current_connection,
+                                         nullptr, &data_size, reinterpret_cast<PVOID*>(&conn), nullptr) == ERROR_SUCCESS &&
                 conn) {
                 WlanConnectionInfo info;
                 const auto& ssid = conn->wlanAssociationAttributes.dot11Ssid;
@@ -1760,10 +1809,10 @@ struct PerformanceCollector::Impl {
                     default: info.phy_type = "Wi-Fi"; break;
                 }
                 out.emplace(guid_to_key(iface.InterfaceGuid), std::move(info));
-                ::WlanFreeMemory(conn);
+                wlan_api.free_memory(conn);
             }
         }
-        ::WlanFreeMemory(if_list);
+        wlan_api.free_memory(if_list);
         return out;
     }
 

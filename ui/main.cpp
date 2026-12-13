@@ -13,9 +13,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <string>
 #include <thread>
+#include <dbghelp.h>
 #include <objbase.h>
 
 namespace {
@@ -120,9 +122,117 @@ auto make_svg_icon_painter(const char* svg_xml) {
     };
 }
 
+std::wstring build_crash_path(const wchar_t* filename) noexcept {
+    wchar_t dir[MAX_PATH]{};
+    DWORD n = ::GetModuleFileNameW(nullptr, dir, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        wchar_t* slash = std::wcsrchr(dir, L'\\');
+        if (slash) *(slash + 1) = L'\0';
+        std::wstring p = std::wstring(dir) + filename;
+        HANDLE probe = ::CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (probe != INVALID_HANDLE_VALUE) {
+            ::CloseHandle(probe);
+            ::DeleteFileW(p.c_str());
+            return p;
+        }
+    }
+    wchar_t local[MAX_PATH]{};
+    DWORD ln = ::GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (ln > 0 && ln < MAX_PATH) {
+        std::wstring folder = std::wstring(local) + L"\\KTaskManager";
+        ::CreateDirectoryW(folder.c_str(), nullptr);
+        return folder + L"\\" + filename;
+    }
+    return filename;
+}
+
+void write_crash_artifacts(EXCEPTION_POINTERS* ep, const char* reason) noexcept {
+    static std::atomic<bool> s_written{false};
+    if (s_written.exchange(true, std::memory_order_acq_rel)) return;
+
+    const std::wstring log_path = build_crash_path(L"ktaskmgr_crash.txt");
+    const std::wstring dmp_path = build_crash_path(L"ktaskmgr_crash.dmp");
+
+    if (FILE* f = ::_wfopen(log_path.c_str(), L"w")) {
+        std::fprintf(f, "Reason: %s\n", reason ? reason : "UnhandledException");
+        std::fprintf(f, "PID: %lu  TID: %lu\n",
+                     static_cast<unsigned long>(::GetCurrentProcessId()),
+                     static_cast<unsigned long>(::GetCurrentThreadId()));
+        using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOEXW*);
+        if (HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll")) {
+            if (auto fn = reinterpret_cast<RtlGetVersionFn>(::GetProcAddress(ntdll, "RtlGetVersion"))) {
+                OSVERSIONINFOEXW osv{};
+                osv.dwOSVersionInfoSize = sizeof(osv);
+                if (fn(&osv) == 0) {
+                    std::fprintf(f, "OS: %lu.%lu.%lu (ProductType=%u)\n",
+                                 static_cast<unsigned long>(osv.dwMajorVersion),
+                                 static_cast<unsigned long>(osv.dwMinorVersion),
+                                 static_cast<unsigned long>(osv.dwBuildNumber),
+                                 static_cast<unsigned>(osv.wProductType));
+                }
+            }
+        }
+        if (ep && ep->ExceptionRecord) {
+            const auto* er = ep->ExceptionRecord;
+            std::fprintf(f, "ExceptionCode: 0x%08lX\n", static_cast<unsigned long>(er->ExceptionCode));
+            std::fprintf(f, "ExceptionAddress: 0x%p\n", er->ExceptionAddress);
+            HMODULE mod = nullptr;
+            if (::GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    static_cast<LPCWSTR>(er->ExceptionAddress), &mod) && mod) {
+                wchar_t mod_name[MAX_PATH]{};
+                ::GetModuleFileNameW(mod, mod_name, MAX_PATH);
+                const auto offset = reinterpret_cast<uintptr_t>(er->ExceptionAddress) -
+                                    reinterpret_cast<uintptr_t>(mod);
+                std::fprintf(f, "Module: %ls + 0x%llX\n",
+                             mod_name, static_cast<unsigned long long>(offset));
+            }
+        }
+        std::fclose(f);
+    }
+
+    if (HMODULE dbghelp = ::LoadLibraryW(L"dbghelp.dll")) {
+        using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
+                                                 PMINIDUMP_EXCEPTION_INFORMATION,
+                                                 PMINIDUMP_USER_STREAM_INFORMATION,
+                                                 PMINIDUMP_CALLBACK_INFORMATION);
+        if (auto fn = reinterpret_cast<MiniDumpWriteDumpFn>(::GetProcAddress(dbghelp, "MiniDumpWriteDump"))) {
+            HANDLE hf = ::CreateFileW(dmp_path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hf != INVALID_HANDLE_VALUE) {
+                MINIDUMP_EXCEPTION_INFORMATION mei{};
+                mei.ThreadId = ::GetCurrentThreadId();
+                mei.ExceptionPointers = ep;
+                mei.ClientPointers = FALSE;
+                fn(::GetCurrentProcess(), ::GetCurrentProcessId(), hf,
+                   static_cast<MINIDUMP_TYPE>(MiniDumpWithDataSegs | MiniDumpWithThreadInfo),
+                   ep ? &mei : nullptr, nullptr, nullptr);
+                ::CloseHandle(hf);
+            }
+        }
+        ::FreeLibrary(dbghelp);
+    }
+}
+
+LONG WINAPI ktm_unhandled_exception_filter(EXCEPTION_POINTERS* ep) {
+    write_crash_artifacts(ep, "UnhandledSEHException");
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void ktm_terminate_handler() {
+    write_crash_artifacts(nullptr, "std::terminate");
+    std::abort();
+}
+
+void install_crash_handler() noexcept {
+    ::SetUnhandledExceptionFilter(ktm_unhandled_exception_filter);
+    std::set_terminate(ktm_terminate_handler);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    install_crash_handler();
     // Handle self-update helper (`--apply-update`) or post-update cleanup (`--cleanup-update`).
     if (ktm::Updater::handle_update_cli(argc, argv)) {
         return 0;
