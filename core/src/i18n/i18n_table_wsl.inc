@@ -35,3 +35,5 @@
 {"Standby:", {"备用 (Standby):", "待命 (Standby):", "スタンバイ:", "대기:", "En veille:", "Standby:", "En espera:"}},
 {"Modified:", {"已修改 (Modified):", "已修改 (Modified):", "変更済み:", "수정됨:", "Modifiée:", "Geändert:", "Modificada:"}},
 {"Free:", {"空闲 (Free):", "可用 (Free):", "空き:", "여유:", "Libre:", "Frei:", "Libre:"}},
+{"Standby", {"备用 (Standby)", "待命 (Standby)", "スタンバイ", "대기", "En veille", "Standby", "En espera"}},
+{"Free", {"空闲 (Free)", "可用 (Free)", "空き", "여유", "Libre", "Frei", "Libre"}},
