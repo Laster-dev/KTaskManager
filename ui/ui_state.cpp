@@ -332,13 +332,53 @@ void RealIconDataGridStyle::paint(
 
     const float row_h = (config.row_height > 0.0f) ? config.row_height : 30.0f;
     const float scroll_y = state.scroll ? state.scroll->offset() : 0.0f;
+    const float round_scroll_y = state.scroll ? std::round(scroll_y) : 0.0f;
+
+    float icons_clip_top = body_vp.min_y;
+    if (round_scroll_y > 0.5f && state.row_visuals && !state.order.empty()) {
+        const bool has_tops = (state.row_tops && state.row_tops->size() == state.order.size() + 1);
+        int sticky_vi = -1;
+        int next_vi = -1;
+        for (size_t vi = 0; vi < state.order.size(); ++vi) {
+            const size_t o = state.order[vi];
+            if (o >= state.row_visuals->size() || !(*state.row_visuals)[o].is_group_header) continue;
+            const float y0 = has_tops ? (*state.row_tops)[vi] : (static_cast<float>(vi) * row_h);
+            if (std::round(y0) < round_scroll_y) {
+                sticky_vi = static_cast<int>(vi);
+            } else {
+                next_vi = static_cast<int>(vi);
+                break;
+            }
+        }
+        if (sticky_vi >= 0) {
+            const size_t s_orig = state.order[static_cast<size_t>(sticky_vi)];
+            const ktui::DataGridRowVisual& srv = (*state.row_visuals)[s_orig];
+            if (srv.has_children && srv.expand_anim > 0.01f) {
+                float sticky_y = body_vp.min_y;
+                if (next_vi >= 0) {
+                    const float next_y0 = has_tops ? (*state.row_tops)[static_cast<size_t>(next_vi)] : (static_cast<float>(next_vi) * row_h);
+                    const float next_ry = body_vp.min_y + std::round(next_y0) - round_scroll_y;
+                    if (next_ry < body_vp.min_y + row_h) {
+                        sticky_y = next_ry - row_h;
+                    }
+                }
+                icons_clip_top = std::max(body_vp.min_y, sticky_y + row_h);
+            }
+        }
+    }
+
+    const ktui::Rect icons_vp = ktui::Rect::from_xywh(
+        body_vp.min_x,
+        icons_clip_top,
+        body_vp.width(),
+        std::max(0.0f, body_vp.max_y - icons_clip_top));
 
     if (state.scroll) {
         ktui::ScrollableController::push_feathered_clip_2d(
-            ctx, body_vp, 4.0f, state.scroll->physics(), state.scroll_x, state.max_scroll_x,
+            ctx, icons_vp, 4.0f, state.scroll->physics(), state.scroll_x, state.max_scroll_x,
             config.edge_feather, config.feather_size);
     } else {
-        ctx.push_clip(body_vp);
+        ctx.push_clip(icons_vp);
     }
 
     const size_t vis_count = state.order.size();

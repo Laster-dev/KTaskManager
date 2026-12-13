@@ -887,14 +887,36 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
 
     std::vector<ktui::DataGridRow> roots;
     auto add_category = [&](const char* cat_id, const std::string& label,
+                            ktui::Color accent,
                             const std::vector<const ktm::ProcessGroup*>& list) {
         if (list.empty()) return;
         const bool cat_expanded = (state.collapsed_categories.count(cat_id) == 0);
-        std::vector<std::string> hdr_cells(active_cols.size(), "");
-        hdr_cells[0] = label + " (" + std::to_string(list.size()) + ")";
+
+        ktm::ProcessGroup cat_sum;
+        cat_sum.name = label;
+        for (const auto* g : list) {
+            cat_sum.cpu_percent += g->cpu_percent;
+            cat_sum.memory_bytes += g->memory_bytes;
+            cat_sum.disk_bytes_per_sec += g->disk_bytes_per_sec;
+            cat_sum.network_bytes_per_sec += g->network_bytes_per_sec;
+            cat_sum.gpu_percent += g->gpu_percent;
+        }
+        std::vector<std::string> hdr_cells;
+        std::vector<ktui::DataGridCellMeta> hdr_metas;
+        build_group_cells(&cat_sum, nullptr, label, snap, active_cols, hdr_cells, hdr_metas);
+        for (size_t ci = 0; ci < active_cols.size() && ci < hdr_cells.size(); ++ci) {
+            const ProcColId cid = kProcCols[active_cols[ci]].id;
+            if (cid != ProcColId::Name && cid != ProcColId::Cpu && cid != ProcColId::Memory &&
+                cid != ProcColId::Disk && cid != ProcColId::Network && cid != ProcColId::Gpu) {
+                hdr_cells[ci].clear();
+            }
+        }
+
         ktui::DataGridRow cat(std::move(hdr_cells));
         cat.id(cat_id);
         cat.is_group_header(true);
+        cat.group_badge(std::to_string(list.size()));
+        cat.group_accent(accent);
         cat.is_expanded(cat_expanded);
         state.proc_row_pids.push_back(0);
 
@@ -907,9 +929,9 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         roots.push_back(std::move(cat));
     };
 
-    add_category("cat:apps", KTMT("Apps"), apps);
-    add_category("cat:bg", KTMT("Background processes"), bg);
-    add_category("cat:win", KTMT("Windows processes"), win_procs);
+    add_category("cat:apps", KTMT("Apps"), ktui::Color{0, 0, 0, 0}, apps);
+    add_category("cat:bg", KTMT("Background processes"), ktui::Color{0.58f, 0.64f, 0.72f, 1.0f}, bg);
+    add_category("cat:win", KTMT("Windows processes"), ktui::Color{0.96f, 0.62f, 0.04f, 1.0f}, win_procs);
 
     return roots;
 }

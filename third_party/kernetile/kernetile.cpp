@@ -31672,13 +31672,15 @@ void RenderDataGrid::flatten_tree_rows(bool preserve_selection) {
             vis.collapsing = parent_collapsing;
             vis.row_id = r.id();
             vis.icon_svg = r.icon_svg();
+            vis.group_badge = r.group_badge();
+            vis.group_accent = r.group_accent();
             vis.cell_meta = r.cell_meta();
             m_row_visuals.push_back(std::move(vis));
             m_row_paths.push_back(path);
 
             if (!r.children().empty() && (r.is_expanded() || anim > 0.01f)) {
-                // 分组集合头本身不增加子项缩进深度（其一级子进程仍保持 depth 0）
-                const uint16_t child_depth = r.is_group_header() ? depth : static_cast<uint16_t>(depth + 1);
+                // 分组集合头下的子进程第 0 列向右缩进一级，右侧各数据列仍保持对齐
+                const uint16_t child_depth = static_cast<uint16_t>(depth + 1);
                 const float child_scale = parent_scale * (r.is_expanded() ? std::max(0.02f, anim) : anim);
                 self(self, r.children(), child_depth, path, child_scale, parent_collapsing || !r.is_expanded());
             }
@@ -32242,6 +32244,47 @@ int RenderDataGrid::hit_body_col(Vec2 local) const noexcept {
     return -1;
 }
 
+int RenderDataGrid::hit_sticky_group_header_orig(Vec2 local) const noexcept {
+    const float hh = header_height();
+    const float rh = m_style_config.row_height;
+    const float top_y = 1.0f + hh;
+    if (local.y < top_y || local.y >= top_y + rh || local.y >= size().y - 1.0f) return -1;
+    const float scroll_y = std::round(m_scroll.offset());
+    if (scroll_y <= 0.5f || m_order.empty() || m_row_visuals.empty()) return -1;
+
+    const bool has_tops = (!m_row_tops.empty() && m_row_tops.size() == m_order.size() + 1);
+    int sticky_vi = -1;
+    int next_vi = -1;
+    for (size_t vi = 0; vi < m_order.size(); ++vi) {
+        const size_t orig = m_order[vi];
+        if (orig >= m_row_visuals.size() || !m_row_visuals[orig].is_group_header) continue;
+        const float y0 = has_tops ? m_row_tops[vi] : static_cast<float>(vi) * rh;
+        if (std::round(y0) < scroll_y) {
+            sticky_vi = static_cast<int>(vi);
+        } else {
+            next_vi = static_cast<int>(vi);
+            break;
+        }
+    }
+    if (sticky_vi < 0) return -1;
+    const size_t sticky_orig = m_order[static_cast<size_t>(sticky_vi)];
+    const auto& rv = m_row_visuals[sticky_orig];
+    if (!rv.has_children || rv.expand_anim <= 0.01f) return -1;
+
+    float sticky_y = top_y;
+    if (next_vi >= 0) {
+        const float next_y0 = has_tops ? m_row_tops[static_cast<size_t>(next_vi)] : static_cast<float>(next_vi) * rh;
+        const float next_ry = top_y + std::round(next_y0) - scroll_y;
+        if (next_ry < top_y + rh) {
+            sticky_y = next_ry - rh;
+        }
+    }
+    if (local.y >= sticky_y && local.y < sticky_y + rh) {
+        return static_cast<int>(sticky_orig);
+    }
+    return -1;
+}
+
 int RenderDataGrid::compute_drop_vis_slot(float local_x) const noexcept {
     auto vis_cols = visible_col_indices();
     float x = 1.0f - std::round(m_hscroll.offset());
@@ -32505,6 +32548,13 @@ void RenderDataGrid::setup_behavior() {
         if (hc >= 0) {
             sort_by_column(static_cast<size_t>(hc));
             mark_needs_paint();
+            return;
+        }
+        if (int sticky_orig = hit_sticky_group_header_orig(e.local_position); sticky_orig >= 0) {
+            if (static_cast<size_t>(sticky_orig) < m_row_visuals.size() &&
+                m_row_visuals[static_cast<size_t>(sticky_orig)].has_children) {
+                toggle_row_expanded(static_cast<size_t>(sticky_orig));
+            }
             return;
         }
         int hr = hit_body_row(e.local_position);
@@ -33342,12 +33392,54 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
         std::max(0.0f, body_vp.width() - state.reserved_right),
         std::max(0.0f, body_vp.height() - state.reserved_bottom));
     float scroll_y = state.scroll ? std::round(state.scroll->offset()) : 0.0f;
+
+    // 预先计算吸顶分组头位置：通过裁剪区下移让滚动行不画到吸顶栏下方，
+    // 从而无需不透明底色遮挡，100% 保留窗口原生的 Mica / Acrylic 材质渐变。
+    int sticky_vi = -1;
+    float sticky_y = body_vp.min_y;
+    if (scroll_y > 0.5f && state.row_visuals && !state.order.empty()) {
+        int next_vi = -1;
+        for (size_t vi = 0; vi < state.order.size(); ++vi) {
+            const size_t o = state.order[vi];
+            if (o >= state.row_visuals->size() || !(*state.row_visuals)[o].is_group_header) continue;
+            const float y0 = has_row_tops ? (*state.row_tops)[vi] : static_cast<float>(vi) * row_h;
+            if (std::round(y0) < scroll_y) {
+                sticky_vi = static_cast<int>(vi);
+            } else {
+                next_vi = static_cast<int>(vi);
+                break;
+            }
+        }
+        if (sticky_vi >= 0) {
+            const size_t s_orig = state.order[static_cast<size_t>(sticky_vi)];
+            const DataGridRowVisual& srv = (*state.row_visuals)[s_orig];
+            if (!srv.has_children || srv.expand_anim <= 0.01f) {
+                sticky_vi = -1;
+            } else if (next_vi >= 0) {
+                const float next_y0 = has_row_tops ? (*state.row_tops)[static_cast<size_t>(next_vi)] : static_cast<float>(next_vi) * row_h;
+                const float next_ry = body_vp.min_y + std::round(next_y0) - scroll_y;
+                if (next_ry < body_vp.min_y + row_h) {
+                    sticky_y = next_ry - row_h;
+                }
+            }
+        }
+    }
+
+    const float rows_clip_top = (sticky_vi >= 0)
+        ? std::max(content_vp.min_y, sticky_y + row_h)
+        : content_vp.min_y;
+    const Rect rows_vp = Rect::from_xywh(
+        content_vp.min_x,
+        rows_clip_top,
+        content_vp.width(),
+        std::max(0.0f, content_vp.max_y - rows_clip_top));
+
     if (state.scroll) {
         ScrollableController::push_feathered_clip_2d(
-            ctx, content_vp, 4.0f, state.scroll->physics(), state.scroll_x, state.max_scroll_x,
+            ctx, rows_vp, 4.0f, state.scroll->physics(), state.scroll_x, state.max_scroll_x,
             config.edge_feather, config.feather_size);
     } else {
-        ctx.push_clip(content_vp, 4.0f);
+        ctx.push_clip(rows_vp, 4.0f);
     }
 
     size_t first = 0;
@@ -33370,6 +33462,64 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
 
     Color multi_sel_bg = resolved_style.accent;
     multi_sel_bg.a = theme.is_dark ? 0.18f : 0.13f;
+
+    auto paint_group_header_row = [&](size_t g_orig, const DataGridRowVisual& grv, const Rect& gr) {
+        Color hairline = theme.colors.divider_stroke;
+        hairline.a *= 0.65f;
+        ctx.draw_rect(Rect::from_xywh(gr.min_x, gr.max_y - 1.0f, gr.width(), 1.0f),
+                      hairline, 0.0f, 0.0f);
+
+        Color opaque_text = text_c;
+        opaque_text.a = 1.0f;
+
+        const float gh = gr.height();
+        float title_x = gr.min_x + 12.0f;
+        if (grv.has_children) {
+            draw_rotating_chevron(ctx, gr.min_x + 15.0f, gr.min_y + gh * 0.5f, grv.expand_anim, opaque_text);
+            title_x = gr.min_x + 28.0f;
+        }
+        const auto& row_cells = state.rows[g_orig];
+        const std::string& gtitle = (!row_cells.empty()) ? row_cells[0] : std::string{};
+        if (!gtitle.empty()) {
+            Vec2 ts = TextMeasure::measure(gtitle, 16.0f, FontWeight::Bold);
+            ctx.draw_text(gtitle,
+                          PointF{title_x, std::round(gr.min_y + (gh - ts.y) * 0.5f)},
+                          16.0f, opaque_text, FontWeight::Bold);
+            title_x += ts.x + 8.0f;
+        }
+        if (!grv.group_badge.empty()) {
+            Vec2 bs = TextMeasure::measure(grv.group_badge, 12.0f, FontWeight::SemiBold);
+            const float bw = std::max(22.0f, bs.x + 12.0f);
+            const float bh = std::min(19.0f, std::max(14.0f, gh - 7.0f));
+            const float bx = title_x;
+            const float by = std::round(gr.min_y + (gh - bh) * 0.5f);
+            const Color badge_bg = theme.is_dark
+                ? Color{1.0f, 1.0f, 1.0f, 0.12f}
+                : Color{0.0f, 0.0f, 0.0f, 0.08f};
+            ctx.draw_rect(Rect::from_xywh(bx, by, bw, bh), badge_bg, bh * 0.5f, 0.0f);
+            ctx.draw_text(grv.group_badge,
+                          PointF{std::round(bx + (bw - bs.x) * 0.5f), std::round(by + (bh - bs.y) * 0.5f)},
+                          12.0f, opaque_text, FontWeight::SemiBold);
+        }
+
+        float g_cell_x = gr.min_x - scroll_x;
+        for (size_t vc = 0; vc < vis_cols.size(); ++vc) {
+            const size_t c = vis_cols[vc];
+            const float cw = (c < state.col_widths.size()) ? state.col_widths[c] : 120.0f;
+            if (vc > 0 && c < row_cells.size() && !row_cells[c].empty()) {
+                const std::string& agg = row_cells[c];
+                const bool is_num = (c < state.columns.size() && state.columns[c].numeric());
+                Vec2 as = TextMeasure::measure(agg, 12.5f, FontWeight::SemiBold);
+                const float ax = is_num
+                    ? std::max(g_cell_x + 6.0f, g_cell_x + cw - 12.0f - as.x)
+                    : (g_cell_x + 12.0f);
+                ctx.draw_text(agg,
+                              PointF{ax, std::round(gr.min_y + (gh - as.y) * 0.5f)},
+                              12.5f, opaque_text, FontWeight::SemiBold);
+            }
+            g_cell_x += cw;
+        }
+    };
 
     for (size_t vi = first; vi < end; ++vi) {
         size_t orig = state.order[vi];
@@ -33403,21 +33553,7 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
         }
 
         if (rv && rv->is_group_header) {
-            // 跨列分组标题行（如 "应用 (14)"，支持折叠/展开旋转箭头）
-            float title_x = body_vp.min_x + 12.0f;
-            if (rv->has_children) {
-                draw_rotating_chevron(ctx, body_vp.min_x + 15.0f, ry + row_h * 0.5f, rv->expand_anim, head_c);
-                title_x = body_vp.min_x + 28.0f;
-            }
-            const std::string& gtitle = (!state.rows[orig].empty()) ? state.rows[orig][0] : std::string{};
-            if (!gtitle.empty()) {
-                Vec2 ts = TextMeasure::measure(gtitle, 13.5f, FontWeight::SemiBold);
-                ctx.draw_text(gtitle,
-                              PointF{title_x, std::round(ry + (row_h - ts.y) * 0.5f)},
-                              13.5f, text_c, FontWeight::SemiBold);
-            }
-            ctx.draw_rect(Rect::from_xywh(rr.min_x, rr.max_y - 1.0f, rr.width(), 1.0f),
-                          theme.colors.divider_stroke, 0.0f, 0.0f);
+            paint_group_header_row(orig, *rv, rr);
             if (clip_row) ctx.pop_clip();
             continue;
         }
@@ -33518,6 +33654,16 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
     }
 
     ctx.pop_clip();
+
+    // 4. 滚动吸顶分组头 (Sticky Group Header：纯透明保留 Mica 材质，滚动行已在上方裁剪区隔离)
+    if (sticky_vi >= 0) {
+        const size_t s_orig = state.order[static_cast<size_t>(sticky_vi)];
+        const DataGridRowVisual& srv = (*state.row_visuals)[s_orig];
+        ctx.push_clip(content_vp);
+        const Rect sgr = Rect::from_xywh(body_vp.min_x, sticky_y, body_vp.width(), row_h);
+        paint_group_header_row(s_orig, srv, sgr);
+        ctx.pop_clip();
+    }
 
     if (state.scroll) {
         const Rect vbar_vp = Rect::from_xywh(
