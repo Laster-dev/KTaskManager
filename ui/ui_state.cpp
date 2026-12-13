@@ -1173,9 +1173,10 @@ void apply_theme_mode(UiAppState& state, int mode) {
 
 void apply_ui_density(UiAppState& state, int density) noexcept {
     const int clamped = std::clamp(density, 0, 2);
-    // Keep global UI scale constant so font size is strictly controlled by Settings -> Font size
-    // and never silently shrinks/grows out of sync when switching layout density.
-    ktui::Window::set_global_ui_scale(1.12f);
+    // Scale the entire UI uniformly across Compact / Normal / Comfortable so every control
+    // (NavigationView, SettingsCard, buttons, inputs, tabs, etc.) responds to density changes.
+    static constexpr float kUiScales[3] = {0.96f, 1.12f, 1.26f};
+    ktui::Window::set_global_ui_scale(kUiScales[clamped]);
     // Tie context menu scale directly to interface density (Compact / Normal / Comfortable)
     static constexpr float kMenuScales[3] = {0.85f, 1.0f, 1.15f};
     ktui::MenuFlyout::set_scale(kMenuScales[clamped]);

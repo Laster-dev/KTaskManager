@@ -21,6 +21,39 @@ std::string lower_copy(const std::string& s) {
     return out;
 }
 
+std::string current_exe_utf8() {
+    wchar_t buf[MAX_PATH]{};
+    const DWORD len = ::GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return "KTaskManager.exe";
+    }
+    return ktm::win::wide_to_utf8(buf, static_cast<int>(len));
+}
+
+std::string escape_json_literal(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (char c : s) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else out.push_back(c);
+    }
+    return out;
+}
+
+std::string build_mcp_config_json() {
+    const std::string exe_escaped = escape_json_literal(current_exe_utf8());
+    return std::string(
+        "{\n"
+        "  \"mcpServers\": {\n"
+        "    \"ktaskmanager\": {\n"
+        "      \"command\": \"") + exe_escaped + "\",\n"
+        "      \"args\": [\"--mcp\"]\n"
+        "    }\n"
+        "  }\n"
+        "}";
+}
+
 } // namespace
 
 // ==================== 1. App History ====================
@@ -1619,6 +1652,40 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .bind_two_way(state.replace_system_taskmgr)
                 )
         );
+        const std::string mcp_json_preview = build_mcp_config_json();
+        const std::string cli_cmd_preview = "\"" + current_exe_utf8() + "\" --summary --json";
+        auto copy_mcp = [mcp_json_preview]() {
+            copy_text_to_clipboard(mcp_json_preview);
+            ktui::Toast(KTMT("Copied to clipboard"))
+                .title(KTMT("MCP config"))
+                .severity(ktui::ToastSeverity::Success)
+                .show();
+        };
+        auto copy_cli = [cli_cmd_preview]() {
+            copy_text_to_clipboard(cli_cmd_preview);
+            ktui::Toast(KTMT("Copied to clipboard"))
+                .title(KTMT("CLI command"))
+                .severity(ktui::ToastSeverity::Success)
+                .show();
+        };
+        cards.push_back(
+            ktui::SettingsCard(KTMT("AI integration (MCP / CLI)"))
+                .description(KTMT("Copy the non-HTTP stdio MCP config for AI clients, or invoke this executable directly with --help / --json"))
+                .child(
+                    ktui::SplitButton(KTMT("Copy MCP config"))
+                        .accent(true)
+                        .svg_path(menu_icons::kCopy)
+                        .on_click(copy_mcp)
+                        .items({
+                            ktui::MenuFlyoutItem(KTMT("Copy MCP config"))
+                                .svg_path(menu_icons::kCopy)
+                                .on_click(copy_mcp),
+                            ktui::MenuFlyoutItem(KTMT("Copy CLI command"))
+                                .svg_path(menu_icons::kInspector)
+                                .on_click(copy_cli)
+                        })
+                )
+        );
         return wrap_tab(std::move(cards));
     };
 
@@ -1916,50 +1983,28 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     };
 
     return ktui::Box {
-        ktui::ZStack {
-            ktui::Pivot {
-                ktui::PivotItem(KTMT("Appearance & Performance")),
-                ktui::PivotItem(KTMT("General & Display")),
-                ktui::PivotItem(KTMT("System & Privileges")),
-                ktui::PivotItem(KTMT("Updates & Proxy")),
-                ktui::PivotItem(KTMT("About"))
-            }
-            .selected_index(state.settings_pivot_idx.get())
-            .font_size(18.0f)
-            .item_spacing(6.0f)
-            .show_divider(true)
-            .bind_two_way(state.settings_pivot_idx)
-            .content_builder([build_appearance_tab, build_general_tab, build_system_tab, build_updates_tab, build_about_tab](int idx) -> ktui::WidgetPtr {
-                switch (idx) {
-                    case 0: return build_appearance_tab();
-                    case 1: return build_general_tab();
-                    case 2: return build_system_tab();
-                    case 3: return build_updates_tab();
-                    case 4: return build_about_tab();
-                    default: return build_appearance_tab();
-                }
-            }),
-
-            ktui::Align {
-                ktui::Box {
-                    ktui::HyperlinkButton(KTMT("Native Task Manager"))
-                        .svg_path(menu_icons::kWindowSwitch)
-                        .image_size(14.0f)
-                        .height(32.0f)
-                        .font_size(13.0f)
-                        .padding(0.0f, 10.0f)
-                        .on_click([]() {
-                            auto st = ktm::SystemController::open_native_task_manager();
-                            if (!st.ok()) {
-                                notify_status(KTMT("Open native Task Manager"), st);
-                            }
-                        })
-                }
-                .padding(4.0f, 12.0f, 0.0f, 0.0f)
-            }
-            .alignment(ktui::Alignment::top_right())
+        ktui::Pivot {
+            ktui::PivotItem(KTMT("Appearance & Performance")),
+            ktui::PivotItem(KTMT("General & Display")),
+            ktui::PivotItem(KTMT("System & Privileges")),
+            ktui::PivotItem(KTMT("Updates & Proxy")),
+            ktui::PivotItem(KTMT("About"))
         }
-        .fit(ktui::StackFit::Expand)
+        .selected_index(state.settings_pivot_idx.get())
+        .font_size(18.0f)
+        .item_spacing(6.0f)
+        .show_divider(true)
+        .bind_two_way(state.settings_pivot_idx)
+        .content_builder([build_appearance_tab, build_general_tab, build_system_tab, build_updates_tab, build_about_tab](int idx) -> ktui::WidgetPtr {
+            switch (idx) {
+                case 0: return build_appearance_tab();
+                case 1: return build_general_tab();
+                case 2: return build_system_tab();
+                case 3: return build_updates_tab();
+                case 4: return build_about_tab();
+                default: return build_appearance_tab();
+            }
+        })
     }
     .padding(8.0f, 12.0f, 0.0f, 12.0f);
 }

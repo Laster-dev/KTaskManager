@@ -36,6 +36,11 @@ option("ktm_build_cli")
     set_description("Build KTaskManager CLI diagnostic tool")
 option_end()
 
+option("ktm_build_mcp")
+    set_default(true)
+    set_description("Build KTaskManager stdio MCP server")
+option_end()
+
 option("ktm_build_ui")
     set_default(true)
     set_description("Build KTaskManager KerneTile (KTUI) desktop UI")
@@ -129,6 +134,10 @@ if has_config("ktm_build_ui") and os.isfile("third_party/kernetile/kernetile.cpp
         add_files("ui/*.cpp")
         add_files("ui/resources/ktaskmgr.rc")
         add_includedirs("ui")
+        if has_config("ktm_build_mcp") then
+            add_files("mcp/mcp_server.cpp", "mcp/app_modes.cpp")
+            add_includedirs("mcp")
+        end
         add_deps("ktm_core", "kernetile_sdk")
         add_syslinks("gdi32")
         add_cxflags("/bigobj", {force = true})
@@ -155,6 +164,14 @@ if has_config("ktm_build_tests") then
             set_kind("binary")
             add_files(t[2])
             add_includedirs("tests")
+            add_deps("ktm_core")
+        target_end()
+    end
+    if has_config("ktm_build_mcp") then
+        target("ktm_mcp_unit_tests")
+            set_kind("binary")
+            add_files("tests/test_mcp_unit.cpp", "mcp/mcp_server.cpp")
+            add_includedirs("tests", "mcp")
             add_deps("ktm_core")
         target_end()
     end

@@ -1,9 +1,11 @@
 #include "ui_state.hpp"
 #include "win32_tray.hpp"
 
+#include "app_modes.hpp"
 #include "ktm/config.hpp"
 #include "ktm/elevated_privilege_launcher.hpp"
 #include "ktm/updater.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -143,6 +145,14 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--open-native-taskmgr") == 0) {
         (void)ktm::SystemController::open_native_task_manager();
         return 0;
+    }
+
+    // Headless `--mcp` (non-HTTP stdio MCP server) or CLI flags inside the single KTaskManager.exe binary.
+    {
+        int headless_rc = 0;
+        if (ktm::mcp::try_handle_headless_args(argc, argv, headless_rc)) {
+            return headless_rc;
+        }
     }
 
     bool smoke_pages = false;
@@ -401,6 +411,36 @@ int main(int argc, char** argv) {
     };
 
     auto build_root_content = [st, is_admin, build_nav_menu_items]() -> ktui::WidgetPtr {
+        wchar_t sys_dir[MAX_PATH]{};
+        ::GetSystemDirectoryW(sys_dir, MAX_PATH);
+        const std::string native_taskmgr_path = ktm::win::wide_to_utf8(sys_dir) + "\\Taskmgr.exe";
+        ktm::RgbaImagePtr native_taskmgr_icon = st->engine.icon_cache().get_icon_for_path(native_taskmgr_path, false);
+
+        auto native_taskmgr_item = ktui::NavigationViewItem(
+            "__native_taskmgr__", KTMT("Native Task Manager"), ktui::NavigationIcon::None)
+            .selects_on_invoked(false)
+            .on_click([]() {
+                auto res = ktm::SystemController::open_native_task_manager();
+                if (!res.ok()) {
+                    ktm::ui::notify_status(KTMT("Open native Task Manager"), res);
+                }
+            });
+        if (native_taskmgr_icon && native_taskmgr_icon->valid()) {
+            native_taskmgr_item.icon_painter([native_taskmgr_icon](ktui::PaintContext& ctx, ktui::Rect r, ktui::Color) {
+                if (native_taskmgr_icon && native_taskmgr_icon->valid()) {
+                    const float dim = std::min(r.width(), r.height());
+                    const float x = r.min_x + (r.width() - dim) * 0.5f;
+                    const float y = r.min_y + (r.height() - dim) * 0.5f;
+                    ctx.draw_image(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(native_taskmgr_icon.get())),
+                                   ktui::Rect::from_xywh(x, y, dim, dim),
+                                   native_taskmgr_icon->width, native_taskmgr_icon->height,
+                                   native_taskmgr_icon->pixels.data());
+                }
+            });
+        } else {
+            native_taskmgr_item.icon_painter(make_svg_icon_painter(kSvgIconPerformance));
+        }
+
         ktui::WidgetPtr nav = ktui::NavigationView()
             .menu_items(build_nav_menu_items(st))
             .footer_items({
@@ -409,7 +449,8 @@ int main(int argc, char** argv) {
                     .selects_on_invoked(false)
                     .on_click([st]() {
                         ktm::ui::show_run_new_task_dialog(*st);
-                    })
+                    }),
+                std::move(native_taskmgr_item)
             })
             .selected_id(st->nav_selected.get())
             // .pane_title("")

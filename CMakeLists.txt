@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(BUILD_TESTING "Build KTaskManager automated test suite" ON)
 option(KTM_BUILD_CLI "Build KTaskManager CLI diagnostic tool" ON)
+option(KTM_ENABLE_MCP "Enable embedded stdio MCP and CLI modes in KTaskManager.exe" ON)
 option(KTM_BUILD_UI "Build KTaskManager KerneTile (KTUI) desktop UI" ON)
 option(KTM_PURE_GDI "Build KerneTile UI with pure GDI + CPU rasterizer (zero D3D12)" OFF)
 
@@ -188,9 +189,12 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         ui/win32_tray.cpp
         ui/main.cpp
         ui/resources/ktaskmgr.rc
+        $<$<BOOL:${KTM_ENABLE_MCP}>:mcp/mcp_server.cpp>
+        $<$<BOOL:${KTM_ENABLE_MCP}>:mcp/app_modes.cpp>
     )
     target_include_directories(KTaskManager PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/ui
+        $<$<BOOL:${KTM_ENABLE_MCP}>:${CMAKE_CURRENT_SOURCE_DIR}/mcp>
     )
     target_link_libraries(KTaskManager PRIVATE
         ktm_core
@@ -257,4 +261,21 @@ if (BUILD_TESTING)
     add_ktm_test(ktm_collectors_live_tests     tests/test_collectors_live.cpp)
     add_ktm_test(ktm_controllers_sandbox_tests tests/test_controllers_sandbox.cpp)
     add_ktm_test(ktm_perf_and_icons_tests      tests/test_perf_and_icons.cpp)
+
+    if (KTM_ENABLE_MCP)
+        add_executable(ktm_mcp_unit_tests
+            tests/test_mcp_unit.cpp
+            mcp/mcp_server.cpp
+        )
+        target_include_directories(ktm_mcp_unit_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/mcp
+        )
+        target_link_libraries(ktm_mcp_unit_tests PRIVATE ktm_core)
+        set_source_files_properties(
+            tests/test_mcp_unit.cpp
+            PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS};${CMAKE_CURRENT_SOURCE_DIR}/mcp/json.hpp;${CMAKE_CURRENT_SOURCE_DIR}/mcp/mcp_server.hpp"
+        )
+        add_test(NAME ktm_mcp_unit_tests COMMAND ktm_mcp_unit_tests)
+    endif()
 endif()
