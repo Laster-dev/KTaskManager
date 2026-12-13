@@ -123,6 +123,30 @@ constexpr const char* kSvgIconWslDocker =
     "<rect x=\"9.2\" y=\"6.4\" width=\"2.5\" height=\"2.5\" rx=\"0.4\" fill=\"#2496ED\"/>"
     "</svg>";
 
+constexpr const char* kSvgIconWslKali =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\">"
+    "<circle cx=\"12\" cy=\"12\" r=\"10.5\" fill=\"#112233\" stroke=\"#268BEE\" stroke-width=\"1.2\"/>"
+    "<path d=\"M5.5 14.5c2.2-3.5 5.4-5.5 9.8-5.5 1.3 0 2.6.3 3.4.8-1.5.2-2.6.9-3.3 1.9 1.1.2 2 .8 2.6 1.7-1.6-.3-3.1.1-4.3 1-1.3.9-2.2 2.2-2.6 3.6-1.1-1.6-1.2-3.1-.4-4.5-1.8.3-3.5.7-5.2 1z\" fill=\"#268BEE\"/>"
+    "</svg>";
+
+constexpr const char* kSvgIconWslAlpine =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\">"
+    "<polygon points=\"12,2.5 20.5,7.2 20.5,16.8 12,21.5 3.5,16.8 3.5,7.2\" fill=\"#0D597F\"/>"
+    "<polygon points=\"6,15.5 10.2,8.5 13.8,14 15.6,11.2 18.4,15.5\" fill=\"#FFFFFF\"/>"
+    "</svg>";
+
+constexpr const char* kSvgIconWslFedora =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\">"
+    "<path d=\"M12 2.5C6.8 2.5 2.5 6.8 2.5 12v5.8c0 2 1.7 3.7 3.7 3.7H12c5.2 0 9.5-4.3 9.5-9.5S17.2 2.5 12 2.5z\" fill=\"#294172\"/>"
+    "<path d=\"M14.3 7.2c-1.8 0-3.1 1.4-3.1 3.3v1.6H9.6c-1.5 0-2.7 1.1-2.7 2.6s1.2 2.6 2.7 2.6c1.5 0 2.7-1.1 2.7-2.6v-1.5h1.9c.7 0 1.2-.5 1.2-1.1s-.5-1.1-1.2-1.1h-1.9v-.5c0-.8.5-1.3 1.2-1.3.5 0 .9.2 1.2.6.4.4 1 .4 1.4 0 .4-.4.4-1 0-1.4-.5-.8-1.1-1.2-1.8-1.2z\" fill=\"#FFFFFF\"/>"
+    "</svg>";
+
+constexpr const char* kSvgIconWslSuse =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\">"
+    "<circle cx=\"12\" cy=\"12\" r=\"10.5\" fill=\"#73BA25\"/>"
+    "<path d=\"M7.5 13.5c0-3 2.3-5.2 5.4-5.2 2.6 0 4.6 1.5 4.6 3.7 0 1.9-1.4 3.3-3.4 3.3-1.5 0-2.6-1-2.6-2.3 0-1.1.8-1.9 1.9-1.9.8 0 1.4.5 1.4 1.2\" fill=\"none\" stroke=\"#FFFFFF\" stroke-width=\"2.0\" stroke-linecap=\"round\"/>"
+    "</svg>";
+
 constexpr const char* kSvgIconWsl =
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\">"
     "<path fill=\"#38BDF8\" fill-rule=\"evenodd\" d=\"M2.5 2A1.5 1.5 0 0 0 1 3.5v9A1.5 1.5 0 0 0 2.5 14h11a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 13.5 2h-11zM2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 .5.5v9a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-9zm2.146 2.146a.5.5 0 0 1 .708 0l2 2a.5.5 0 0 1 0 .708l-2 2a.5.5 0 0 1-.708-.708L5.793 8 4.146 6.354a.5.5 0 0 1 0-.708zM8 10a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3A.5.5 0 0 1 8 10z\"/>"
@@ -139,6 +163,10 @@ const char* pick_wsl_distro_svg(const std::string& name, const std::string& flav
     if (has_ci(flavor, "ubuntu") || has_ci(name, "ubuntu")) return kSvgIconWslUbuntu;
     if (has_ci(flavor, "debian") || has_ci(name, "debian")) return kSvgIconWslDebian;
     if (has_ci(flavor, "arch")   || has_ci(name, "arch"))   return kSvgIconWslArch;
+    if (has_ci(flavor, "kali")   || has_ci(name, "kali"))   return kSvgIconWslKali;
+    if (has_ci(flavor, "alpine") || has_ci(name, "alpine")) return kSvgIconWslAlpine;
+    if (has_ci(flavor, "fedora") || has_ci(name, "fedora")) return kSvgIconWslFedora;
+    if (has_ci(flavor, "suse")   || has_ci(name, "suse"))   return kSvgIconWslSuse;
     if (has_ci(flavor, "docker") || has_ci(name, "docker")) return kSvgIconWslDocker;
     return kSvgIconWsl;
 }
@@ -371,6 +399,7 @@ int main(int argc, char** argv) {
     // creation) so Tick 1 (~9ms) and parallel hardware discovery overlap with UI boot and the first
     // painted frame already has live data!
     auto tray = std::make_shared<ktm::win32_tray::SystemTrayIcon>();
+    state->tray_icon = tray.get();
     auto on_perf_page = std::make_shared<std::atomic<bool>>(false);
     uint64_t sub_token = state->engine.subscribe([state, &app, tray](const ktm::SnapshotPtr& snap) {
         app.dispatcher().post_task([state, snap, tray]() {
@@ -910,7 +939,6 @@ int main(int argc, char** argv) {
                 return false;
             }
             ktm::ui::toggle_pause_update_speed(*state);
-            ktm::ui::save_ui_config(*state);
             return true;
         });
 
@@ -1132,6 +1160,89 @@ int main(int argc, char** argv) {
                 ktui::MenuFlyoutItem(KTMT("Tray icon display"))
                     .sub_items(std::move(metric_items))
             );
+            {
+                const bool elevated = ktm::SystemController::is_elevated();
+                auto run_purge = [st](ktm::SystemController::MemoryPurgeAction act, const char* label_key) {
+                    auto weak_st = st->weak_from_this();
+                    std::string title = KTMT(label_key);
+                    std::thread([weak_st, act, title]() {
+                        auto res = ktm::SystemController::purge_system_memory(act);
+                        if (auto s = weak_st.lock()) {
+                            if (s->app) {
+                                s->app->dispatcher().post_task([weak_st, res, title]() {
+                                    auto s2 = weak_st.lock();
+                                    if (!s2) return;
+                                    if (res.status.ok()) {
+                                        char buf[96];
+                                        std::snprintf(buf, sizeof(buf), "%.1f MB",
+                                                      static_cast<double>(res.freed_bytes) / (1024.0 * 1024.0));
+                                        const std::string msg = KTMT("Memory freed") + std::string(": ") + buf;
+                                        if (s2->tray_icon) {
+                                            s2->tray_icon->show_balloon_notification(title.c_str(), msg.c_str());
+                                        }
+                                        ktm::ui::notify_status(title, res.status);
+                                    } else {
+                                        ktm::ui::notify_status(title, res.status);
+                                    }
+                                });
+                            }
+                        }
+                    }).detach();
+                };
+
+                std::vector<ktui::MenuFlyoutItem> mem_items;
+                mem_items.push_back(
+                    ktui::MenuFlyoutItem(KTMT("Purge Standby List"))
+                        .disabled(!elevated)
+                        .on_click([run_purge]() {
+                            run_purge(ktm::SystemController::MemoryPurgeAction::PurgeStandbyList, "Purge Standby List");
+                        })
+                );
+                mem_items.push_back(
+                    ktui::MenuFlyoutItem(KTMT("Deep memory purge (Working sets + Standby)"))
+                        .disabled(!elevated)
+                        .on_click([run_purge]() {
+                            run_purge(ktm::SystemController::MemoryPurgeAction::PurgeAll, "Deep memory purge");
+                        })
+                );
+                mem_items.push_back(
+                    ktui::MenuFlyoutItem(KTMT("Flush Modified List"))
+                        .disabled(!elevated)
+                        .on_click([run_purge]() {
+                            run_purge(ktm::SystemController::MemoryPurgeAction::FlushModifiedList, "Flush Modified List");
+                        })
+                );
+                if (st->wsl_nav_visible.get() && elevated) {
+                    mem_items.push_back(ktui::MenuFlyoutItem::separator());
+                    mem_items.push_back(
+                        ktui::MenuFlyoutItem(KTMT("Drop WSL page cache"))
+                            .on_click([st]() {
+                                auto weak_st = st->weak_from_this();
+                                std::thread([weak_st]() {
+                                    if (auto s = weak_st.lock()) {
+                                        auto wst = s->wsl_manager.drop_caches();
+                                        if (s->app) {
+                                            s->app->dispatcher().post_task([weak_st, wst]() {
+                                                if (auto s2 = weak_st.lock()) {
+                                                    if (wst.ok() && s2->tray_icon) {
+                                                        s2->tray_icon->show_balloon_notification(
+                                                            KTMT("Drop WSL page cache"),
+                                                            KTMT("WSL page cache flushed"));
+                                                    }
+                                                    ktm::ui::notify_status(KTMT("Drop WSL page cache"), wst);
+                                                }
+                                            });
+                                        }
+                                    }
+                                }).detach();
+                            })
+                    );
+                }
+                items.push_back(
+                    ktui::MenuFlyoutItem(KTMT("Memory cleanup"))
+                        .sub_items(std::move(mem_items))
+                );
+            }
             items.push_back(
                 ktui::MenuFlyoutItem(KTMT("Always on top"))
                     .checkable(true)
@@ -1276,12 +1387,35 @@ int main(int argc, char** argv) {
         });
     }
 
+    // Lightweight standalone WSL2 liveness trigger so sidebar visibility stays responsive even when update_speed is Paused
+    std::thread wsl_probe_thread;
+    if (!smoke_pages) {
+        wsl_probe_thread = std::thread([state, &app, update_timer_running]() {
+            while (update_timer_running->load(std::memory_order_relaxed)) {
+                for (int i = 0; i < 12; ++i) {
+                    if (!update_timer_running->load(std::memory_order_relaxed)) return;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+                if (state->update_speed_idx.get() == 3 && !state->in_tray_background) {
+                    app.dispatcher().post_task([state]() {
+                        if (!state->in_tray_background) {
+                            ktm::ui::update_wsl_state(*state, state->snapshot);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     int rc = app.run();
 
     update_timer_running->store(false, std::memory_order_relaxed);
     ktm::ui::cancel_update_operation(*state);
     if (update_timer_thread.joinable()) {
         update_timer_thread.join();
+    }
+    if (wsl_probe_thread.joinable()) {
+        wsl_probe_thread.join();
     }
     tray->shutdown();
     scroll_running->store(false, std::memory_order_relaxed);

@@ -547,6 +547,111 @@ JsonValue McpServer::handle_tools_list() {
             std::move(props), {"pid", "output_path"}, false, false));
     }
 
+    {
+        JsonValue props = JsonValue::object();
+        props.set("search", make_prop("string", "Case-insensitive filter on app name or package."));
+        props.set("limit", make_prop("integer", "Maximum entries to return (default: 50, max: 300)."));
+        tools.push_back(make_tool_def(
+            "list_app_history",
+            "List Windows App History metrics (CPU time, network usage, UWP/Win32 classification) from SRUM.",
+            std::move(props), {}, true));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        tools.push_back(make_tool_def(
+            "list_users",
+            "List active Windows user sessions with per-user process counts and CPU/memory/disk/network totals.",
+            std::move(props), {}, true));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        props.set("pid", make_prop("integer", "Target process ID (PID)."));
+        props.set("affinity_mask", make_prop("integer", "Bitmask of allowed logical processors (e.g. 15 for cores 0-3)."));
+        tools.push_back(make_tool_def(
+            "set_process_affinity",
+            "Set CPU processor affinity bitmask for a running Windows process.",
+            std::move(props), {"pid", "affinity_mask"}, false, false));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        props.set("file", make_prop("string", "Executable path or shell command to launch."));
+        props.set("args", make_prop("string", "Optional command-line arguments."));
+        props.set("run_as_admin", make_prop("boolean", "Run elevated as Administrator if true (default: false)."));
+        tools.push_back(make_tool_def(
+            "run_new_task",
+            "Launch a new program or command (equivalent to Task Manager 'Run new task').",
+            std::move(props), {"file"}, false, true));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        props.set("local_addr", make_prop("string", "Local IPv4 address (e.g. '192.168.1.10')."));
+        props.set("local_port", make_prop("integer", "Local TCP port."));
+        props.set("remote_addr", make_prop("string", "Remote IPv4 address."));
+        props.set("remote_port", make_prop("integer", "Remote TCP port."));
+        tools.push_back(make_tool_def(
+            "close_tcp_connection",
+            "Close an active IPv4 TCP connection (requires Administrator privileges).",
+            std::move(props), {"local_addr", "local_port", "remote_addr", "remote_port"}, false, true));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        props.set("action", make_enum_prop("string", "Memory purge mode (default: purge_standby).",
+            {"purge_standby", "purge_priority0_standby", "flush_modified", "empty_working_sets", "purge_all"}));
+        tools.push_back(make_tool_def(
+            "purge_memory",
+            "Purge Windows physical memory lists (Standby List / Modified List / Working Sets, RAMMap-style) and return freed bytes.",
+            std::move(props), {}, false, false));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        tools.push_back(make_tool_def(
+            "list_wsl_distros",
+            "List installed WSL distributions, their WSL version (1 or 2), flavor, and running state.",
+            std::move(props), {}, true));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        props.set("distro", make_prop("string", "Optional WSL 2 distro name filter (e.g. 'Ubuntu-24.04')."));
+        props.set("search", make_prop("string", "Optional filter on Linux comm, cmdline, user, or PID."));
+        props.set("sort_by", make_enum_prop("string", "Sort column (default: memory).",
+            {"cpu", "memory", "io", "pid", "name"}));
+        props.set("limit", make_prop("integer", "Maximum processes to return (default: 50, max: 300)."));
+        tools.push_back(make_tool_def(
+            "list_wsl_processes",
+            "Collect WSL 2 VM memory composition, CPU usage, and running Linux processes via AF_HYPERV (requires Administrator).",
+            std::move(props), {}, true));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        props.set("pid", make_prop("integer", "Target Linux PID inside WSL 2 VM."));
+        props.set("action", make_enum_prop("string", "POSIX signal action to apply.",
+            {"sigterm", "sigkill", "sigstop", "sigcont"}));
+        props.set("tree", make_prop("boolean", "If true, apply to entire process tree (default: false)."));
+        tools.push_back(make_tool_def(
+            "control_wsl_process",
+            "Send SIGTERM, SIGKILL, SIGSTOP, or SIGCONT to a WSL 2 Linux process (or process tree) via AF_HYPERV.",
+            std::move(props), {"pid", "action"}, false, true));
+    }
+
+    {
+        JsonValue props = JsonValue::object();
+        props.set("action", make_enum_prop("string", "WSL 2 VM/distro management action.",
+            {"drop_caches", "terminate_distro", "shutdown_all"}));
+        props.set("distro", make_prop("string", "Required when action is 'terminate_distro'."));
+        tools.push_back(make_tool_def(
+            "control_wsl_vm",
+            "Flush WSL 2 Linux page cache (drop_caches), terminate a specific distro, or shut down all WSL instances.",
+            std::move(props), {"action"}, false, true));
+    }
+
     JsonValue res = JsonValue::object();
     res.set("tools", std::move(tools));
     return res;
@@ -571,6 +676,16 @@ JsonValue McpServer::handle_tools_call(const JsonValue& params) {
     if (name == "set_process_state") return tool_set_process_state(args);
     if (name == "control_service") return tool_control_service(args);
     if (name == "create_memory_dump") return tool_create_memory_dump(args);
+    if (name == "list_app_history") return tool_list_app_history(args);
+    if (name == "list_users") return tool_list_users(args);
+    if (name == "set_process_affinity") return tool_set_process_affinity(args);
+    if (name == "run_new_task") return tool_run_new_task(args);
+    if (name == "close_tcp_connection") return tool_close_tcp_connection(args);
+    if (name == "purge_memory") return tool_purge_memory(args);
+    if (name == "list_wsl_distros") return tool_list_wsl_distros(args);
+    if (name == "list_wsl_processes") return tool_list_wsl_processes(args);
+    if (name == "control_wsl_process") return tool_control_wsl_process(args);
+    if (name == "control_wsl_vm") return tool_control_wsl_vm(args);
 
     return make_tool_text("Unknown tool: " + name, true);
 }
@@ -753,6 +868,9 @@ JsonValue McpServer::tool_get_performance(const JsonValue& args) {
     mem.set("total_physical_bytes", perf.memory.total_physical_bytes);
     mem.set("in_use_bytes", perf.memory.in_use_bytes);
     mem.set("available_bytes", perf.memory.available_bytes);
+    mem.set("standby_bytes", perf.memory.standby_bytes);
+    mem.set("modified_bytes", perf.memory.modified_bytes);
+    mem.set("free_bytes", perf.memory.free_bytes);
     mem.set("committed_bytes", perf.memory.committed_bytes);
     mem.set("commit_limit_bytes", perf.memory.commit_limit_bytes);
     mem.set("cached_bytes", perf.memory.cached_bytes);
@@ -1062,6 +1180,297 @@ JsonValue McpServer::tool_create_memory_dump(const JsonValue& args) {
         ProcessController::create_memory_dump(pid, output_path, full_memory),
         "create_memory_dump",
         std::move(extra));
+}
+
+JsonValue McpServer::tool_list_app_history(const JsonValue& args) {
+    const std::string search = to_lower_ascii(args.get_string("search"));
+    const int64_t limit = std::clamp<int64_t>(args.get_int("limit", 50), 1, 300);
+
+    auto snap = acquire_snapshot(SampleMask::AppHistory, false);
+    if (!snap) return make_tool_text("Failed to collect App History snapshot.", true);
+
+    JsonValue arr = JsonValue::array();
+    int64_t count = 0;
+    for (const auto& e : snap->app_history) {
+        if (!search.empty() &&
+            to_lower_ascii(e.app_name).find(search) == std::string::npos &&
+            to_lower_ascii(e.package_family_name).find(search) == std::string::npos) {
+            continue;
+        }
+        JsonValue item = JsonValue::object();
+        item.set("app_name", e.app_name);
+        item.set("package_family_name", e.package_family_name);
+        item.set("publisher", e.publisher);
+        item.set("cpu_time_ms", e.cpu_time_ms);
+        item.set("network_bytes", e.network_bytes);
+        item.set("is_packaged", e.is_packaged);
+        arr.push_back(std::move(item));
+        if (++count >= limit) break;
+    }
+
+    JsonValue out = JsonValue::object();
+    out.set("srum_loaded", snap->srum_loaded);
+    out.set("srum_status", snap->srum_status);
+    out.set("total_count", static_cast<uint64_t>(snap->app_history.size()));
+    out.set("items", std::move(arr));
+    return make_tool_json(out);
+}
+
+JsonValue McpServer::tool_list_users(const JsonValue&) {
+    auto snap = acquire_snapshot(SampleMask::Users, false);
+    if (!snap) return make_tool_text("Failed to collect Users snapshot.", true);
+
+    JsonValue arr = JsonValue::array();
+    for (const auto& u : snap->users) {
+        JsonValue item = JsonValue::object();
+        item.set("session_id", u.session_id);
+        item.set("user_name", u.user_name);
+        item.set("domain", u.domain);
+        item.set("session_name", u.session_name);
+        const char* st_str = (u.state == UserSessionState::Active) ? "Active"
+                             : ((u.state == UserSessionState::Disconnected) ? "Disconnected" : "Unknown");
+        item.set("state", st_str);
+        item.set("process_count", static_cast<uint64_t>(u.process_pids.size()));
+        item.set("cpu_percent", u.cpu_percent);
+        item.set("memory_bytes", u.memory_bytes);
+        item.set("disk_bytes_per_sec", u.disk_bytes_per_sec);
+        item.set("network_bytes_per_sec", u.network_bytes_per_sec);
+        arr.push_back(std::move(item));
+    }
+    JsonValue out = JsonValue::object();
+    out.set("users", std::move(arr));
+    return make_tool_json(out);
+}
+
+JsonValue McpServer::tool_set_process_affinity(const JsonValue& args) {
+    const auto* pid_val = args.find("pid");
+    const auto* mask_val = args.find("affinity_mask");
+    if (!pid_val || !pid_val->is_number() || !mask_val || !mask_val->is_number()) {
+        return make_tool_text("Missing required integer parameters 'pid' and 'affinity_mask'.", true);
+    }
+    const uint32_t pid = args.get_u32("pid");
+    const uint64_t mask = static_cast<uint64_t>(mask_val->int_val);
+    JsonValue extra = JsonValue::object();
+    extra.set("pid", pid);
+    extra.set("affinity_mask", mask);
+    return make_status_tool_result(ProcessController::set_affinity(pid, mask), "set_process_affinity", std::move(extra));
+}
+
+JsonValue McpServer::tool_run_new_task(const JsonValue& args) {
+    const std::string file = args.get_string("file");
+    if (file.empty()) {
+        return make_tool_text("Missing required parameter 'file'.", true);
+    }
+    const std::string cmd_args = args.get_string("args");
+    const bool as_admin = args.get_bool("run_as_admin", false);
+    JsonValue extra = JsonValue::object();
+    extra.set("file", file);
+    extra.set("args", cmd_args);
+    extra.set("run_as_admin", as_admin);
+    return make_status_tool_result(
+        SystemController::run_new_task(file, cmd_args, as_admin),
+        "run_new_task",
+        std::move(extra));
+}
+
+JsonValue McpServer::tool_close_tcp_connection(const JsonValue& args) {
+    const std::string laddr = args.get_string("local_addr");
+    const std::string raddr = args.get_string("remote_addr");
+    const uint16_t lport = static_cast<uint16_t>(args.get_u32("local_port"));
+    const uint16_t rport = static_cast<uint16_t>(args.get_u32("remote_port"));
+    if (laddr.empty() || raddr.empty() || lport == 0 || rport == 0) {
+        return make_tool_text("Missing required local_addr/local_port/remote_addr/remote_port.", true);
+    }
+
+    auto parse_ipv4_nl = [](const std::string& s, uint32_t& out) -> bool {
+        unsigned int a = 0, b = 0, c = 0, d = 0;
+        if (std::sscanf(s.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return false;
+        if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+        out = (a) | (b << 8) | (c << 16) | (d << 24);
+        return true;
+    };
+
+    uint32_t lv4 = 0, rv4 = 0;
+    if (!parse_ipv4_nl(laddr, lv4) || !parse_ipv4_nl(raddr, rv4)) {
+        return make_tool_text("Invalid IPv4 address format.", true);
+    }
+
+    JsonValue extra = JsonValue::object();
+    extra.set("local_addr", laddr);
+    extra.set("local_port", static_cast<uint64_t>(lport));
+    extra.set("remote_addr", raddr);
+    extra.set("remote_port", static_cast<uint64_t>(rport));
+    return make_status_tool_result(
+        ConnectionCollector::close_tcp_connection(lv4, lport, rv4, rport),
+        "close_tcp_connection",
+        std::move(extra));
+}
+
+JsonValue McpServer::tool_purge_memory(const JsonValue& args) {
+    const std::string act_s = to_lower_ascii(args.get_string("action", "purge_standby"));
+    SystemController::MemoryPurgeAction act = SystemController::MemoryPurgeAction::PurgeStandbyList;
+    if (act_s == "purge_standby") act = SystemController::MemoryPurgeAction::PurgeStandbyList;
+    else if (act_s == "purge_priority0_standby") act = SystemController::MemoryPurgeAction::PurgePriority0Standby;
+    else if (act_s == "flush_modified") act = SystemController::MemoryPurgeAction::FlushModifiedList;
+    else if (act_s == "empty_working_sets") act = SystemController::MemoryPurgeAction::EmptyWorkingSets;
+    else if (act_s == "purge_all") act = SystemController::MemoryPurgeAction::PurgeAll;
+    else return make_tool_text("Invalid 'action': " + act_s, true);
+
+    auto res = SystemController::purge_system_memory(act);
+    JsonValue out = JsonValue::object();
+    out.set("action", act_s);
+    out.set("ok", res.status.ok());
+    out.set("before_available_bytes", res.before_available_bytes);
+    out.set("after_available_bytes", res.after_available_bytes);
+    out.set("freed_bytes", res.freed_bytes);
+    if (!res.status.ok()) {
+        out.set("error", res.status.message.empty() ? error_code_str(res.status.code) : res.status.message);
+    }
+    return make_tool_json(out, !res.status.ok());
+}
+
+JsonValue McpServer::tool_list_wsl_distros(const JsonValue&) {
+    auto probe = WslManager::probe_wsl2_status(false);
+    JsonValue arr = JsonValue::array();
+    for (const auto& d : probe.distros) {
+        JsonValue item = JsonValue::object();
+        item.set("name", d.name);
+        item.set("version", static_cast<int64_t>(d.version));
+        item.set("flavor", d.flavor);
+        item.set("is_running", d.is_running);
+        item.set("is_default", d.is_default);
+        arr.push_back(std::move(item));
+    }
+    JsonValue out = JsonValue::object();
+    out.set("has_wsl2_installed", probe.has_wsl2_installed);
+    out.set("wsl2_running", probe.wsl2_running);
+    out.set("distros", std::move(arr));
+    return make_tool_json(out);
+}
+
+JsonValue McpServer::tool_list_wsl_processes(const JsonValue& args) {
+    const std::string distro_filter = args.get_string("distro");
+    const std::string search = to_lower_ascii(args.get_string("search"));
+    const std::string sort_by = to_lower_ascii(args.get_string("sort_by", "memory"));
+    const int64_t limit = std::clamp<int64_t>(args.get_int("limit", 50), 1, 300);
+
+    auto probe = WslManager::probe_wsl2_status(false);
+    auto snap_win = acquire_snapshot(SampleMask::Processes, false);
+    uint64_t vmmem_ws = 0;
+    if (snap_win) {
+        for (const auto& p : snap_win->processes) {
+            std::string ln = to_lower_ascii(p.name);
+            if (ln == "vmmem" || ln == "vmmem.exe" || ln == "vmmemwsl" || ln == "vmmemwsl.exe") {
+                vmmem_ws += p.working_set_bytes;
+            }
+        }
+    }
+
+    auto ws = wsl_manager_.collect_snapshot(vmmem_ws, probe.distros);
+    if (!ws.hvsocket_connected) {
+        JsonValue out = JsonValue::object();
+        out.set("wsl2_running", probe.wsl2_running);
+        out.set("hvsocket_connected", false);
+        out.set("requires_elevation", ws.requires_elevation);
+        out.set("error", ws.error_message);
+        return make_tool_json(out, true);
+    }
+
+    std::vector<const WslProcessInfo*> list;
+    for (const auto& p : ws.processes) {
+        if (!distro_filter.empty() && p.distro != distro_filter) continue;
+        if (!search.empty() &&
+            to_lower_ascii(p.comm).find(search) == std::string::npos &&
+            to_lower_ascii(p.cmdline).find(search) == std::string::npos &&
+            to_lower_ascii(p.username).find(search) == std::string::npos &&
+            std::to_string(p.pid).find(search) == std::string::npos) {
+            continue;
+        }
+        list.push_back(&p);
+    }
+
+    std::stable_sort(list.begin(), list.end(), [&](const WslProcessInfo* a, const WslProcessInfo* b) {
+        if (sort_by == "cpu") return a->cpu_percent > b->cpu_percent;
+        if (sort_by == "io") return (a->io_read_bps + a->io_write_bps) > (b->io_read_bps + b->io_write_bps);
+        if (sort_by == "pid") return a->pid < b->pid;
+        if (sort_by == "name") return a->comm < b->comm;
+        return a->rss_bytes > b->rss_bytes;
+    });
+
+    JsonValue arr = JsonValue::array();
+    int64_t count = 0;
+    for (const auto* p : list) {
+        JsonValue item = JsonValue::object();
+        item.set("pid", p->pid);
+        item.set("ppid", p->ppid);
+        item.set("distro", p->distro);
+        item.set("comm", p->comm);
+        item.set("username", p->username);
+        item.set("threads", p->threads);
+        item.set("cpu_percent", p->cpu_percent);
+        item.set("rss_bytes", p->rss_bytes);
+        item.set("io_read_bps", p->io_read_bps);
+        item.set("io_write_bps", p->io_write_bps);
+        item.set("state", std::string(1, p->state));
+        item.set("cmdline", p->cmdline);
+        arr.push_back(std::move(item));
+        if (++count >= limit) break;
+    }
+
+    JsonValue out = JsonValue::object();
+    out.set("hvsocket_connected", true);
+    out.set("cpu_percent", ws.cpu_percent);
+    out.set("ncpu", ws.ncpu);
+    out.set("mem_total_bytes", ws.mem_total_bytes);
+    out.set("mem_used_bytes", ws.mem_used_bytes);
+    out.set("mem_cache_bytes", ws.mem_cache_bytes);
+    out.set("vmmem_working_set_bytes", ws.vmmem_working_set_bytes);
+    out.set("total_matched", static_cast<uint64_t>(list.size()));
+    out.set("processes", std::move(arr));
+    return make_tool_json(out);
+}
+
+JsonValue McpServer::tool_control_wsl_process(const JsonValue& args) {
+    const auto* pid_val = args.find("pid");
+    if (!pid_val || !pid_val->is_number()) {
+        return make_tool_text("Missing required integer parameter 'pid'.", true);
+    }
+    const uint32_t pid = args.get_u32("pid");
+    const std::string action = to_lower_ascii(args.get_string("action"));
+    const bool tree = args.get_bool("tree", false);
+
+    int sig = 15;
+    if (action == "sigterm") sig = 15;
+    else if (action == "sigkill") sig = 9;
+    else if (action == "sigstop") sig = 19;
+    else if (action == "sigcont") sig = 18;
+    else return make_tool_text("Invalid 'action': " + action, true);
+
+    JsonValue extra = JsonValue::object();
+    extra.set("pid", pid);
+    extra.set("tree", tree);
+    return make_status_tool_result(wsl_manager_.send_signal(pid, sig, tree), action, std::move(extra));
+}
+
+JsonValue McpServer::tool_control_wsl_vm(const JsonValue& args) {
+    const std::string action = to_lower_ascii(args.get_string("action"));
+    const std::string distro = args.get_string("distro");
+    JsonValue extra = JsonValue::object();
+    if (!distro.empty()) extra.set("distro", distro);
+
+    if (action == "drop_caches") {
+        return make_status_tool_result(wsl_manager_.drop_caches(), action, std::move(extra));
+    }
+    if (action == "terminate_distro") {
+        if (distro.empty()) return make_tool_text("Missing required parameter 'distro'.", true);
+        return make_status_tool_result(WslManager::terminate_distro(distro), action, std::move(extra));
+    }
+    if (action == "shutdown_all") {
+        auto st = WslManager::shutdown_all();
+        wsl_manager_.disconnect();
+        return make_status_tool_result(st, action, std::move(extra));
+    }
+    return make_tool_text("Invalid 'action': " + action, true);
 }
 
 } // namespace ktm::mcp

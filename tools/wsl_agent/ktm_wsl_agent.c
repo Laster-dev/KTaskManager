@@ -15,7 +15,20 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#include <linux/vm_sockets.h>
+
+#ifndef AF_VSOCK
+#define AF_VSOCK 40
+#endif
+#ifndef VMADDR_CID_ANY
+#define VMADDR_CID_ANY (~0U)
+#endif
+struct sockaddr_vm {
+    unsigned short svm_family;
+    unsigned short svm_reserved1;
+    unsigned int svm_port;
+    unsigned int svm_cid;
+    unsigned char svm_zero[sizeof(struct sockaddr) - sizeof(unsigned short) - sizeof(unsigned short) - sizeof(unsigned int) - sizeof(unsigned int)];
+};
 
 /*
  * Compact binary/line protocol over AF_VSOCK (AF_HYPERV from Windows host).
@@ -75,8 +88,81 @@ typedef struct {
     unsigned long long io_write;
     unsigned long long mnt_ns;
     char comm[128];
+    char username[64];
     char cmdline[512];
 } ProcEntry;
+
+typedef struct {
+    unsigned int uid;
+    char name[48];
+} UidName;
+
+typedef struct {
+    unsigned long long mnt_ns;
+    int valid;
+    size_t count;
+    UidName entries[128];
+} PasswdCache;
+
+static PasswdCache g_passwd_cache[16];
+static size_t g_passwd_cache_count = 0;
+
+static void load_passwd_for_ns(int pid, unsigned long long mnt_ns, PasswdCache* cache) {
+    memset(cache, 0, sizeof(*cache));
+    cache->mnt_ns = mnt_ns;
+    cache->valid = 1;
+
+    char path[96];
+    snprintf(path, sizeof(path), "/proc/%d/root/etc/passwd", pid);
+    FILE* f = fopen(path, "r");
+    if (!f) return;
+
+    char line[512];
+    while (fgets(line, sizeof(line), f) && cache->count < 128) {
+        char* c1 = strchr(line, ':');
+        if (!c1) continue;
+        *c1 = '\0';
+        char* c2 = strchr(c1 + 1, ':');
+        if (!c2) continue;
+        char* c3 = strchr(c2 + 1, ':');
+        if (!c3) continue;
+        *c3 = '\0';
+
+        unsigned int uid = (unsigned int)strtoul(c2 + 1, NULL, 10);
+        UidName* un = &cache->entries[cache->count++];
+        un->uid = uid;
+        snprintf(un->name, sizeof(un->name), "%.47s", line);
+        sanitize_field(un->name);
+    }
+    fclose(f);
+}
+
+static void resolve_username(int pid, unsigned long long mnt_ns, uid_t uid, char* out, size_t cap) {
+    if (uid == 0) {
+        snprintf(out, cap, "root");
+        return;
+    }
+    PasswdCache* found = NULL;
+    for (size_t i = 0; i < g_passwd_cache_count; ++i) {
+        if (g_passwd_cache[i].valid && g_passwd_cache[i].mnt_ns == mnt_ns) {
+            found = &g_passwd_cache[i];
+            break;
+        }
+    }
+    if (!found && mnt_ns != 0 && g_passwd_cache_count < 16) {
+        found = &g_passwd_cache[g_passwd_cache_count++];
+        load_passwd_for_ns(pid, mnt_ns, found);
+    }
+    if (found) {
+        for (size_t i = 0; i < found->count; ++i) {
+            if (found->entries[i].uid == (unsigned int)uid) {
+                snprintf(out, cap, "%s", found->entries[i].name);
+                return;
+            }
+        }
+    }
+    snprintf(out, cap, "%u", (unsigned int)uid);
+}
 
 static unsigned long long get_mnt_ns(int pid) {
     char path[64], target[128];
@@ -163,6 +249,7 @@ static int parse_proc_entry(int pid, ProcEntry* out, long page_kb) {
     }
 
     out->mnt_ns = get_mnt_ns(pid);
+    resolve_username(pid, out->mnt_ns, out->uid, out->username, sizeof(out->username));
 
     // cmdline (NUL-separated)
     snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
@@ -304,10 +391,10 @@ static void handle_snapshot(int client_fd) {
             }
 
             ln = snprintf(line, sizeof(line),
-                          "P\t%d\t%d\t%d\t%u\t%c\t%ld\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%s\t%s\n",
+                          "P\t%d\t%d\t%d\t%u\t%c\t%ld\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%s\t%s\t%s\n",
                           pe.pid, pe.ppid, pe.pgid, (unsigned)pe.uid, pe.state, pe.threads,
                           pe.cpu_ticks, pe.rss_kb, pe.vsize_kb, pe.io_read, pe.io_write,
-                          pe.mnt_ns, pe.comm, pe.cmdline);
+                          pe.mnt_ns, pe.comm, pe.username, pe.cmdline);
             if (ln > 0) sb_append(&sb, line, (size_t)ln);
         }
         closedir(dir);
@@ -399,6 +486,26 @@ static void handle_client(int client_fd) {
                 } else {
                     send_all(client_fd, "ERR 22\n", 7);
                 }
+            } else if (buf[0] == 'D') {
+                sync();
+                int dfd = open("/proc/sys/vm/drop_caches", O_WRONLY);
+                if (dfd >= 0) {
+                    ssize_t wn = write(dfd, "3\n", 2);
+                    int saved_err = errno;
+                    close(dfd);
+                    if (wn == 2) send_all(client_fd, "OK\n", 3);
+                    else {
+                        char err[64];
+                        int el = snprintf(err, sizeof(err), "ERR %d\n", saved_err);
+                        if (el > 0) send_all(client_fd, err, (size_t)el);
+                    }
+                } else {
+                    char err[64];
+                    int el = snprintf(err, sizeof(err), "ERR %d\n", errno);
+                    if (el > 0) send_all(client_fd, err, (size_t)el);
+                }
+            } else if (buf[0] == 'V') {
+                send_all(client_fd, "2\n", 2);
             } else if (buf[0] == 'Q') {
                 send_all(client_fd, "OK\n", 3);
                 g_running = 0;

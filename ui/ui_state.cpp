@@ -1329,8 +1329,9 @@ void load_ui_config(UiAppState& state) {
     state.theme_mode.set(std::clamp(cfg.theme_mode, 0, 2));
     state.is_dark.set(resolve_theme_is_dark(state.theme_mode.get()));
     state.backdrop_idx.set(cfg.backdrop_idx);
-    state.update_speed_idx.set(cfg.update_speed_idx);
-    state.prev_non_paused_speed_idx = (cfg.update_speed_idx != 3) ? cfg.update_speed_idx : 1;
+    const int loaded_speed = (cfg.update_speed_idx == 3) ? 1 : cfg.update_speed_idx;
+    state.update_speed_idx.set(loaded_speed);
+    state.prev_non_paused_speed_idx = loaded_speed;
     state.byte_unit_idx.set(cfg.byte_unit_idx);
     set_byte_unit_mode(cfg.byte_unit_idx);
 

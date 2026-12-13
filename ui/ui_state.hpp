@@ -6,6 +6,8 @@
 #include "ktm/updater.hpp"
 #include "ktm/wsl_manager.hpp"
 
+namespace ktm::win32_tray { class SystemTrayIcon; }
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -105,6 +107,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktm::TaskManagerEngine engine;
     ktui::Application* app = nullptr;
     ktui::Window* window = nullptr;
+    ktm::win32_tray::SystemTrayIcon* tray_icon = nullptr;
 
     ktm::SnapshotPtr snapshot;
     std::chrono::steady_clock::time_point last_sample_time = std::chrono::steady_clock::now();
@@ -174,12 +177,16 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktm::WslManager wsl_manager;
     ktui::State<uint64_t> wsl_rev{0};
     ktui::State<int> wsl_distro_filter_idx{0};
+    ktui::State<int> wsl_view_mode{0}; // 0=扁平列表, 1=进程树
     ktui::State<uint32_t> selected_wsl_pid{0};
     std::vector<ktm::WslDistroInfo> wsl_distros;
     ktm::WslSnapshot wsl_snapshot;
     std::vector<ktm::WslProcessInfo> wsl_sorted_items;
-    int wsl_sort_col = 4;
-    int wsl_sort_dir = 1;
+    std::vector<uint32_t> wsl_visible_pids;
+    std::unordered_map<uint32_t, ktm::WslProcessInfo> wsl_proc_by_pid;
+    std::unordered_set<uint32_t> wsl_collapsed_pids;
+    int wsl_sort_col = 0;
+    int wsl_sort_dir = 0;
     std::chrono::steady_clock::time_point wsl_last_probe_time{};
     std::chrono::steady_clock::time_point wsl_zero_since{};
     bool wsl_has_zero_since = false;

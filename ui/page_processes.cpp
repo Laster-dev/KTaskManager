@@ -1321,6 +1321,37 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem(KTMT("File lock inspector..."))
                 .svg(menu_icons::kLock)
                 .on_click([&state]() { show_file_lock_inspector_flow(state); }));
+            {
+                std::string lp = pname;
+                for (char& ch : lp) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                if ((lp == "vmmem" || lp == "vmmem.exe" || lp == "vmmemwsl" || lp == "vmmemwsl.exe") &&
+                    state.wsl_nav_visible.get()) {
+                    std::string first_distro;
+                    for (const auto& d : state.wsl_distros) {
+                        if (d.version == 2 && d.is_running) { first_distro = d.name; break; }
+                    }
+                    items.push_back(ktui::MenuFlyoutItem::separator());
+                    if (!first_distro.empty()) {
+                        items.push_back(ktui::MenuFlyoutItem(KTMT("View WSL 2 processes"))
+                            .svg(menu_icons::kInspector)
+                            .on_click([&state, first_distro]() {
+                                state.nav_selected.set("wsl:" + first_distro);
+                            }));
+                    }
+                    if (ktm::SystemController::is_elevated()) {
+                        items.push_back(ktui::MenuFlyoutItem(KTMT("Drop WSL page cache"))
+                            .on_click([&state]() {
+                                notify_status(KTMT("Drop WSL page cache"), state.wsl_manager.drop_caches());
+                            }));
+                    }
+                    items.push_back(ktui::MenuFlyoutItem(KTMT("Shutdown all WSL"))
+                        .svg(menu_icons::kEndTask)
+                        .on_click([&state]() {
+                            notify_status(KTMT("Shutdown all WSL"), ktm::WslManager::shutdown_all());
+                            state.wsl_manager.disconnect();
+                        }));
+                }
+            }
             items.push_back(ktui::MenuFlyoutItem::separator());
             const int vm = state.proc_view_mode.get();
             items.push_back(ktui::MenuFlyoutItem(KTMT("View mode"))

@@ -3,6 +3,7 @@
 #include "ktm/models.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -32,9 +33,12 @@ struct WslProcessInfo {
     uint64_t vsize_bytes = 0;
     uint64_t io_read_bytes = 0;
     uint64_t io_write_bytes = 0;
+    double io_read_bps = 0.0;
+    double io_write_bps = 0.0;
     uint64_t mnt_ns = 0;
     std::string distro;
     std::string comm;
+    std::string username;
     std::string cmdline;
 };
 
@@ -81,12 +85,18 @@ public:
     // Collect full VM snapshot via AF_HYPERV (admin only).
     WslSnapshot collect_snapshot(uint64_t host_vmmem_bytes, const std::vector<WslDistroInfo>& known_distros);
 
+    // Pre-warm AF_HYPERV connection / agent asynchronously when WSL 2 boots.
+    void prewarm();
+
     // Close active AF_HYPERV connection (e.g., when leaving WSL page).
     void disconnect();
 
     // Send POSIX signal to a process or process tree inside WSL2 VM.
     // Common signals: SIGTERM (15), SIGKILL (9), SIGSTOP (19), SIGCONT (18).
     Status send_signal(uint32_t pid, int sig, bool tree = false);
+
+    // Flush Linux page cache / slab inside WSL2 VM (`sync; echo 3 > /proc/sys/vm/drop_caches`)
+    Status drop_caches();
 
     static Status terminate_distro(const std::string& distro);
     static Status shutdown_all();
@@ -101,7 +111,9 @@ private:
     std::atomic<uintptr_t> sock_{static_cast<uintptr_t>(~0ULL)};
     uint64_t prev_total_cpu_ticks_ = 0;
     uint64_t prev_idle_cpu_ticks_ = 0;
+    std::chrono::steady_clock::time_point prev_snap_time_{};
     std::unordered_map<uint32_t, uint64_t> prev_proc_ticks_;
+    std::unordered_map<uint32_t, std::pair<uint64_t, uint64_t>> prev_proc_io_;
 };
 
 } // namespace ktm

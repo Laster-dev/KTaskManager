@@ -1457,6 +1457,34 @@ struct PerformanceCollector::Impl {
             mem_state.free_bytes = (mem_state.available_bytes > mem_state.standby_bytes)
                                        ? (mem_state.available_bytes - mem_state.standby_bytes)
                                        : 0;
+
+            struct KtmSystemMemoryListInfo {
+                ULONG_PTR ZeroPageCount;
+                ULONG_PTR FreePageCount;
+                ULONG_PTR ModifiedPageCount;
+                ULONG_PTR ModifiedNoWritePageCount;
+                ULONG_PTR BadPageCount;
+                ULONG_PTR PageCountByPriority[8];
+                ULONG_PTR RepurposedPagesByPriority[8];
+                ULONG_PTR ModifiedPageCountPageFile;
+            };
+            if (auto ntqsi = get_nt_query_sys_info()) {
+                KtmSystemMemoryListInfo mli{};
+                ULONG ret_len = 0;
+                if (ntqsi(80 /*SystemMemoryListInformation*/, &mli, sizeof(mli), &ret_len) == 0) {
+                    uint64_t standby_pages = 0;
+                    for (int pr = 0; pr < 8; ++pr) {
+                        standby_pages += static_cast<uint64_t>(mli.PageCountByPriority[pr]);
+                    }
+                    mem_state.standby_bytes = standby_pages * page;
+                    mem_state.modified_bytes =
+                        (static_cast<uint64_t>(mli.ModifiedPageCount) +
+                         static_cast<uint64_t>(mli.ModifiedNoWritePageCount)) * page;
+                    mem_state.free_bytes =
+                        (static_cast<uint64_t>(mli.ZeroPageCount) +
+                         static_cast<uint64_t>(mli.FreePageCount)) * page;
+                }
+            }
         }
 
         if (installed_phys_bytes > mem_state.total_physical_bytes) {

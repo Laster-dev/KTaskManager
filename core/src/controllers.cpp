@@ -2220,6 +2220,86 @@ Result<std::vector<uint32_t>> SystemController::find_file_locking_pids(const std
     return Result<std::vector<uint32_t>>::success(std::move(pids));
 }
 
+SystemController::MemoryPurgeResult SystemController::purge_system_memory(MemoryPurgeAction action) {
+    MemoryPurgeResult res;
+    if (!win::is_process_elevated()) {
+        res.status = Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
+                                   "Administrator elevation required to purge system memory lists");
+        return res;
+    }
+
+    // Enable SeProfileSingleProcessPrivilege on current process token
+    HANDLE tok_raw = nullptr;
+    if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok_raw)) {
+        LUID luid{};
+        if (::LookupPrivilegeValueW(nullptr, L"SeProfileSingleProcessPrivilege", &luid)) {
+            TOKEN_PRIVILEGES tp{};
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Luid = luid;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            ::AdjustTokenPrivileges(tok_raw, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+        }
+        ::CloseHandle(tok_raw);
+    }
+
+    using NtSetSystemInformationFn = LONG(NTAPI*)(ULONG SystemInformationClass, PVOID SystemInformation, ULONG Length);
+    auto fn_nt_set = reinterpret_cast<NtSetSystemInformationFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtSetSystemInformation"));
+    if (!fn_nt_set) {
+        res.status = Status::error(ErrorCode::NotSupported, 0, "NtSetSystemInformation unavailable");
+        return res;
+    }
+
+    MEMORYSTATUSEX ms_before{};
+    ms_before.dwLength = sizeof(ms_before);
+    if (::GlobalMemoryStatusEx(&ms_before)) {
+        res.before_available_bytes = ms_before.ullAvailPhys;
+    }
+
+    auto exec_cmd = [&](DWORD cmd) -> LONG {
+        return fn_nt_set(80 /*SystemMemoryListInformation*/, &cmd, sizeof(cmd));
+    };
+
+    LONG st = 0;
+    switch (action) {
+        case MemoryPurgeAction::PurgeStandbyList:
+            st = exec_cmd(4 /*MemoryPurgeStandbyList*/);
+            break;
+        case MemoryPurgeAction::PurgePriority0Standby:
+            st = exec_cmd(5 /*MemoryPurgeLowPriorityStandbyList*/);
+            break;
+        case MemoryPurgeAction::FlushModifiedList:
+            st = exec_cmd(3 /*MemoryFlushModifiedList*/);
+            break;
+        case MemoryPurgeAction::EmptyWorkingSets:
+            st = exec_cmd(2 /*MemoryEmptyWorkingSets*/);
+            break;
+        case MemoryPurgeAction::PurgeAll:
+            st = exec_cmd(2 /*MemoryEmptyWorkingSets*/);
+            if (st == 0) st = exec_cmd(3 /*MemoryFlushModifiedList*/);
+            if (st == 0) st = exec_cmd(4 /*MemoryPurgeStandbyList*/);
+            break;
+    }
+
+    MEMORYSTATUSEX ms_after{};
+    ms_after.dwLength = sizeof(ms_after);
+    if (::GlobalMemoryStatusEx(&ms_after)) {
+        res.after_available_bytes = ms_after.ullAvailPhys;
+    }
+    if (res.after_available_bytes > res.before_available_bytes) {
+        res.freed_bytes = res.after_available_bytes - res.before_available_bytes;
+    }
+
+    if (st != 0) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "NtSetSystemInformation failed: 0x%08lX", static_cast<unsigned long>(st));
+        res.status = Status::error(ErrorCode::AccessDenied, static_cast<uint32_t>(st), buf);
+    } else {
+        res.status = Status::success();
+    }
+    return res;
+}
+
 bool SystemController::enable_debug_privilege() noexcept {
     return win::enable_debug_privilege();
 }

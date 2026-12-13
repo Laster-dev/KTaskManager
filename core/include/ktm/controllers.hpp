@@ -103,6 +103,22 @@ public:
     static std::vector<std::string> get_run_mru_history();
     static void record_run_mru_history(const std::string& command);
     static Result<std::vector<uint32_t>> find_file_locking_pids(const std::string& file_path);
+
+    enum class MemoryPurgeAction : uint8_t {
+        PurgeStandbyList = 0,
+        PurgePriority0Standby = 1,
+        FlushModifiedList = 2,
+        EmptyWorkingSets = 3,
+        PurgeAll = 4
+    };
+    struct MemoryPurgeResult {
+        Status status;
+        uint64_t before_available_bytes = 0;
+        uint64_t after_available_bytes = 0;
+        uint64_t freed_bytes = 0;
+    };
+    static MemoryPurgeResult purge_system_memory(MemoryPurgeAction action);
+
     static bool enable_debug_privilege() noexcept;
     static bool is_elevated() noexcept;
 };

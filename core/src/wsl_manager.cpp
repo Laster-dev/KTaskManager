@@ -10,6 +10,7 @@
 #include <hvsocket.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include "ktm/wsl_manager.hpp"
 #include "ktm/win_utils.hpp"
@@ -335,6 +336,26 @@ WslManager::~WslManager() {
 WslProbeResult WslManager::probe_wsl2_status(bool has_vmmem_process) {
     WslProbeResult res;
 
+    if (!has_vmmem_process) {
+        HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe{};
+            pe.dwSize = sizeof(pe);
+            if (::Process32FirstW(snap, &pe)) {
+                do {
+                    if (_wcsicmp(pe.szExeFile, L"vmmem") == 0 ||
+                        _wcsicmp(pe.szExeFile, L"vmmem.exe") == 0 ||
+                        _wcsicmp(pe.szExeFile, L"vmmemWSL") == 0 ||
+                        _wcsicmp(pe.szExeFile, L"vmmemWSL.exe") == 0) {
+                        has_vmmem_process = true;
+                        break;
+                    }
+                } while (::Process32NextW(snap, &pe));
+            }
+            ::CloseHandle(snap);
+        }
+    }
+
     HKEY root_key = nullptr;
     if (::RegOpenKeyExW(HKEY_CURRENT_USER,
                         L"Software\\Microsoft\\Windows\\CurrentVersion\\Lxss",
@@ -446,14 +467,15 @@ void WslManager::disconnect() {
 }
 
 bool WslManager::deploy_and_start_agent(std::string& err_out) {
-    // Stage gzip-compressed ELF in %TEMP%\ktm_wsl_agent.gz so WSL reads via /mnt/<drive>/... without stdin pipe stalls
+    // Stage version-tagged gzip ELF in %TEMP%\ktm_wsl_agent_<tag>.gz
     wchar_t temp_dir[MAX_PATH]{};
     DWORD n = ::GetTempPathW(MAX_PATH, temp_dir);
     if (n == 0 || n >= MAX_PATH) {
         err_out = "GetTempPathW failed";
         return false;
     }
-    const std::wstring gz_win_path = std::wstring(temp_dir) + L"ktm_wsl_agent.gz";
+    const std::wstring tag_w = win::utf8_to_wide(kWslAgentTag);
+    const std::wstring gz_win_path = std::wstring(temp_dir) + L"ktm_wsl_agent_" + tag_w + L".gz";
 
     bool need_write = true;
     {
@@ -497,14 +519,17 @@ bool WslManager::deploy_and_start_agent(std::string& err_out) {
     std::string out;
     DWORD code = 1;
     const std::wstring wsl_path_w = win::utf8_to_wide(gz_wsl);
+    const std::wstring remote_bin = L"/run/ktm_wsl_agent_" + tag_w;
     const std::wstring script =
         L"--system -u root -- sh -c \""
-        L"gzip -dc '" + wsl_path_w + L"' > /run/ktm_wsl_agent.tmp && "
-        L"chmod +x /run/ktm_wsl_agent.tmp && "
-        L"mv -f /run/ktm_wsl_agent.tmp /run/ktm_wsl_agent && "
-        L"/run/ktm_wsl_agent --vsock 50050 --daemon\"";
+        L"([ -x '" + remote_bin + L"' ] || ("
+        L"rm -f /run/ktm_wsl_agent /run/ktm_wsl_agent_v* && "
+        L"gzip -dc '" + wsl_path_w + L"' > '" + remote_bin + L".tmp' && "
+        L"chmod +x '" + remote_bin + L".tmp' && "
+        L"mv -f '" + remote_bin + L".tmp' '" + remote_bin + L"')) && "
+        L"'" + remote_bin + L"' --vsock 50050 --daemon\"";
 
-    if (!run_wsl_command(script, nullptr, 0, &out, 5000, &code)) {
+    if (!run_wsl_command(script, nullptr, 0, &out, 15000, &code)) {
         err_out = "Timed out launching WSL2 agent";
         return false;
     }
@@ -574,7 +599,26 @@ bool WslManager::ensure_connected(std::string& err_out) {
         return s;
     };
 
-    SOCKET s = try_connect(300);
+    auto verify_proto = [&](SOCKET candidate) -> bool {
+        const char* vcmd = "V\n";
+        if (::send(candidate, vcmd, 2, 0) != 2) return false;
+        char vbuf[32]{};
+        int vn = ::recv(candidate, vbuf, sizeof(vbuf) - 1, 0);
+        if (vn <= 0) return false;
+        const int ver = std::atoi(vbuf);
+        if (ver == kWslAgentProtoVersion) return true;
+        // Older agent running: tell it to quit cleanly so we can upgrade
+        const char* qcmd = "Q\n";
+        (void)::send(candidate, qcmd, 2, 0);
+        return false;
+    };
+
+    SOCKET s = try_connect(60);
+    if (s != INVALID_SOCKET && !verify_proto(s)) {
+        ::closesocket(s);
+        s = INVALID_SOCKET;
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    }
     if (s == INVALID_SOCKET) {
         if (!deploy_and_start_agent(err_out)) {
             return false;
@@ -725,7 +769,8 @@ WslSnapshot WslManager::collect_snapshot(uint64_t host_vmmem_bytes,
             p.io_write_bytes = std::strtoull(cols[11].c_str(), nullptr, 10);
             p.mnt_ns = std::strtoull(cols[12].c_str(), nullptr, 10);
             p.comm = cols[13];
-            p.cmdline = (cols.size() >= 15 && !cols[14].empty()) ? cols[14] : p.comm;
+            p.username = (cols.size() >= 15 && !cols[14].empty()) ? cols[14] : std::to_string(p.uid);
+            p.cmdline = (cols.size() >= 16 && !cols[15].empty()) ? cols[15] : p.comm;
             snap.processes.push_back(std::move(p));
         }
     }
@@ -744,8 +789,17 @@ WslSnapshot WslManager::collect_snapshot(uint64_t host_vmmem_bytes,
     prev_total_cpu_ticks_ = total_ticks;
     prev_idle_cpu_ticks_ = idle_ticks;
 
+    const auto now_tp = std::chrono::steady_clock::now();
+    double dt_sec = 0.0;
+    if (prev_snap_time_.time_since_epoch().count() != 0) {
+        dt_sec = std::chrono::duration<double>(now_tp - prev_snap_time_).count();
+    }
+    prev_snap_time_ = now_tp;
+
     std::unordered_map<uint32_t, uint64_t> next_proc_ticks;
+    std::unordered_map<uint32_t, std::pair<uint64_t, uint64_t>> next_proc_io;
     next_proc_ticks.reserve(snap.processes.size());
+    next_proc_io.reserve(snap.processes.size());
 
     // Build PID -> index for ancestor distro resolution
     std::unordered_map<uint32_t, size_t> pid_idx;
@@ -753,6 +807,7 @@ WslSnapshot WslManager::collect_snapshot(uint64_t host_vmmem_bytes,
     for (size_t i = 0; i < snap.processes.size(); ++i) {
         pid_idx[snap.processes[i].pid] = i;
         next_proc_ticks[snap.processes[i].pid] = snap.processes[i].cpu_ticks;
+        next_proc_io[snap.processes[i].pid] = {snap.processes[i].io_read_bytes, snap.processes[i].io_write_bytes};
 
         if (delta_total_ticks > 0) {
             auto it = prev_proc_ticks_.find(snap.processes[i].pid);
@@ -763,8 +818,20 @@ WslSnapshot WslManager::collect_snapshot(uint64_t host_vmmem_bytes,
                     0.0, 100.0);
             }
         }
+        if (dt_sec > 0.05) {
+            auto it_io = prev_proc_io_.find(snap.processes[i].pid);
+            if (it_io != prev_proc_io_.end()) {
+                const uint64_t dr = (snap.processes[i].io_read_bytes >= it_io->second.first)
+                                        ? (snap.processes[i].io_read_bytes - it_io->second.first) : 0;
+                const uint64_t dw = (snap.processes[i].io_write_bytes >= it_io->second.second)
+                                        ? (snap.processes[i].io_write_bytes - it_io->second.second) : 0;
+                snap.processes[i].io_read_bps = static_cast<double>(dr) / dt_sec;
+                snap.processes[i].io_write_bps = static_cast<double>(dw) / dt_sec;
+            }
+        }
     }
     prev_proc_ticks_ = std::move(next_proc_ticks);
+    prev_proc_io_ = std::move(next_proc_io);
 
     // Resolve distro via mnt_ns or parent chain (handles systemd-udevd/resolved private mount namespaces)
     for (size_t i = 0; i < snap.processes.size(); ++i) {
@@ -794,6 +861,13 @@ WslSnapshot WslManager::collect_snapshot(uint64_t host_vmmem_bytes,
     return snap;
 }
 
+void WslManager::prewarm() {
+    if (!win::is_process_elevated()) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    std::string err;
+    (void)ensure_connected(err);
+}
+
 Status WslManager::send_signal(uint32_t pid, int sig, bool tree) {
     if (!win::is_process_elevated()) {
         return Status::error(ErrorCode::AccessDenied, 0, "Administrator elevation required");
@@ -815,6 +889,22 @@ Status WslManager::send_signal(uint32_t pid, int sig, bool tree) {
         return Status::success();
     }
     return Status::error(ErrorCode::SystemError, 0, resp.empty() ? "AF_HYPERV signal failed" : trim_ascii(resp));
+}
+
+Status WslManager::drop_caches() {
+    if (!win::is_process_elevated()) {
+        return Status::error(ErrorCode::AccessDenied, 0, "Administrator elevation required");
+    }
+    std::lock_guard<std::mutex> lk(mu_);
+    std::string err;
+    if (!ensure_connected(err)) {
+        return Status::error(ErrorCode::SystemError, 0, err);
+    }
+    std::string resp = send_command_locked("D\n", false);
+    if (resp.rfind("OK", 0) == 0) {
+        return Status::success();
+    }
+    return Status::error(ErrorCode::SystemError, 0, resp.empty() ? "AF_HYPERV drop_caches failed" : trim_ascii(resp));
 }
 
 Status WslManager::terminate_distro(const std::string& distro) {

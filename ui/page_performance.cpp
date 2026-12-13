@@ -1231,6 +1231,9 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
             {KTMT("Paged pool"), fmt_bytes(perf.memory.paged_pool_bytes)}
         });
 
+        specs.push_back({KTMT("Standby:"), fmt_bytes(perf.memory.standby_bytes)});
+        specs.push_back({KTMT("Modified:"), fmt_bytes(perf.memory.modified_bytes)});
+        specs.push_back({KTMT("Free:"), fmt_bytes(perf.memory.free_bytes)});
         specs.push_back({KTMT("Speed:"), std::to_string(perf.memory.speed_mts) + " MT/s"});
         specs.push_back({KTMT("Slots used:"), std::to_string(perf.memory.slots_used) + " / " + std::to_string(perf.memory.slots_total)});
         specs.push_back({KTMT("Form factor:"), perf.memory.form_factor});

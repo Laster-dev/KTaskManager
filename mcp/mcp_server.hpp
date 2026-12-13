@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ktm/engine.hpp"
+#include "ktm/wsl_manager.hpp"
 #include "json.hpp"
 
 #include <cstdio>
@@ -24,6 +25,7 @@ public:
 
 private:
     TaskManagerEngine& engine_;
+    WslManager wsl_manager_;
     uint32_t initial_delta_wait_ms_ = 250;
     bool initialized_ = false;
     bool has_warm_delta_ = false;
@@ -46,6 +48,16 @@ private:
     JsonValue tool_set_process_state(const JsonValue& args);
     JsonValue tool_control_service(const JsonValue& args);
     JsonValue tool_create_memory_dump(const JsonValue& args);
+    JsonValue tool_list_app_history(const JsonValue& args);
+    JsonValue tool_list_users(const JsonValue& args);
+    JsonValue tool_set_process_affinity(const JsonValue& args);
+    JsonValue tool_run_new_task(const JsonValue& args);
+    JsonValue tool_close_tcp_connection(const JsonValue& args);
+    JsonValue tool_purge_memory(const JsonValue& args);
+    JsonValue tool_list_wsl_distros(const JsonValue& args);
+    JsonValue tool_list_wsl_processes(const JsonValue& args);
+    JsonValue tool_control_wsl_process(const JsonValue& args);
+    JsonValue tool_control_wsl_vm(const JsonValue& args);
 };
 
 } // namespace ktm::mcp
