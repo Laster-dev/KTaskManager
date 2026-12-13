@@ -5516,9 +5516,39 @@ private:
 } // namespace ktui
 // ===== END KTUI/include/ktui/animation/motion_settings.hpp =====
 
+#include <algorithm>
 #include <optional>
 
 namespace ktui {
+
+struct SystemAccentPalette {
+    Color base{};
+    Color light2{};
+    Color dark1{};
+    bool valid{false};
+};
+
+[[nodiscard]] SystemAccentPalette query_system_accent_palette() noexcept;
+
+inline void apply_system_accent_to_colors(ColorPalette& colors, bool is_dark) noexcept {
+    const SystemAccentPalette pal = query_system_accent_palette();
+    if (!pal.valid) return;
+
+    const Color p = is_dark ? pal.light2 : pal.dark1;
+    auto scale_rgb = [](const Color& c, float factor) noexcept -> Color {
+        return Color{
+            std::clamp(c.r * factor, 0.0f, 1.0f),
+            std::clamp(c.g * factor, 0.0f, 1.0f),
+            std::clamp(c.b * factor, 0.0f, 1.0f),
+            c.a
+        };
+    };
+    colors.primary = p;
+    colors.primary_hover = is_dark ? scale_rgb(p, 0.92f) : scale_rgb(p, 1.12f);
+    colors.primary_active = is_dark ? scale_rgb(p, 0.84f) : scale_rgb(p, 1.24f);
+    const float lum = 0.299f * p.r + 0.587f * p.g + 0.114f * p.b;
+    colors.on_primary = (lum > 0.55f) ? Color{0.0f, 0.0f, 0.0f, 0.90f} : Color{1.0f, 1.0f, 1.0f, 1.0f};
+}
 
 // 完整主题聚合对象 (严格对齐 Windows 11 Fluent 2 / WinUI 3 官方设计令牌体系)
 struct Theme {
@@ -5578,11 +5608,12 @@ struct Theme {
         t.colors.border = Color{1.0f, 1.0f, 1.0f, 0.0837f};                                         // SurfaceStrokeColorDefault
         t.colors.border_subtle = Color{1.0f, 1.0f, 1.0f, 0.0578f};                                  // CardStrokeColorDefault
 
-        // 系统强调色 (WinUI 3 Dark: SystemAccentColorLight2 #60CDFF)
+        // 系统强调色 (WinUI 3 Dark: SystemAccentColorLight2，优先读取 Windows 系统强调色，默认回退 #60CDFF)
         t.colors.primary = Color{96.0f / 255.0f, 205.0f / 255.0f, 255.0f / 255.0f, 1.0f};           // #60CDFF
         t.colors.primary_hover = Color{88.0f / 255.0f, 188.0f / 255.0f, 235.0f / 255.0f, 1.0f};     // #58BCEB
         t.colors.primary_active = Color{78.0f / 255.0f, 168.0f / 255.0f, 212.0f / 255.0f, 1.0f};    // #4EA8D4
         t.colors.on_primary = Color{0.0f, 0.0f, 0.0f, 0.90f};                                       // TextOnAccentFillColorPrimary (Dark)
+        apply_system_accent_to_colors(t.colors, true);
 
         t.colors.secondary = Color{1.0f, 1.0f, 1.0f, 0.0605f};                                      // ControlFillColorDefault
         t.colors.secondary_hover = Color{1.0f, 1.0f, 1.0f, 0.0837f};                                // ControlFillColorSecondary
@@ -5644,11 +5675,12 @@ struct Theme {
         t.colors.border = Color{0.0f, 0.0f, 0.0f, 0.0578f};                                         // CardStrokeColorDefault
         t.colors.border_subtle = Color{0.0f, 0.0f, 0.0f, 0.04f};
 
-        // 系统强调色 (WinUI 3 Light: SystemAccentColorDark1 #005FB8)
+        // 系统强调色 (WinUI 3 Light: SystemAccentColorDark1，优先读取 Windows 系统强调色，默认回退 #005FB8)
         t.colors.primary = Color{0.0f / 255.0f, 95.0f / 255.0f, 184.0f / 255.0f, 1.0f};             // #005FB8
         t.colors.primary_hover = Color{25.0f / 255.0f, 110.0f / 255.0f, 192.0f / 255.0f, 1.0f};     // #196EC0
         t.colors.primary_active = Color{50.0f / 255.0f, 126.0f / 255.0f, 200.0f / 255.0f, 1.0f};    // #327EC8
         t.colors.on_primary = Color{1.0f, 1.0f, 1.0f, 1.0f};                                        // TextOnAccentFillColorPrimary (Light)
+        apply_system_accent_to_colors(t.colors, false);
 
         t.colors.secondary = Color{1.0f, 1.0f, 1.0f, 0.70f};
         t.colors.secondary_hover = Color{249.0f / 255.0f, 249.0f / 255.0f, 249.0f / 255.0f, 0.50f};
@@ -45368,7 +45400,7 @@ enum class DataGridCellOverflow : uint8_t {
 
 // 单元格富视觉元数据（任务管理器级热力图底色 + 单元格图标，如效率模式绿叶）
 struct DataGridCellMeta {
-    float heat{0.0f};                    ///< 热力图强度（0.0 = 无底色，0.01~1.0 按梯度绘制主题强调色热力底色）
+    float heat{-1.0f};                   ///< 热力图强度（< 0 = 无底色，0.0~1.0 按梯度绘制系统强调色热力底色）
     std::string icon_svg;                ///< 可选单元格内嵌 SVG 图标路径
     std::optional<Color> icon_tint;      ///< 可选图标自定义着色（未指定时默认跟随正文色）
 };

@@ -241,8 +241,14 @@ const char* user_state_label(ktm::UserSessionState s) noexcept {
 }
 
 float heat_from_percent(double pct) noexcept {
-    if (pct < 1.0) return 0.0f;
-    return static_cast<float>(std::clamp(pct / 100.0, 0.08, 0.95));
+    if (pct < 0.5) return 0.0f;
+    if (pct < 10.0) {
+        return static_cast<float>(0.12 + (pct / 10.0) * 0.28);
+    }
+    if (pct < 50.0) {
+        return static_cast<float>(0.40 + ((pct - 10.0) / 40.0) * 0.45);
+    }
+    return static_cast<float>(std::clamp(0.85 + ((pct - 50.0) / 50.0) * 0.15, 0.85, 1.0));
 }
 
 namespace {
@@ -302,7 +308,6 @@ ktui::DataGridCellMeta efficiency_status_cell_meta(bool is_efficiency_mode) {
     }
     // Windows 11 Efficiency Mode green leaf SVG icon
     return ktui::DataGridCellMeta{
-        .heat = 0.0f,
         .icon_svg = "M17 8C8 10 5.9 16.17 3.82 21.34l1.89.66.95-2.3c.48.17.98.3 1.34.3C19 20 22 3 22 3c-1 2-8 2.25-13 3.25S2 11.5 2 13.5s1.75 3.75 1.75 3.75C7 8 17 8 17 8z",
         .icon_tint = ktui::Color{0.42f, 0.80f, 0.37f, 1.0f}
     };

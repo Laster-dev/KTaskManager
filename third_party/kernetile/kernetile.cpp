@@ -33571,11 +33571,12 @@ void FluentDataGridStyle::paint(PaintContext& ctx,
             const float cw = (c < state.col_widths.size()) ? state.col_widths[c] : 120.0f;
             const DataGridCellMeta* cmeta = (rv && c < rv->cell_meta.size()) ? &rv->cell_meta[c] : nullptr;
 
-            // 单元格热力图底色（如任务管理器 CPU / 内存 / GPU 蓝色热力渐变）
-            if (cmeta && cmeta->heat > 0.001f) {
+            // 单元格热力图底色（对齐 Windows 11 任务管理器：使用系统强调色基准，0% 资源格亦有基础底色）
+            if (cmeta && cmeta->heat >= 0.0f) {
                 const float h_clamped = std::clamp(cmeta->heat, 0.0f, 1.0f);
-                Color heat_c = resolved_style.accent;
-                heat_c.a = theme.is_dark ? (0.07f + h_clamped * 0.42f) : (0.05f + h_clamped * 0.28f);
+                const SystemAccentPalette sys_pal = query_system_accent_palette();
+                Color heat_c = sys_pal.valid ? sys_pal.base : resolved_style.accent;
+                heat_c.a = theme.is_dark ? (0.16f + h_clamped * 0.54f) : (0.08f + h_clamped * 0.34f);
                 ctx.draw_rect(Rect::from_xywh(cell_x, ry, cw, cur_rh - 1.0f), heat_c, 0.0f, 0.0f);
             }
 
@@ -76400,6 +76401,70 @@ void Win32UiaHost::notify_tree_updated() {
 #endif
 
 namespace ktui {
+
+SystemAccentPalette query_system_accent_palette() noexcept {
+    static SystemAccentPalette s_cached{};
+    static ULONGLONG s_last_query_tick = 0;
+    const ULONGLONG now = ::GetTickCount64();
+    if (s_last_query_tick != 0 && (now - s_last_query_tick) < 1000ULL) {
+        return s_cached;
+    }
+    s_last_query_tick = now;
+
+    SystemAccentPalette out{};
+    BYTE palette[32]{};
+    DWORD cb = sizeof(palette);
+    if (::RegGetValueW(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+            L"AccentPalette",
+            RRF_RT_REG_BINARY,
+            nullptr,
+            palette,
+            &cb) == ERROR_SUCCESS &&
+        cb >= 20) {
+        auto from_rgb = [](const BYTE* p) noexcept -> Color {
+            return Color{
+                static_cast<float>(p[0]) / 255.0f,
+                static_cast<float>(p[1]) / 255.0f,
+                static_cast<float>(p[2]) / 255.0f,
+                1.0f
+            };
+        };
+        out.light2 = from_rgb(palette + 4);   // index 1: SystemAccentColorLight2
+        out.base   = from_rgb(palette + 12);  // index 3: SystemAccentColor
+        out.dark1  = from_rgb(palette + 16);  // index 4: SystemAccentColorDark1
+        out.valid  = true;
+        s_cached = out;
+        return s_cached;
+    }
+
+    DWORD abgr = 0;
+    DWORD dw_cb = sizeof(abgr);
+    if (::RegGetValueW(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\DWM",
+            L"AccentColor",
+            RRF_RT_REG_DWORD,
+            nullptr,
+            &abgr,
+            &dw_cb) == ERROR_SUCCESS) {
+        const float r = static_cast<float>(abgr & 0xFFu) / 255.0f;
+        const float g = static_cast<float>((abgr >> 8) & 0xFFu) / 255.0f;
+        const float b = static_cast<float>((abgr >> 16) & 0xFFu) / 255.0f;
+        out.base = Color{r, g, b, 1.0f};
+        out.light2 = Color{
+            r + (1.0f - r) * 0.28f,
+            g + (1.0f - g) * 0.28f,
+            b + (1.0f - b) * 0.28f,
+            1.0f
+        };
+        out.dark1 = Color{r * 0.80f, g * 0.80f, b * 0.80f, 1.0f};
+        out.valid = true;
+    }
+    s_cached = out;
+    return s_cached;
+}
 
 namespace {
 struct DwmMargins { int left, right, top, bottom; };
