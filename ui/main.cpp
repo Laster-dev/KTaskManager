@@ -1369,7 +1369,7 @@ int main(int argc, char** argv) {
     // 动画开 = 曲线每秒平滑左移一格；动画关 = phase 恒为 0，新样本到达时一次跳一格。
     auto scroll_running = std::make_shared<std::atomic<bool>>(true);
     auto scroll_pending = std::make_shared<std::atomic<bool>>(false);
-    std::thread scroll_thread([state, &app, on_perf_page, scroll_running, scroll_pending]() {
+    std::thread scroll_thread([state, on_perf_page, scroll_running, scroll_pending]() {
         while (scroll_running->load(std::memory_order_relaxed)) {
             if (!on_perf_page->load(std::memory_order_relaxed) ||
                 !ktui::MotionSettings::animations_enabled()) {
@@ -1417,7 +1417,7 @@ int main(int argc, char** argv) {
     auto update_timer_running = std::make_shared<std::atomic<bool>>(true);
     std::thread update_timer_thread;
     if (!smoke_pages) {
-        update_timer_thread = std::thread([state, &app, update_timer_running]() {
+        update_timer_thread = std::thread([state, update_timer_running]() {
             auto sleep_interruptible = [&](int total_ms) -> bool {
                 for (int elapsed = 0; elapsed < total_ms; elapsed += 200) {
                     if (!update_timer_running->load(std::memory_order_relaxed)) return false;
@@ -1441,7 +1441,7 @@ int main(int argc, char** argv) {
     // Lightweight standalone WSL2 liveness trigger so sidebar visibility stays responsive even when update_speed is Paused
     std::thread wsl_probe_thread;
     if (!smoke_pages) {
-        wsl_probe_thread = std::thread([state, &app, update_timer_running]() {
+        wsl_probe_thread = std::thread([state, update_timer_running]() {
             while (update_timer_running->load(std::memory_order_relaxed)) {
                 for (int i = 0; i < 12; ++i) {
                     if (!update_timer_running->load(std::memory_order_relaxed)) return;

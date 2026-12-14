@@ -375,20 +375,6 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
             grid.set_tree_rows(std::move(rows));
         };
 
-        auto toggle_selected = [&state](bool enable) {
-            int idx = state.selected_startup_idx.get();
-            if (idx < 0 || static_cast<size_t>(idx) >= state.startup_sorted_items.size()) {
-                ktui::Toast(KTMT("Select a startup app first")).title(KTMT("Startup apps")).severity(ktui::ToastSeverity::Warning).show();
-                return;
-            }
-            const auto item = state.startup_sorted_items[static_cast<size_t>(idx)];
-            auto st = ktm::StartupController::set_startup_enabled(item, enable);
-            notify_status(enable ? KTMT("Enable startup item") : KTMT("Disable startup item"), st);
-            if (st.ok()) {
-                state.engine.invalidate_startup_cache();
-            }
-        };
-
         return ktui::DataGrid()
             .multi_select(false)
             .reserve_scrollbar_space(true)
@@ -912,18 +898,6 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 }
             }
         }
-    };
-
-    auto svc_action = [&state](int kind) {
-        int idx = state.selected_service_idx.get();
-        if (idx < 0 || static_cast<size_t>(idx) >= state.service_row_names.size()) {
-            ktui::Toast(KTMT("Select a service first")).title(KTMT("Services")).severity(ktui::ToastSeverity::Warning).show();
-            return;
-        }
-        const std::string& name = state.service_row_names[static_cast<size_t>(idx)];
-        if (kind == 0) notify_status(KTMT("Start service ") + name, ktm::ServiceController::start_service(name));
-        else if (kind == 1) notify_status(KTMT("Stop service ") + name, ktm::ServiceController::stop_service(name));
-        else if (kind == 2) notify_status(KTMT("Restart service ") + name, ktm::ServiceController::restart_service(name));
     };
 
     return ktui::DataGrid()

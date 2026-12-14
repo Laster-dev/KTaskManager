@@ -31,7 +31,6 @@ constexpr uint64_t kFlagHostedWindow  = 0x8ULL;       // bit 3: owned / hosted w
 constexpr uint64_t kFlagExplorer      = 0x10ULL;      // bit 4: explorer.exe
 constexpr uint64_t kFlagSidebar       = 0x10000ULL;   // bit 16: sidebar.exe in own session
 constexpr uint64_t kFlagImmersive1    = 0x100000ULL;  // bit 20: packaged / immersive type 1
-constexpr uint64_t kFlagImmersive2    = 0x200000ULL;  // bit 21: immersive type 2
 constexpr uint64_t kFlagBandSpecial   = 0x400000ULL;  // bit 22: band 0x10 or 2
 constexpr uint64_t kFlagTaskMgr       = 0x800000ULL;  // bit 23: Taskmgr.exe itself
 constexpr uint64_t kFlagSpecialKernel = 0x2000000ULL; // bit 25: special kernel process (1..4)
