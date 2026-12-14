@@ -1039,15 +1039,154 @@ std::string extract_package_family_name(const std::string& package_full_name) {
     return win::to_lower_ascii(package_full_name);
 }
 
-// Exact TaskManagerDataLayer.dll sub_180004324:
-// Queries WinRT Windows.Internal.StateRepository.Application (IID {07adcc9a-e505-48c2-b471-45af8561f6af})
-// to count visible apps (AppListEntry == 0) in a PackageFamilyName.
-// Returns >= 0 on success, or -1 if StateRepository is unavailable / package not found (e.g. unit tests).
-int query_state_repository_visible_app_count(const std::string& package_family_name) {
-    if (package_family_name.empty()) {
+// Counts visible apps (VisualElements without AppListEntry="none") in an AppxManifest.xml.
+// Returns >= 0 when an <Applications> section is parsed, or -1 if the manifest cannot be parsed.
+int count_visible_apps_in_appx_manifest(const std::string& raw_xml) {
+    if (raw_xml.empty()) {
         return -1;
     }
-    const std::string key = win::to_lower_ascii(package_family_name);
+
+    // Handle UTF-16LE BOM if present (rare; AppxManifest.xml is almost always UTF-8).
+    std::string xml;
+    if (raw_xml.size() >= 2 &&
+        static_cast<unsigned char>(raw_xml[0]) == 0xFF &&
+        static_cast<unsigned char>(raw_xml[1]) == 0xFE) {
+        const std::size_t wlen = (raw_xml.size() - 2) / 2;
+        std::wstring wxml(wlen, L'\0');
+        std::memcpy(wxml.data(), raw_xml.data() + 2, wlen * 2);
+        xml = win::wide_to_utf8(wxml);
+    } else {
+        xml = raw_xml;
+    }
+
+    // Strip XML comments <!-- ... --> so commented-out entries are ignored.
+    std::string clean;
+    clean.reserve(xml.size());
+    for (std::size_t pos = 0; pos < xml.size();) {
+        const std::size_t cstart = xml.find("<!--", pos);
+        if (cstart == std::string::npos) {
+            clean.append(xml, pos, std::string::npos);
+            break;
+        }
+        clean.append(xml, pos, cstart - pos);
+        const std::size_t cend = xml.find("-->", cstart + 4);
+        if (cend == std::string::npos) {
+            break;
+        }
+        pos = cend + 3;
+    }
+
+    const std::string low = win::to_lower_ascii(clean);
+    auto is_xml_space = [](char ch) noexcept -> bool {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    };
+
+    const std::size_t apps_open = low.find("<applications");
+    if (apps_open == std::string::npos) {
+        return -1;
+    }
+    const std::size_t apps_close = low.find("</applications>", apps_open);
+    const std::size_t scan_end = (apps_close != std::string::npos) ? apps_close : low.size();
+
+    int visible = 0;
+    std::size_t pos = apps_open + 13;
+    while (pos < scan_end) {
+        const std::size_t app_start = low.find("<application", pos);
+        if (app_start == std::string::npos || app_start >= scan_end) {
+            break;
+        }
+        const std::size_t after_name = app_start + 12;
+        if (after_name >= scan_end ||
+            (!is_xml_space(low[after_name]) && low[after_name] != '>' && low[after_name] != '/')) {
+            pos = after_name;
+            continue;
+        }
+        const std::size_t open_end = low.find('>', after_name);
+        if (open_end == std::string::npos || open_end >= scan_end) {
+            break;
+        }
+        // Self-closing <Application .../> has no VisualElements child.
+        if (open_end > after_name && low[open_end - 1] == '/') {
+            pos = open_end + 1;
+            continue;
+        }
+        const std::size_t app_close = low.find("</application>", open_end + 1);
+        const std::size_t elem_end = (app_close != std::string::npos && app_close < scan_end) ? app_close : scan_end;
+
+        // Locate <VisualElements ...> or <prefix:VisualElements ...> inside this <Application>.
+        std::size_t ve_pos = open_end + 1;
+        while (ve_pos < elem_end) {
+            const std::size_t ve = low.find("visualelements", ve_pos);
+            if (ve == std::string::npos || ve >= elem_end) {
+                break;
+            }
+            const std::size_t ve_after = ve + 14;
+            const bool valid_prefix = (ve > open_end && (low[ve - 1] == '<' || low[ve - 1] == ':'));
+            const bool valid_suffix = (ve_after < elem_end &&
+                (is_xml_space(low[ve_after]) || low[ve_after] == '>' || low[ve_after] == '/'));
+            if (!valid_prefix || !valid_suffix) {
+                ve_pos = ve_after;
+                continue;
+            }
+            const std::size_t ve_tag_end = low.find('>', ve_after);
+            if (ve_tag_end == std::string::npos || ve_tag_end >= elem_end) {
+                break;
+            }
+
+            // Check AppListEntry attribute (default is visible unless explicitly "none").
+            bool is_none = false;
+            std::size_t attr_search = ve_after;
+            while (attr_search < ve_tag_end) {
+                const std::size_t a = low.find("applistentry", attr_search);
+                if (a == std::string::npos || a >= ve_tag_end) {
+                    break;
+                }
+                if (a > ve_after && !is_xml_space(low[a - 1])) {
+                    attr_search = a + 12;
+                    continue;
+                }
+                std::size_t p = a + 12;
+                while (p < ve_tag_end && is_xml_space(low[p])) ++p;
+                if (p < ve_tag_end && low[p] == '=') {
+                    ++p;
+                    while (p < ve_tag_end && is_xml_space(low[p])) ++p;
+                    if (p < ve_tag_end && (low[p] == '"' || low[p] == '\'')) {
+                        const char quote = low[p++];
+                        const std::size_t qend = low.find(quote, p);
+                        if (qend != std::string::npos && qend < ve_tag_end) {
+                            std::size_t vstart = p;
+                            std::size_t vend = qend;
+                            while (vstart < vend && is_xml_space(low[vstart])) ++vstart;
+                            while (vend > vstart && is_xml_space(low[vend - 1])) --vend;
+                            if (low.compare(vstart, vend - vstart, "none") == 0) {
+                                is_none = true;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            if (!is_none) {
+                ++visible;
+            }
+            break;
+        }
+
+        pos = (app_close != std::string::npos && app_close < scan_end) ? (app_close + 14) : scan_end;
+    }
+
+    return visible;
+}
+
+// Counts visible apps (AppListEntry != "none") in a packaged app using public, version-independent
+// GetPackagePathByFullName + AppxManifest.xml (avoiding undocumented internal WinRT vtables whose
+// layout differs across Windows 11 23H2 / 24H2 builds).
+// Returns >= 0 on success, or -1 if the package manifest is unavailable (e.g. unit tests).
+int query_package_visible_app_count(const std::string& package_full_name) {
+    if (package_full_name.empty()) {
+        return -1;
+    }
+    const std::string key = win::to_lower_ascii(package_full_name);
     static std::mutex s_mu;
     static std::unordered_map<std::string, int> s_cache;
     {
@@ -1057,83 +1196,48 @@ int query_state_repository_visible_app_count(const std::string& package_family_n
         }
     }
 
-    using HSTRING_RAW = void*;
-    using WindowsCreateStringFn = HRESULT(WINAPI*)(PCWSTR, UINT32, HSTRING_RAW*);
-    using WindowsDeleteStringFn = HRESULT(WINAPI*)(HSTRING_RAW);
-    using RoGetActivationFactoryFn = HRESULT(WINAPI*)(HSTRING_RAW, REFIID, void**);
-    using RoInitializeFn = HRESULT(WINAPI*)(int);
-
-    struct CombaseApi {
-        WindowsCreateStringFn create_str = nullptr;
-        WindowsDeleteStringFn delete_str = nullptr;
-        RoGetActivationFactoryFn get_factory = nullptr;
-        RoInitializeFn ro_init = nullptr;
-    };
-    static const CombaseApi api = []() -> CombaseApi {
-        CombaseApi a;
-        HMODULE hcb = ::GetModuleHandleW(L"combase.dll");
-        if (!hcb) hcb = ::LoadLibraryW(L"combase.dll");
-        if (hcb) {
-            a.create_str = reinterpret_cast<WindowsCreateStringFn>(::GetProcAddress(hcb, "WindowsCreateString"));
-            a.delete_str = reinterpret_cast<WindowsDeleteStringFn>(::GetProcAddress(hcb, "WindowsDeleteString"));
-            a.get_factory = reinterpret_cast<RoGetActivationFactoryFn>(::GetProcAddress(hcb, "RoGetActivationFactory"));
-            a.ro_init = reinterpret_cast<RoInitializeFn>(::GetProcAddress(hcb, "RoInitialize"));
-        }
-        return a;
+    using GetPkgPathFn = LONG(WINAPI*)(PCWSTR, UINT32*, PWSTR);
+    static const GetPkgPathFn get_pkg_path = []() -> GetPkgPathFn {
+        HMODULE h = ::GetModuleHandleW(L"kernel32.dll");
+        return h ? reinterpret_cast<GetPkgPathFn>(::GetProcAddress(h, "GetPackagePathByFullName")) : nullptr;
     }();
 
     int visible_count = -1;
-    if (api.create_str && api.delete_str && api.get_factory) {
-        if (api.ro_init) {
-            (void)api.ro_init(1); // RO_INIT_MULTITHREADED (harmless if already initialized)
-        }
-        static constexpr wchar_t kClassName[] = L"Windows.Internal.StateRepository.Application";
-        static constexpr IID kIidAppStatics = {
-            0x07adcc9a, 0xe505, 0x48c2, {0xb4, 0x71, 0x45, 0xaf, 0x85, 0x61, 0xf6, 0xaf}
-        };
-        const std::wstring wpfn = win::utf8_to_wide(package_family_name);
-        HSTRING_RAW hcls = nullptr;
-        HSTRING_RAW hpfn = nullptr;
-        if (SUCCEEDED(api.create_str(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hcls)) &&
-            SUCCEEDED(api.create_str(wpfn.c_str(), static_cast<UINT32>(wpfn.size()), &hpfn))) {
-            IUnknown* fac = nullptr;
-            if (SUCCEEDED(api.get_factory(hcls, kIidAppStatics, reinterpret_cast<void**>(&fac))) && fac) {
-                using FindFn = HRESULT(STDMETHODCALLTYPE*)(void*, void*, HSTRING_RAW, UINT32, IUnknown**);
-                using GetSizeFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT32*);
-                using GetAtFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT32, IUnknown**);
-                using GetAppListEntryFn = HRESULT(STDMETHODCALLTYPE*)(void*, int*);
-
-                auto** fvt = *reinterpret_cast<void***>(fac);
-                auto find_fn = reinterpret_cast<FindFn>(fvt[0x128 / sizeof(void*)]);
-                IUnknown* vec = nullptr;
-                if (SUCCEEDED(find_fn(fac, nullptr, hpfn, 0x21u, &vec)) && vec) {
-                    auto** vvt = *reinterpret_cast<void***>(vec);
-                    auto size_fn = reinterpret_cast<GetSizeFn>(vvt[0x38 / sizeof(void*)]);
-                    auto at_fn = reinterpret_cast<GetAtFn>(vvt[0x30 / sizeof(void*)]);
-                    UINT32 total = 0;
-                    if (SUCCEEDED(size_fn(vec, &total)) && total > 0) {
-                        int vis = 0;
-                        for (UINT32 i = 0; i < total; ++i) {
-                            IUnknown* app = nullptr;
-                            if (SUCCEEDED(at_fn(vec, i, &app)) && app) {
-                                auto** avt = *reinterpret_cast<void***>(app);
-                                auto entry_fn = reinterpret_cast<GetAppListEntryFn>(avt[0x210 / sizeof(void*)]);
-                                int entry = -1;
-                                if (SUCCEEDED(entry_fn(app, &entry)) && entry == 0) {
-                                    ++vis;
-                                }
-                                app->Release();
+    if (get_pkg_path) {
+        const std::wstring wpkg = win::utf8_to_wide(package_full_name);
+        UINT32 path_len = 0;
+        if (get_pkg_path(wpkg.c_str(), &path_len, nullptr) == ERROR_INSUFFICIENT_BUFFER &&
+            path_len >= 2 && path_len <= 4096) {
+            std::wstring pkg_dir(path_len, L'\0');
+            if (get_pkg_path(wpkg.c_str(), &path_len, pkg_dir.data()) == ERROR_SUCCESS) {
+                while (!pkg_dir.empty() && pkg_dir.back() == L'\0') {
+                    pkg_dir.pop_back();
+                }
+                if (!pkg_dir.empty()) {
+                    const std::wstring manifest_path = pkg_dir + L"\\AppxManifest.xml";
+                    HANDLE hf = ::CreateFileW(manifest_path.c_str(), GENERIC_READ,
+                                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (hf != INVALID_HANDLE_VALUE) {
+                        LARGE_INTEGER sz{};
+                        std::string xml;
+                        if (::GetFileSizeEx(hf, &sz) && sz.QuadPart > 0 && sz.QuadPart < 2 * 1024 * 1024) {
+                            xml.resize(static_cast<std::size_t>(sz.QuadPart));
+                            DWORD rd = 0;
+                            if (::ReadFile(hf, xml.data(), static_cast<DWORD>(xml.size()), &rd, nullptr)) {
+                                xml.resize(rd);
+                            } else {
+                                xml.clear();
                             }
                         }
-                        visible_count = vis;
+                        ::CloseHandle(hf);
+                        if (!xml.empty()) {
+                            visible_count = count_visible_apps_in_appx_manifest(xml);
+                        }
                     }
-                    vec->Release();
                 }
-                fac->Release();
             }
         }
-        if (hpfn) api.delete_str(hpfn);
-        if (hcls) api.delete_str(hcls);
     }
 
     {
@@ -2073,14 +2177,13 @@ std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vect
         return a.pid < b.pid;
     };
 
-    // Stage 3 (sub_1800436E4 + sub_180004324 StateRepository visible-app count):
+    // Stage 3 (sub_1800436E4 + visible-app count via AppxManifest.xml):
     // Excludes Notepad.exe explicitly (matches sub_1800436E4 @ 0x18004372A).
-    // Exact TaskManagerDataLayer.dll sub_180004324:
-    // Query WinRT Windows.Internal.StateRepository.Application for visible app count (AppListEntry == 0):
+    // Counts visible apps (VisualElements without AppListEntry="none") from the package's AppxManifest.xml:
     // - Single-app packages (visible_apps <= 1, e.g. Microsoft.WindowsStore, OpenAI.Codex/ChatGPT)
     //   group by PackageFamilyName.
     // - Multi-app packages (visible_apps > 1, e.g. MicrosoftWindows.Client.CBS) split by AUMID.
-    // Falls back to distinct non-auxiliary AUMID count if StateRepository has no entry (e.g. unit tests).
+    // Falls back to distinct non-auxiliary AUMID count if the manifest is unavailable (e.g. unit tests).
     std::unordered_map<std::string, std::unordered_set<std::string>> pkg_aumids;
     for (const auto& p : processes) {
         if (!p.package_full_name.empty() && !p.aumid.empty() && !is_auxiliary_host(p)) {
@@ -2097,7 +2200,7 @@ std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vect
             return {};
         }
         const std::string pfn = extract_package_family_name(p.package_full_name);
-        const int vis_apps = query_state_repository_visible_app_count(pfn);
+        const int vis_apps = query_package_visible_app_count(p.package_full_name);
         bool multi_app_pkg = false;
         if (vis_apps >= 0) {
             multi_app_pkg = (vis_apps > 1);
