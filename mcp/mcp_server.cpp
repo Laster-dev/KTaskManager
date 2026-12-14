@@ -208,7 +208,7 @@ JsonValue make_prop(std::string type, std::string description) {
     return p;
 }
 
-JsonValue make_enum_prop(std::string type, std::string description, std::initializer_list<const char*> values) {
+JsonValue make_enum_prop(std::string type, std::string description, const std::vector<const char*>& values) {
     JsonValue p = make_prop(std::move(type), std::move(description));
     JsonValue arr = JsonValue::array();
     for (const char* v : values) {
@@ -221,7 +221,7 @@ JsonValue make_enum_prop(std::string type, std::string description, std::initial
 JsonValue make_tool_def(std::string name,
                         std::string description,
                         JsonValue properties,
-                        std::initializer_list<const char*> required,
+                        const std::vector<const char*>& required,
                         bool read_only,
                         bool destructive = false) {
     JsonValue schema = JsonValue::object();
@@ -426,241 +426,104 @@ JsonValue McpServer::handle_initialize(const JsonValue& params) {
 }
 
 JsonValue McpServer::handle_tools_list() {
+    struct PropSpec {
+        const char* name;
+        const char* type;
+        const char* desc;
+        std::vector<const char*> enums;
+    };
+    struct ToolSpec {
+        const char* name;
+        const char* desc;
+        std::vector<PropSpec> props;
+        std::vector<const char*> required;
+        bool read_only;
+        bool destructive = false;
+    };
+
+    const ToolSpec specs[] = {
+        {"get_system_summary", "Get a high-level summary of Windows CPU, memory, disks, networks, GPUs, process/thread/handle counts, and elevation status.",
+         {{"refresh", "boolean", "Force an immediate fresh sample instead of reusing the latest background snapshot.", {}}}, {}, true},
+        {"list_processes", "List and filter running Windows processes sorted by CPU, memory, disk, network, GPU, PID, or name.",
+         {{"sort_by", "string", "Sort column (default: cpu).", {"cpu", "memory", "disk", "network", "gpu", "pid", "name", "threads", "handles"}},
+          {"descending", "boolean", "Sort descending (default: true).", {}},
+          {"search", "string", "Case-insensitive filter on process name, display name, or PID.", {}},
+          {"limit", "integer", "Maximum number of processes to return (default: 30, max: 200).", {}},
+          {"include_windows", "boolean", "Include visible top-level window titles for each process.", {}}}, {}, true},
+        {"get_process_details", "Get detailed information for a specific PID including image path, command line, user, integrity level, memory breakdown, I/O counters, GPU usage, and optional wait chain.",
+         {{"pid", "integer", "Target process ID (PID).", {}},
+          {"include_wait_chain", "boolean", "Run Windows Wait Chain Traversal (WCT) to inspect thread deadlocks/waits.", {}}}, {"pid"}, true},
+        {"get_performance", "Get detailed hardware performance metrics: CPU (per-core, caches, frequency, power), Memory (commit, pools, speed, slots), Disks, Network adapters, GPUs, and Battery.",
+         {{"refresh", "boolean", "Force an immediate fresh sample.", {}}}, {}, true},
+        {"list_services", "List Windows services with PID, state, svchost group, and description.",
+         {{"search", "string", "Filter by service name, display name, description, or group.", {}},
+          {"state", "string", "Filter by service state (default: all).", {"all", "running", "stopped", "paused"}},
+          {"limit", "integer", "Maximum number of services to return (default: 50, max: 300).", {}}}, {}, true},
+        {"list_startup_apps", "List Windows startup entries (Registry Run, Startup folders, Scheduled Tasks, UWP startup apps, etc.).",
+         {{"search", "string", "Filter startup items by name, publisher, command, or location.", {}}}, {}, true},
+        {"list_connections", "List active TCP/UDP network connections and their owning processes.",
+         {{"pid", "integer", "Optional PID filter.", {}},
+          {"protocol", "string", "Optional protocol filter.", {"all", "tcp", "tcpv6", "udp", "udpv6"}},
+          {"limit", "integer", "Maximum number of connections to return (default: 100, max: 500).", {}}}, {}, true},
+        {"find_file_locking_pids", "Find which process IDs (PIDs) currently hold a lock on a specific file via Windows Restart Manager.",
+         {{"file_path", "string", "Full path to the locked file or executable/DLL.", {}}}, {"file_path"}, true},
+        {"terminate_process", "Terminate a Windows process (or its entire process tree) by PID.",
+         {{"pid", "integer", "Target process ID (PID) to terminate.", {}},
+          {"tree", "boolean", "If true, terminate the entire process tree (default: false).", {}}}, {"pid"}, false, true},
+        {"set_process_state", "Suspend, resume, restart, change priority, or toggle Efficiency Mode (EcoQoS) on a process.",
+         {{"pid", "integer", "Target process ID (PID).", {}},
+          {"action", "string", "Control action to apply.", {"suspend", "resume", "restart", "set_priority", "set_efficiency_mode"}},
+          {"priority", "string", "Required when action is 'set_priority'.", {"idle", "below_normal", "normal", "above_normal", "high", "realtime"}},
+          {"enable", "boolean", "Required when action is 'set_efficiency_mode' (EcoQoS).", {}}}, {"pid", "action"}, false, true},
+        {"control_service", "Start, stop, or restart a Windows service.",
+         {{"service_name", "string", "Windows service name (e.g. 'Spooler').", {}},
+          {"action", "string", "Service control action.", {"start", "stop", "restart"}}}, {"service_name", "action"}, false, true},
+        {"create_memory_dump", "Write a MiniDump (.dmp) file for a running process for crash/hang diagnostics.",
+         {{"pid", "integer", "Target process ID (PID).", {}},
+          {"output_path", "string", "Destination .dmp file path.", {}},
+          {"full_memory", "boolean", "Capture full memory dump if true, or minidump if false (default: false).", {}}}, {"pid", "output_path"}, false, false},
+        {"list_app_history", "List Windows App History metrics (CPU time, network usage, UWP/Win32 classification) from SRUM.",
+         {{"search", "string", "Case-insensitive filter on app name or package.", {}},
+          {"limit", "integer", "Maximum entries to return (default: 50, max: 300).", {}}}, {}, true},
+        {"list_users", "List active Windows user sessions with per-user process counts and CPU/memory/disk/network totals.",
+         {}, {}, true},
+        {"set_process_affinity", "Set CPU processor affinity bitmask for a running Windows process.",
+         {{"pid", "integer", "Target process ID (PID).", {}},
+          {"affinity_mask", "integer", "Bitmask of allowed logical processors (e.g. 15 for cores 0-3).", {}}}, {"pid", "affinity_mask"}, false, false},
+        {"run_new_task", "Launch a new program or command (equivalent to Task Manager 'Run new task').",
+         {{"file", "string", "Executable path or shell command to launch.", {}},
+          {"args", "string", "Optional command-line arguments.", {}},
+          {"run_as_admin", "boolean", "Run elevated as Administrator if true (default: false).", {}}}, {"file"}, false, true},
+        {"close_tcp_connection", "Close an active IPv4 TCP connection (requires Administrator privileges).",
+         {{"local_addr", "string", "Local IPv4 address (e.g. '192.168.1.10').", {}},
+          {"local_port", "integer", "Local TCP port.", {}},
+          {"remote_addr", "string", "Remote IPv4 address.", {}},
+          {"remote_port", "integer", "Remote TCP port.", {}}}, {"local_addr", "local_port", "remote_addr", "remote_port"}, false, true},
+        {"purge_memory", "Purge Windows physical memory lists (Standby List / Modified List / Working Sets, RAMMap-style) and return freed bytes.",
+         {{"action", "string", "Memory purge mode (default: purge_standby).", {"purge_standby", "purge_priority0_standby", "flush_modified", "empty_working_sets", "purge_all"}}}, {}, false, false},
+        {"list_wsl_distros", "List installed WSL distributions, their WSL version (1 or 2), flavor, and running state.",
+         {}, {}, true},
+        {"list_wsl_processes", "Collect WSL 2 VM memory composition, CPU usage, and running Linux processes via AF_HYPERV (requires Administrator).",
+         {{"distro", "string", "Optional WSL 2 distro name filter (e.g. 'Ubuntu-24.04').", {}},
+          {"search", "string", "Optional filter on Linux comm, cmdline, user, or PID.", {}},
+          {"sort_by", "string", "Sort column (default: memory).", {"cpu", "memory", "io", "pid", "name"}},
+          {"limit", "integer", "Maximum processes to return (default: 50, max: 300).", {}}}, {}, true},
+        {"control_wsl_process", "Send SIGTERM, SIGKILL, SIGSTOP, or SIGCONT to a WSL 2 Linux process (or process tree) via AF_HYPERV.",
+         {{"pid", "integer", "Target Linux PID inside WSL 2 VM.", {}},
+          {"action", "string", "POSIX signal action to apply.", {"sigterm", "sigkill", "sigstop", "sigcont"}},
+          {"tree", "boolean", "If true, apply to entire process tree (default: false).", {}}}, {"pid", "action"}, false, true},
+        {"control_wsl_vm", "Flush WSL 2 Linux page cache (drop_caches), terminate a specific distro, or shut down all WSL instances.",
+         {{"action", "string", "WSL 2 VM/distro management action.", {"drop_caches", "terminate_distro", "shutdown_all"}},
+          {"distro", "string", "Required when action is 'terminate_distro'.", {}}}, {"action"}, false, true},
+    };
+
     JsonValue tools = JsonValue::array();
-
-    {
+    for (const auto& s : specs) {
         JsonValue props = JsonValue::object();
-        props.set("refresh", make_prop("boolean", "Force an immediate fresh sample instead of reusing the latest background snapshot."));
-        tools.push_back(make_tool_def(
-            "get_system_summary",
-            "Get a high-level summary of Windows CPU, memory, disks, networks, GPUs, process/thread/handle counts, and elevation status.",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("sort_by", make_enum_prop("string", "Sort column (default: cpu).",
-            {"cpu", "memory", "disk", "network", "gpu", "pid", "name", "threads", "handles"}));
-        props.set("descending", make_prop("boolean", "Sort descending (default: true)."));
-        props.set("search", make_prop("string", "Case-insensitive filter on process name, display name, or PID."));
-        props.set("limit", make_prop("integer", "Maximum number of processes to return (default: 30, max: 200)."));
-        props.set("include_windows", make_prop("boolean", "Include visible top-level window titles for each process."));
-        tools.push_back(make_tool_def(
-            "list_processes",
-            "List and filter running Windows processes sorted by CPU, memory, disk, network, GPU, PID, or name.",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("pid", make_prop("integer", "Target process ID (PID)."));
-        props.set("include_wait_chain", make_prop("boolean", "Run Windows Wait Chain Traversal (WCT) to inspect thread deadlocks/waits."));
-        tools.push_back(make_tool_def(
-            "get_process_details",
-            "Get detailed information for a specific PID including image path, command line, user, integrity level, memory breakdown, I/O counters, GPU usage, and optional wait chain.",
-            std::move(props), {"pid"}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("refresh", make_prop("boolean", "Force an immediate fresh sample."));
-        tools.push_back(make_tool_def(
-            "get_performance",
-            "Get detailed hardware performance metrics: CPU (per-core, caches, frequency, power), Memory (commit, pools, speed, slots), Disks, Network adapters, GPUs, and Battery.",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("search", make_prop("string", "Filter by service name, display name, description, or group."));
-        props.set("state", make_enum_prop("string", "Filter by service state (default: all).",
-            {"all", "running", "stopped", "paused"}));
-        props.set("limit", make_prop("integer", "Maximum number of services to return (default: 50, max: 300)."));
-        tools.push_back(make_tool_def(
-            "list_services",
-            "List Windows services with PID, state, svchost group, and description.",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("search", make_prop("string", "Filter startup items by name, publisher, command, or location."));
-        tools.push_back(make_tool_def(
-            "list_startup_apps",
-            "List Windows startup entries (Registry Run, Startup folders, Scheduled Tasks, UWP startup apps, etc.).",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("pid", make_prop("integer", "Optional PID filter."));
-        props.set("protocol", make_enum_prop("string", "Optional protocol filter.",
-            {"all", "tcp", "tcpv6", "udp", "udpv6"}));
-        props.set("limit", make_prop("integer", "Maximum number of connections to return (default: 100, max: 500)."));
-        tools.push_back(make_tool_def(
-            "list_connections",
-            "List active TCP/UDP network connections and their owning processes.",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("file_path", make_prop("string", "Full path to the locked file or executable/DLL."));
-        tools.push_back(make_tool_def(
-            "find_file_locking_pids",
-            "Find which process IDs (PIDs) currently hold a lock on a specific file via Windows Restart Manager.",
-            std::move(props), {"file_path"}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("pid", make_prop("integer", "Target process ID (PID) to terminate."));
-        props.set("tree", make_prop("boolean", "If true, terminate the entire process tree (default: false)."));
-        tools.push_back(make_tool_def(
-            "terminate_process",
-            "Terminate a Windows process (or its entire process tree) by PID.",
-            std::move(props), {"pid"}, false, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("pid", make_prop("integer", "Target process ID (PID)."));
-        props.set("action", make_enum_prop("string", "Control action to apply.",
-            {"suspend", "resume", "restart", "set_priority", "set_efficiency_mode"}));
-        props.set("priority", make_enum_prop("string", "Required when action is 'set_priority'.",
-            {"idle", "below_normal", "normal", "above_normal", "high", "realtime"}));
-        props.set("enable", make_prop("boolean", "Required when action is 'set_efficiency_mode' (EcoQoS)."));
-        tools.push_back(make_tool_def(
-            "set_process_state",
-            "Suspend, resume, restart, change priority, or toggle Efficiency Mode (EcoQoS) on a process.",
-            std::move(props), {"pid", "action"}, false, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("service_name", make_prop("string", "Windows service name (e.g. 'Spooler')."));
-        props.set("action", make_enum_prop("string", "Service control action.",
-            {"start", "stop", "restart"}));
-        tools.push_back(make_tool_def(
-            "control_service",
-            "Start, stop, or restart a Windows service.",
-            std::move(props), {"service_name", "action"}, false, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("pid", make_prop("integer", "Target process ID (PID)."));
-        props.set("output_path", make_prop("string", "Destination .dmp file path."));
-        props.set("full_memory", make_prop("boolean", "Capture full memory dump if true, or minidump if false (default: false)."));
-        tools.push_back(make_tool_def(
-            "create_memory_dump",
-            "Write a MiniDump (.dmp) file for a running process for crash/hang diagnostics.",
-            std::move(props), {"pid", "output_path"}, false, false));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("search", make_prop("string", "Case-insensitive filter on app name or package."));
-        props.set("limit", make_prop("integer", "Maximum entries to return (default: 50, max: 300)."));
-        tools.push_back(make_tool_def(
-            "list_app_history",
-            "List Windows App History metrics (CPU time, network usage, UWP/Win32 classification) from SRUM.",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        tools.push_back(make_tool_def(
-            "list_users",
-            "List active Windows user sessions with per-user process counts and CPU/memory/disk/network totals.",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("pid", make_prop("integer", "Target process ID (PID)."));
-        props.set("affinity_mask", make_prop("integer", "Bitmask of allowed logical processors (e.g. 15 for cores 0-3)."));
-        tools.push_back(make_tool_def(
-            "set_process_affinity",
-            "Set CPU processor affinity bitmask for a running Windows process.",
-            std::move(props), {"pid", "affinity_mask"}, false, false));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("file", make_prop("string", "Executable path or shell command to launch."));
-        props.set("args", make_prop("string", "Optional command-line arguments."));
-        props.set("run_as_admin", make_prop("boolean", "Run elevated as Administrator if true (default: false)."));
-        tools.push_back(make_tool_def(
-            "run_new_task",
-            "Launch a new program or command (equivalent to Task Manager 'Run new task').",
-            std::move(props), {"file"}, false, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("local_addr", make_prop("string", "Local IPv4 address (e.g. '192.168.1.10')."));
-        props.set("local_port", make_prop("integer", "Local TCP port."));
-        props.set("remote_addr", make_prop("string", "Remote IPv4 address."));
-        props.set("remote_port", make_prop("integer", "Remote TCP port."));
-        tools.push_back(make_tool_def(
-            "close_tcp_connection",
-            "Close an active IPv4 TCP connection (requires Administrator privileges).",
-            std::move(props), {"local_addr", "local_port", "remote_addr", "remote_port"}, false, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("action", make_enum_prop("string", "Memory purge mode (default: purge_standby).",
-            {"purge_standby", "purge_priority0_standby", "flush_modified", "empty_working_sets", "purge_all"}));
-        tools.push_back(make_tool_def(
-            "purge_memory",
-            "Purge Windows physical memory lists (Standby List / Modified List / Working Sets, RAMMap-style) and return freed bytes.",
-            std::move(props), {}, false, false));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        tools.push_back(make_tool_def(
-            "list_wsl_distros",
-            "List installed WSL distributions, their WSL version (1 or 2), flavor, and running state.",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("distro", make_prop("string", "Optional WSL 2 distro name filter (e.g. 'Ubuntu-24.04')."));
-        props.set("search", make_prop("string", "Optional filter on Linux comm, cmdline, user, or PID."));
-        props.set("sort_by", make_enum_prop("string", "Sort column (default: memory).",
-            {"cpu", "memory", "io", "pid", "name"}));
-        props.set("limit", make_prop("integer", "Maximum processes to return (default: 50, max: 300)."));
-        tools.push_back(make_tool_def(
-            "list_wsl_processes",
-            "Collect WSL 2 VM memory composition, CPU usage, and running Linux processes via AF_HYPERV (requires Administrator).",
-            std::move(props), {}, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("pid", make_prop("integer", "Target Linux PID inside WSL 2 VM."));
-        props.set("action", make_enum_prop("string", "POSIX signal action to apply.",
-            {"sigterm", "sigkill", "sigstop", "sigcont"}));
-        props.set("tree", make_prop("boolean", "If true, apply to entire process tree (default: false)."));
-        tools.push_back(make_tool_def(
-            "control_wsl_process",
-            "Send SIGTERM, SIGKILL, SIGSTOP, or SIGCONT to a WSL 2 Linux process (or process tree) via AF_HYPERV.",
-            std::move(props), {"pid", "action"}, false, true));
-    }
-
-    {
-        JsonValue props = JsonValue::object();
-        props.set("action", make_enum_prop("string", "WSL 2 VM/distro management action.",
-            {"drop_caches", "terminate_distro", "shutdown_all"}));
-        props.set("distro", make_prop("string", "Required when action is 'terminate_distro'."));
-        tools.push_back(make_tool_def(
-            "control_wsl_vm",
-            "Flush WSL 2 Linux page cache (drop_caches), terminate a specific distro, or shut down all WSL instances.",
-            std::move(props), {"action"}, false, true));
+        for (const auto& p : s.props) {
+            props.set(p.name, p.enums.empty() ? make_prop(p.type, p.desc) : make_enum_prop(p.type, p.desc, p.enums));
+        }
+        tools.push_back(make_tool_def(s.name, s.desc, std::move(props), s.required, s.read_only, s.destructive));
     }
 
     JsonValue res = JsonValue::object();

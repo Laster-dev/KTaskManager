@@ -1724,6 +1724,32 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         };
     };
 
+    auto make_perf_canvas = [&state, &make_chart_pointer_handler](
+        float height,
+        std::function<void(ktui::PaintContext&, ktui::Vec2)> paint_fn,
+        std::function<bool()> is_active_fn,
+        const std::string& inspect_id,
+        std::function<void(ChartInspectState&)> inspect_fn) -> ktui::Canvas {
+        auto c = ktui::Canvas(std::move(paint_fn))
+            .height(height)
+            .corner_radius(0.0f)
+            .border_width(0.0f)
+            .background_color(ktui::Color::transparent())
+            .border_color(ktui::Color::transparent())
+            .bind(state.chart_scroll_phase, [is_active_fn](ktui::RenderCanvas& rc, float) {
+                if (!is_active_fn || is_active_fn()) rc.mark_needs_paint();
+            })
+            .bind(state.rev, [is_active_fn](ktui::RenderCanvas& rc, uint64_t) {
+                if (!is_active_fn || is_active_fn()) rc.mark_needs_paint();
+            })
+            .bind(state.perf_selected, [](ktui::RenderCanvas& rc, const std::string&) { rc.mark_needs_paint(); })
+            .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& rc, uint64_t) { rc.mark_needs_paint(); });
+        if (!inspect_id.empty() && inspect_fn) {
+            c.on_pointer_down(make_chart_pointer_handler(inspect_id, std::move(inspect_fn)));
+        }
+        return c;
+    };
+
     auto make_gpu_engine_chart = [&](size_t slot) -> ktui::WidgetPtr {
         const auto muted = ktui::ThemeContext::current().colors.text_secondary;
         auto slot_title = [&state, slot]() -> std::string {
@@ -1751,30 +1777,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         ktui::Text("100%").font_size(11.0f).color(muted).tabular_nums(true)
                     }.align_items(ktui::AlignItems::Center),
                     ktui::Expanded {
-                        ktui::Canvas([&state, slot](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                            paint_gpu_engine_chart(state, slot, ctx, sz);
-                        })
-                        .height(-1.0f)
-                        .corner_radius(0.0f)
-                        .border_width(0.0f)
-                        .background_color(ktui::Color::transparent())
-                        .border_color(ktui::Color::transparent())
-                        .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
-                            if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0) {
-                                c.mark_needs_paint();
-                            }
-                        })
-                        .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                            if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0) {
-                                c.mark_needs_paint();
-                            }
-                        })
-                        .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-                        .bind(state.gpu_slots_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                        .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                        .on_pointer_down(make_chart_pointer_handler(
+                        make_perf_canvas(
+                            -1.0f,
+                            [&state, slot](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_gpu_engine_chart(state, slot, ctx, sz); },
+                            [&state]() { return state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0; },
                             "perf:gpu_slot:" + std::to_string(slot),
-                            [&state, slot](ChartInspectState& out) { populate_gpu_slot_inspect(state, slot, out); }))
+                            [&state, slot](ChartInspectState& out) { populate_gpu_slot_inspect(state, slot, out); })
+                        .bind(state.gpu_slots_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
                     }
                 }
                 .align_items(ktui::AlignItems::Stretch)
@@ -1855,30 +1864,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     })
             }.align_items(ktui::AlignItems::Center),
             ktui::Expanded {
-                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_single_chart(state, ctx, sz);
-                })
-                .height(-1.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
-                    if (is_single_chart_mode(state.perf_selected.get(), state.cpu_show_logical_cores.get())) {
-                        c.mark_needs_paint();
-                    }
-                })
-                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                    if (is_single_chart_mode(state.perf_selected.get(), state.cpu_show_logical_cores.get())) {
-                        c.mark_needs_paint();
-                    }
-                })
-                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-                .bind(state.cpu_show_kernel_times, [](ktui::RenderCanvas& c, bool) { c.mark_needs_paint(); })
-                .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .on_pointer_down(make_chart_pointer_handler(
+                make_perf_canvas(
+                    -1.0f,
+                    [&state](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_single_chart(state, ctx, sz); },
+                    [&state]() { return is_single_chart_mode(state.perf_selected.get(), state.cpu_show_logical_cores.get()); },
                     "perf:single",
-                    [&state](ChartInspectState& out) { populate_single_inspect(state, out); }))
+                    [&state](ChartInspectState& out) { populate_single_inspect(state, out); })
+                .bind(state.cpu_show_kernel_times, [](ktui::RenderCanvas& c, bool) { c.mark_needs_paint(); })
             },
             make_time_axis_row()
         }
@@ -1961,36 +1953,19 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     .bind(state.rev, [mem_total_label](ktui::RenderText& t, uint64_t) { t.set_text(mem_total_label()); })
             }.align_items(ktui::AlignItems::Center),
             ktui::Expanded {
-                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_mem_chart(state, ctx, sz);
-                })
-                .height(-1.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
-                    if (state.perf_selected.get() == "mem") c.mark_needs_paint();
-                })
-                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                    if (state.perf_selected.get() == "mem") c.mark_needs_paint();
-                })
-                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-                .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .on_pointer_down(make_chart_pointer_handler(
+                make_perf_canvas(
+                    -1.0f,
+                    [&state](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_mem_chart(state, ctx, sz); },
+                    [&state]() { return state.perf_selected.get() == "mem"; },
                     "perf:mem",
-                    [&state](ChartInspectState& out) { populate_mem_inspect(state, out); }))
+                    [&state](ChartInspectState& out) { populate_mem_inspect(state, out); })
             },
             make_time_axis_row(),
-            ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                paint_memory_composition_bar(state, ctx, sz);
-            })
-            .height(48.0f)
-            .corner_radius(0.0f)
-            .border_width(0.0f)
-            .background_color(ktui::Color::transparent())
-            .border_color(ktui::Color::transparent())
-            .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
+            make_perf_canvas(
+                48.0f,
+                [&state](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_memory_composition_bar(state, ctx, sz); },
+                [&state]() { return state.perf_selected.get() == "mem"; },
+                "", nullptr)
         }
         .align_items(ktui::AlignItems::Stretch)
         .spacing(4.0f)
@@ -2009,25 +1984,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 ktui::Text("100%").font_size(11.5f).color(muted_lbl).tabular_nums(true)
             }.align_items(ktui::AlignItems::Center),
             ktui::Expanded {
-                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_disk_active_chart(state, ctx, sz);
-                })
-                .height(-1.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
-                    if (state.perf_selected.get().rfind("disk:", 0) == 0) c.mark_needs_paint();
-                })
-                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                    if (state.perf_selected.get().rfind("disk:", 0) == 0) c.mark_needs_paint();
-                })
-                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-                .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .on_pointer_down(make_chart_pointer_handler(
+                make_perf_canvas(
+                    -1.0f,
+                    [&state](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_disk_active_chart(state, ctx, sz); },
+                    [&state]() { return state.perf_selected.get().rfind("disk:", 0) == 0; },
                     "perf:disk_active",
-                    [&state](ChartInspectState& out) { populate_disk_active_inspect(state, out); }))
+                    [&state](ChartInspectState& out) { populate_disk_active_inspect(state, out); })
             },
             make_time_axis_row(),
             ktui::HStack {
@@ -2046,25 +2008,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         t.set_text(disk_transfer_top_right(state));
                     })
             }.align_items(ktui::AlignItems::Center),
-            ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                paint_disk_transfer_chart(state, ctx, sz);
-            })
-            .height(82.0f)
-            .corner_radius(0.0f)
-            .border_width(0.0f)
-            .background_color(ktui::Color::transparent())
-            .border_color(ktui::Color::transparent())
-            .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
-                if (state.perf_selected.get().rfind("disk:", 0) == 0) c.mark_needs_paint();
-            })
-            .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                if (state.perf_selected.get().rfind("disk:", 0) == 0) c.mark_needs_paint();
-            })
-            .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-            .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-            .on_pointer_down(make_chart_pointer_handler(
+            make_perf_canvas(
+                82.0f,
+                [&state](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_disk_transfer_chart(state, ctx, sz); },
+                [&state]() { return state.perf_selected.get().rfind("disk:", 0) == 0; },
                 "perf:disk_xfer",
-                [&state](ChartInspectState& out) { populate_disk_xfer_inspect(state, out); })),
+                [&state](ChartInspectState& out) { populate_disk_xfer_inspect(state, out); }),
             make_time_axis_row()
         }
         .align_items(ktui::AlignItems::Stretch)
@@ -2122,30 +2071,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 ktui::Text("100%").font_size(11.5f).color(muted_lbl).tabular_nums(true)
             }.align_items(ktui::AlignItems::Center),
             ktui::Expanded {
-                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_gpu_focus_chart(state, ctx, sz);
-                })
-                .height(-1.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1) {
-                        c.mark_needs_paint();
-                    }
-                })
-                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1) {
-                        c.mark_needs_paint();
-                    }
-                })
-                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-                .bind(state.gpu_focus_engine, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-                .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .on_pointer_down(make_chart_pointer_handler(
+                make_perf_canvas(
+                    -1.0f,
+                    [&state](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_gpu_focus_chart(state, ctx, sz); },
+                    [&state]() { return state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1; },
                     "perf:gpu_focus",
-                    [&state](ChartInspectState& out) { populate_gpu_focus_inspect(state, out); }))
+                    [&state](ChartInspectState& out) { populate_gpu_focus_inspect(state, out); })
+                .bind(state.gpu_focus_engine, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
             },
             make_time_axis_row()
         }
@@ -2176,6 +2108,28 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         return (cap > 0) ? fmt_bytes(cap) : "100%";
     };
 
+    auto make_gpu_mem_block = [&](const char* title_key, bool dedicated, const char* inspect_id) {
+        return ktui::VStack {
+            ktui::HStack {
+                ktui::Text(KTMT(title_key)).font_size(11.0f).color(muted_lbl),
+                ktui::Spacer(),
+                ktui::Text(gpu_vram_cap_label(dedicated))
+                    .font_size(11.0f)
+                    .color(muted_lbl)
+                    .tabular_nums(true)
+                    .bind(state.perf_selected, [gpu_vram_cap_label, dedicated](ktui::RenderText& t, const std::string&) { t.set_text(gpu_vram_cap_label(dedicated)); })
+                    .bind(state.rev, [gpu_vram_cap_label, dedicated](ktui::RenderText& t, uint64_t) { t.set_text(gpu_vram_cap_label(dedicated)); })
+            }.align_items(ktui::AlignItems::Center),
+            make_perf_canvas(
+                58.0f,
+                [&state, dedicated](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_gpu_mem_single_chart(state, dedicated, ctx, sz); },
+                [&state]() { return state.perf_selected.get().rfind("gpu:", 0) == 0; },
+                inspect_id,
+                [&state, dedicated](ChartInspectState& out) { populate_gpu_mem_inspect(state, dedicated, out); })
+        }
+        .align_items(ktui::AlignItems::Stretch)
+        .spacing(2.0f);
+    };
     auto layer_gpu = ktui::Visibility {
         ktui::VStack {
             ktui::Expanded {
@@ -2185,72 +2139,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     std::move(gpu_engine_list)
                 }.fit(ktui::StackFit::Expand)
             },
-            ktui::VStack {
-                ktui::HStack {
-                    ktui::Text(KTMT("Dedicated GPU memory")).font_size(11.0f).color(muted_lbl),
-                    ktui::Spacer(),
-                    ktui::Text(gpu_vram_cap_label(true))
-                        .font_size(11.0f)
-                        .color(muted_lbl)
-                        .tabular_nums(true)
-                        .bind(state.perf_selected, [gpu_vram_cap_label](ktui::RenderText& t, const std::string&) { t.set_text(gpu_vram_cap_label(true)); })
-                        .bind(state.rev, [gpu_vram_cap_label](ktui::RenderText& t, uint64_t) { t.set_text(gpu_vram_cap_label(true)); })
-                }.align_items(ktui::AlignItems::Center),
-                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_gpu_mem_single_chart(state, true, ctx, sz);
-                })
-                .height(58.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) c.mark_needs_paint();
-                })
-                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) c.mark_needs_paint();
-                })
-                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-                .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .on_pointer_down(make_chart_pointer_handler(
-                    "perf:gpu_ded",
-                    [&state](ChartInspectState& out) { populate_gpu_mem_inspect(state, true, out); }))
-            }
-            .align_items(ktui::AlignItems::Stretch)
-            .spacing(2.0f),
-            ktui::VStack {
-                ktui::HStack {
-                    ktui::Text(KTMT("Shared GPU memory")).font_size(11.0f).color(muted_lbl),
-                    ktui::Spacer(),
-                    ktui::Text(gpu_vram_cap_label(false))
-                        .font_size(11.0f)
-                        .color(muted_lbl)
-                        .tabular_nums(true)
-                        .bind(state.perf_selected, [gpu_vram_cap_label](ktui::RenderText& t, const std::string&) { t.set_text(gpu_vram_cap_label(false)); })
-                        .bind(state.rev, [gpu_vram_cap_label](ktui::RenderText& t, uint64_t) { t.set_text(gpu_vram_cap_label(false)); })
-                }.align_items(ktui::AlignItems::Center),
-                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_gpu_mem_single_chart(state, false, ctx, sz);
-                })
-                .height(58.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) c.mark_needs_paint();
-                })
-                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                    if (state.perf_selected.get().rfind("gpu:", 0) == 0) c.mark_needs_paint();
-                })
-                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
-                .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
-                .on_pointer_down(make_chart_pointer_handler(
-                    "perf:gpu_shared",
-                    [&state](ChartInspectState& out) { populate_gpu_mem_inspect(state, false, out); }))
-            }
-            .align_items(ktui::AlignItems::Stretch)
-            .spacing(2.0f)
+            make_gpu_mem_block("Dedicated GPU memory", true, "perf:gpu_ded"),
+            make_gpu_mem_block("Shared GPU memory", false, "perf:gpu_shared")
         }
         .align_items(ktui::AlignItems::Stretch)
         .spacing(6.0f)

@@ -1308,7 +1308,39 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     };
 
     static constexpr float kSettingsControlWidth = 240.0f;
-    auto build_appearance_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
+    auto make_combo_card = [&state](const char* title_key, const char* desc_key,
+                                    std::vector<ktui::ComboBoxItem> items,
+                                    ktui::State<int>& bound,
+                                    std::function<void(int)> on_changed) -> ktui::WidgetPtr {
+        return ktui::SettingsCard(KTMT(title_key))
+            .description(KTMT(desc_key))
+            .child(
+                ktui::ComboBox(std::move(items))
+                    .selected_index(bound.get())
+                    .width(kSettingsControlWidth)
+                    .on_change([&state, on_changed = std::move(on_changed)](int idx, const std::string&) {
+                        if (on_changed) on_changed(idx);
+                        save_ui_config(state);
+                    })
+                    .bind_two_way(bound)
+            );
+    };
+    auto make_toggle_card = [&state](const char* title_key, const char* desc_key,
+                                     ktui::State<bool>& bound,
+                                     std::function<void(bool)> on_changed = nullptr) -> ktui::WidgetPtr {
+        return ktui::SettingsCard(KTMT(title_key))
+            .description(KTMT(desc_key))
+            .child(
+                ktui::ToggleSwitch()
+                    .checked(bound.get())
+                    .on_change([&state, on_changed = std::move(on_changed)](bool on) {
+                        if (on_changed) on_changed(on);
+                        save_ui_config(state);
+                    })
+                    .bind_two_way(bound)
+            );
+    };
+    auto build_appearance_tab = [&state, wrap_tab, &make_combo_card]() -> ktui::WidgetPtr {
         const bool hw_active = state.window && state.window->is_hardware_accelerated();
         const std::string hw_desc = hw_active
             ? KTMT("Improves UI smoothness, but increases memory usage (currently running: DirectX 11 hardware acceleration)")
@@ -1334,105 +1366,60 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         }
 
         std::vector<ktui::WidgetPtr> cards;
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Language"))
-                .description(KTMT("Interface display language; follows the system by default"))
-                .child(
-                    ktui::ComboBox(std::move(language_items))
-                        .selected_index(state.language_idx.get())
-                        .width(kSettingsControlWidth)
-                        .on_change([&state](int idx, const std::string&) {
-                            const int clamped = std::clamp(idx, 0, ktm::i18n::kLanguageCount - 1);
-                            state.language_idx.set(clamped);
-                            ktm::i18n::set_language(static_cast<ktm::i18n::Language>(clamped));
-                            save_ui_config(state);
-                            // 延后到事件处理返回后再重建，避免在控件回调中销毁自身
-                            if (state.app) {
-                                state.app->dispatcher().post_task([&state]() {
-                                    if (state.rebuild_ui) state.rebuild_ui();
-                                });
-                            } else if (state.rebuild_ui) {
-                                state.rebuild_ui();
-                            }
-                        })
-                        .bind_two_way(state.language_idx)
-                )
-        );
+        cards.push_back(make_combo_card(
+            "Language", "Interface display language; follows the system by default",
+            std::move(language_items), state.language_idx,
+            [&state](int idx) {
+                const int clamped = std::clamp(idx, 0, ktm::i18n::kLanguageCount - 1);
+                state.language_idx.set(clamped);
+                ktm::i18n::set_language(static_cast<ktm::i18n::Language>(clamped));
+                if (state.app) {
+                    state.app->dispatcher().post_task([&state]() {
+                        if (state.rebuild_ui) state.rebuild_ui();
+                    });
+                } else if (state.rebuild_ui) {
+                    state.rebuild_ui();
+                }
+            }));
         cards.push_back(
             ktui::SettingsExpander(KTMT("Theme & backdrop"))
                 .description(KTMT("Customize application theme and Windows 11 backdrop material"))
                 .expanded(true)
                 .items({
-                    ktui::SettingsCard(KTMT("App theme"))
-                        .description(KTMT("Choose follow system, light, or dark Fluent 2 theme"))
-                        .child(
-                            ktui::ComboBox {
-                                ktui::ComboBoxItem(KTMT("Follow system")),
-                                ktui::ComboBoxItem(KTMT("Light")),
-                                ktui::ComboBoxItem(KTMT("Dark"))
-                            }
-                            .selected_index(state.theme_mode.get())
-                            .width(kSettingsControlWidth)
-                            .on_change([&state](int idx, const std::string&) {
-                                apply_theme_mode(state, idx);
-                                save_ui_config(state);
-                            })
-                            .bind_two_way(state.theme_mode)
-                        ),
-                    ktui::SettingsCard(KTMT("Window backdrop"))
-                        .description(KTMT("Adjust Windows 11 native Mica and solid background effects"))
-                        .child(
-                            ktui::ComboBox {
-                                ktui::ComboBoxItem(KTMT("Mica")),
-                                ktui::ComboBoxItem(KTMT("Mica Alt")),
-                                ktui::ComboBoxItem(KTMT("Acrylic")),
-                                ktui::ComboBoxItem(KTMT("Solid color"))
-                            }
-                            .selected_index(state.backdrop_idx.get())
-                            .width(kSettingsControlWidth)
-                            .on_change([&state](int idx, const std::string&) {
-                                static constexpr ktui::WindowBackdrop kMap[] = {
-                                    ktui::WindowBackdrop::Mica,
-                                    ktui::WindowBackdrop::MicaAlt,
-                                    ktui::WindowBackdrop::Acrylic,
-                                    ktui::WindowBackdrop::None
-                                };
-                                if (state.window && idx >= 0 && idx < 4) {
-                                    state.window->set_backdrop(kMap[idx]);
-                                }
-                                save_ui_config(state);
-                            })
-                            .bind_two_way(state.backdrop_idx)
-                        )
+                    make_combo_card(
+                        "App theme", "Choose follow system, light, or dark Fluent 2 theme",
+                        {ktui::ComboBoxItem(KTMT("Follow system")), ktui::ComboBoxItem(KTMT("Light")), ktui::ComboBoxItem(KTMT("Dark"))},
+                        state.theme_mode,
+                        [&state](int idx) { apply_theme_mode(state, idx); }),
+                    make_combo_card(
+                        "Window backdrop", "Adjust Windows 11 native Mica and solid background effects",
+                        {ktui::ComboBoxItem(KTMT("Mica")), ktui::ComboBoxItem(KTMT("Mica Alt")), ktui::ComboBoxItem(KTMT("Acrylic")), ktui::ComboBoxItem(KTMT("Solid color"))},
+                        state.backdrop_idx,
+                        [&state](int idx) {
+                            static constexpr ktui::WindowBackdrop kMap[] = {
+                                ktui::WindowBackdrop::Mica, ktui::WindowBackdrop::MicaAlt,
+                                ktui::WindowBackdrop::Acrylic, ktui::WindowBackdrop::None
+                            };
+                            if (state.window && idx >= 0 && idx < 4) state.window->set_backdrop(kMap[idx]);
+                        })
                 })
         );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Interface & menu density"))
-                .description(KTMT("Adjust table row height, layout spacing, and context menu size"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("Compact")),
-                        ktui::ComboBoxItem(KTMT("Normal")),
-                        ktui::ComboBoxItem(KTMT("Comfortable"))
-                    }
-                    .selected_index(state.ui_density.get())
-                    .width(kSettingsControlWidth)
-                    .on_change([&state](int idx, const std::string&) {
-                        const int clamped = std::clamp(idx, 0, 2);
-                        state.ui_density.set(clamped);
-                        apply_ui_density(state, clamped);
-                        save_ui_config(state);
-                        if (state.app) {
-                            state.app->dispatcher().post_task([&state]() {
-                                if (state.rebuild_ui) state.rebuild_ui();
-                            });
-                        } else if (state.rebuild_ui) {
-                            state.rebuild_ui();
-                        }
-                    })
-                    .bind_two_way(state.ui_density)
-                )
-        );
+        cards.push_back(make_combo_card(
+            "Interface & menu density", "Adjust table row height, layout spacing, and context menu size",
+            {ktui::ComboBoxItem(KTMT("Compact")), ktui::ComboBoxItem(KTMT("Normal")), ktui::ComboBoxItem(KTMT("Comfortable"))},
+            state.ui_density,
+            [&state](int idx) {
+                const int clamped = std::clamp(idx, 0, 2);
+                state.ui_density.set(clamped);
+                apply_ui_density(state, clamped);
+                if (state.app) {
+                    state.app->dispatcher().post_task([&state]() {
+                        if (state.rebuild_ui) state.rebuild_ui();
+                    });
+                } else if (state.rebuild_ui) {
+                    state.rebuild_ui();
+                }
+            }));
         cards.push_back(
             ktui::SettingsExpander(KTMT("Font"))
                 .description(KTMT("Customize interface font family, size, and weight"))
@@ -1553,31 +1540,18 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         return wrap_tab(std::move(cards));
     };
 
-    auto build_general_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
+    auto build_general_tab = [&state, wrap_tab, &make_combo_card, &make_toggle_card]() -> ktui::WidgetPtr {
         std::vector<ktui::WidgetPtr> cards;
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Default start page"))
-                .description(KTMT("Page opened by default when Task Manager starts"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("Processes")),
-                        ktui::ComboBoxItem(KTMT("Performance")),
-                        ktui::ComboBoxItem(KTMT("App history")),
-                        ktui::ComboBoxItem(KTMT("Startup apps")),
-                        ktui::ComboBoxItem(KTMT("Users")),
-                        ktui::ComboBoxItem(KTMT("Details")),
-                        ktui::ComboBoxItem(KTMT("Services")),
-                        ktui::ComboBoxItem(KTMT("Connections")),
-                        ktui::ComboBoxItem(KTMT("File lock inspector"))
-                    }
-                    .selected_index(state.default_page_idx.get())
-                    .width(kSettingsControlWidth)
-                    .on_change([&state](int, const std::string&) {
-                        save_ui_config(state);
-                    })
-                    .bind_two_way(state.default_page_idx)
-                )
-        );
+        cards.push_back(make_combo_card(
+            "Default start page", "Page opened by default when Task Manager starts",
+            {
+                ktui::ComboBoxItem(KTMT("Processes")), ktui::ComboBoxItem(KTMT("Performance")),
+                ktui::ComboBoxItem(KTMT("App history")), ktui::ComboBoxItem(KTMT("Startup apps")),
+                ktui::ComboBoxItem(KTMT("Users")), ktui::ComboBoxItem(KTMT("Details")),
+                ktui::ComboBoxItem(KTMT("Services")), ktui::ComboBoxItem(KTMT("Connections")),
+                ktui::ComboBoxItem(KTMT("File lock inspector"))
+            },
+            state.default_page_idx, nullptr));
         {
             static constexpr const char* kNavPageLabels[9] = {
                 "Processes",
@@ -1643,95 +1617,49 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                     .items(std::move(nav_items))
             );
         }
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Real-time update speed"))
-                .description(KTMT("Control the kernel sampling rate (press Space to pause/resume quickly)"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("High (0.5 s)")),
-                        ktui::ComboBoxItem(KTMT("Normal (1.0 s)")),
-                        ktui::ComboBoxItem(KTMT("Low (2.0 s)")),
-                        ktui::ComboBoxItem(KTMT("Paused"))
-                    }
-                    .selected_index(state.update_speed_idx.get())
-                    .width(kSettingsControlWidth)
-                    .on_change([&state](int idx, const std::string&) {
-                        apply_update_speed(state, idx);
-                        save_ui_config(state);
-                    })
-                    .bind_two_way(state.update_speed_idx)
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Byte unit system"))
-                .description(KTMT("Switch the unit standard for memory, disk, network, and other capacity values"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("Traditional (KB / MB / GB)")),
-                        ktui::ComboBoxItem(KTMT("Binary IEC (KiB / MiB / GiB)")),
-                        ktui::ComboBoxItem(KTMT("Decimal SI (kB / MB / GB)"))
-                    }
-                    .selected_index(state.byte_unit_idx.get())
-                    .width(kSettingsControlWidth)
-                    .on_change([&state](int idx, const std::string&) {
-                        set_byte_unit_mode(idx);
-                        state.rev.set(state.rev.get() + 1);
-                        save_ui_config(state);
-                    })
-                    .bind_two_way(state.byte_unit_idx)
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Always on top"))
-                .description(KTMT("Keep the Task Manager window above other windows"))
-                .child(
-                    ktui::ToggleSwitch()
-                        .checked(state.always_on_top.get())
-                        .on_change([&state](bool on) {
-                            if (state.window) {
-                                state.window->set_always_on_top(on);
-                                state.window->request_redraw();
-                            }
-                            save_ui_config(state);
-                        })
-                        .bind_two_way(state.always_on_top)
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Minimize to tray on close"))
-                .description(KTMT("Hide to the notification area when closing; exit fully from the tray menu"))
-                .child(
-                    ktui::ToggleSwitch()
-                        .checked(state.minimize_to_tray.get())
-                        .on_change([&state](bool) {
-                            save_ui_config(state);
-                        })
-                        .bind_two_way(state.minimize_to_tray)
-                )
-        );
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Tray icon display"))
-                .description(KTMT("Choose the performance metric shown in the live tray bar icon (also switchable from the tray menu)"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("CPU total usage")),
-                        ktui::ComboBoxItem(KTMT("Memory usage")),
-                        ktui::ComboBoxItem(KTMT("Disk active time")),
-                        ktui::ComboBoxItem(KTMT("Network throughput")),
-                        ktui::ComboBoxItem(KTMT("GPU total usage")),
-                        ktui::ComboBoxItem(KTMT("Static app icon"))
-                    }
-                    .selected_index(state.tray_metric_mode.get())
-                    .width(kSettingsControlWidth)
-                    .on_change([&state](int idx, const std::string&) {
-                        if (state.on_tray_metric_mode_changed) {
-                            state.on_tray_metric_mode_changed(idx);
-                        }
-                        save_ui_config(state);
-                    })
-                    .bind_two_way(state.tray_metric_mode)
-                )
-        );
+        cards.push_back(make_combo_card(
+            "Real-time update speed", "Control the kernel sampling rate (press Space to pause/resume quickly)",
+            {
+                ktui::ComboBoxItem(KTMT("High (0.5 s)")), ktui::ComboBoxItem(KTMT("Normal (1.0 s)")),
+                ktui::ComboBoxItem(KTMT("Low (2.0 s)")), ktui::ComboBoxItem(KTMT("Paused"))
+            },
+            state.update_speed_idx,
+            [&state](int idx) { apply_update_speed(state, idx); }));
+        cards.push_back(make_combo_card(
+            "Byte unit system", "Switch the unit standard for memory, disk, network, and other capacity values",
+            {
+                ktui::ComboBoxItem(KTMT("Traditional (KB / MB / GB)")),
+                ktui::ComboBoxItem(KTMT("Binary IEC (KiB / MiB / GiB)")),
+                ktui::ComboBoxItem(KTMT("Decimal SI (kB / MB / GB)"))
+            },
+            state.byte_unit_idx,
+            [&state](int idx) {
+                set_byte_unit_mode(idx);
+                state.rev.set(state.rev.get() + 1);
+            }));
+        cards.push_back(make_toggle_card(
+            "Always on top", "Keep the Task Manager window above other windows",
+            state.always_on_top,
+            [&state](bool on) {
+                if (state.window) {
+                    state.window->set_always_on_top(on);
+                    state.window->request_redraw();
+                }
+            }));
+        cards.push_back(make_toggle_card(
+            "Minimize to tray on close", "Hide to the notification area when closing; exit fully from the tray menu",
+            state.minimize_to_tray));
+        cards.push_back(make_combo_card(
+            "Tray icon display", "Choose the performance metric shown in the live tray bar icon (also switchable from the tray menu)",
+            {
+                ktui::ComboBoxItem(KTMT("CPU total usage")), ktui::ComboBoxItem(KTMT("Memory usage")),
+                ktui::ComboBoxItem(KTMT("Disk active time")), ktui::ComboBoxItem(KTMT("Network throughput")),
+                ktui::ComboBoxItem(KTMT("GPU total usage")), ktui::ComboBoxItem(KTMT("Static app icon"))
+            },
+            state.tray_metric_mode,
+            [&state](int idx) {
+                if (state.on_tray_metric_mode_changed) state.on_tray_metric_mode_changed(idx);
+            }));
         return wrap_tab(std::move(cards));
     };
 
@@ -1838,7 +1766,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         return wrap_tab(std::move(cards));
     };
 
-    auto build_updates_tab = [&state, wrap_tab]() -> ktui::WidgetPtr {
+    auto build_updates_tab = [&state, wrap_tab, &make_combo_card, &make_toggle_card]() -> ktui::WidgetPtr {
         static constexpr float kControlWidth = kSettingsControlWidth;
         const std::string cur_ver = std::string("v") + ktm::Updater::current_version();
         const std::string card_header = std::string(KTMT("Software updates")) + " (" + cur_ver + ")";
@@ -1977,57 +1905,33 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         );
 
         // 2. Auto check for updates
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Automatically check for updates"))
-                .description(KTMT("Check for new GitHub releases automatically on startup and periodically in the background"))
-                .child(
-                    ktui::ToggleSwitch()
-                        .checked(state.auto_check_updates.get())
-                        .on_change([&state](bool) {
-                            save_ui_config(state);
-                        })
-                        .bind_two_way(state.auto_check_updates)
-                )
-        );
+        cards.push_back(make_toggle_card(
+            "Automatically check for updates",
+            "Check for new GitHub releases automatically on startup and periodically in the background",
+            state.auto_check_updates));
 
         // 3. Update behavior (Auto update | Update notification)
-        cards.push_back(
-            ktui::SettingsCard(KTMT("Update behavior"))
-                .description(KTMT("Choose whether to notify only, auto-download and prompt, or automatically restart to install updates"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("Notify only (show banner & tray alert)")),
-                        ktui::ComboBoxItem(KTMT("Auto-download (prompt to restart)")),
-                        ktui::ComboBoxItem(KTMT("Auto-update (download & restart)"))
-                    }
-                    .selected_index(state.update_behavior.get())
-                    .width(kControlWidth)
-                    .on_change([&state](int, const std::string&) {
-                        save_ui_config(state);
-                    })
-                    .bind_two_way(state.update_behavior)
-                )
-        );
+        cards.push_back(make_combo_card(
+            "Update behavior",
+            "Choose whether to notify only, auto-download and prompt, or automatically restart to install updates",
+            {
+                ktui::ComboBoxItem(KTMT("Notify only (show banner & tray alert)")),
+                ktui::ComboBoxItem(KTMT("Auto-download (prompt to restart)")),
+                ktui::ComboBoxItem(KTMT("Auto-update (download & restart)"))
+            },
+            state.update_behavior, nullptr));
 
         // 4. GitHub acceleration mirror preset
-        cards.push_back(
-            ktui::SettingsCard(KTMT("GitHub acceleration mirror"))
-                .description(KTMT("Speed up release checks and downloads in restricted network regions (automatically falls back to direct connection on failure; SHA-256 verified)"))
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem(KTMT("Direct (GitHub official)")),
-                        ktui::ComboBoxItem("gh-proxy.org"),
-                        ktui::ComboBoxItem("ghfast.top"),
-                        ktui::ComboBoxItem(KTMT("Custom mirror URL"))
-                    }
-                    .selected_index(state.update_mirror_mode.get())
-                    .width(kControlWidth)
-                    .on_change([&state](int, const std::string&) {
-                        save_ui_config(state);
-                    })
-                    .bind_two_way(state.update_mirror_mode)
-                )
-        );
+        cards.push_back(make_combo_card(
+            "GitHub acceleration mirror",
+            "Speed up release checks and downloads in restricted network regions (automatically falls back to direct connection on failure; SHA-256 verified)",
+            {
+                ktui::ComboBoxItem(KTMT("Direct (GitHub official)")),
+                ktui::ComboBoxItem("gh-proxy.org"),
+                ktui::ComboBoxItem("ghfast.top"),
+                ktui::ComboBoxItem(KTMT("Custom mirror URL"))
+            },
+            state.update_mirror_mode, nullptr));
 
         // 5. Custom mirror prefix URL
         cards.push_back(
