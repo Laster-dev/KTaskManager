@@ -1120,11 +1120,34 @@ int main(int argc, char** argv) {
                 });
             }
         };
+        static const auto request_tray_exit = [](ktm::ui::UiAppState* st) {
+            if (!st) return;
+            st->force_quitting = true;
+            ktm::ui::save_ui_config(*st);
+            if (st->window && !st->window->is_closed()) {
+                st->window->dismiss_all_overlays();
+            }
+            if (!st->post_to_ui([st]() {
+                if (st->window && !st->window->is_closed()) {
+                    st->window->close();
+                }
+                if (st->app) {
+                    st->app->quit(0);
+                }
+            }) && st->app) {
+                st->app->quit(0);
+            }
+        };
         tray_cbs.on_exit = [](void* ud) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
-            if (st && st->app) {
-                st->force_quitting = true;
-                ktm::ui::save_ui_config(*st);
+            if (!st) return;
+            st->force_quitting = true;
+            ktm::ui::save_ui_config(*st);
+            if (st->window && !st->window->is_closed()) {
+                st->window->dismiss_all_overlays();
+                st->window->close();
+            }
+            if (st->app) {
                 st->app->quit(0);
             }
         };
@@ -1309,13 +1332,7 @@ int main(int argc, char** argv) {
             items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(
                 ktui::MenuFlyoutItem(KTMT("Exit Task Manager"))
-                    .on_click([st]() {
-                        if (st->app) {
-                            st->force_quitting = true;
-                            ktm::ui::save_ui_config(*st);
-                            st->app->quit(0);
-                        }
-                    })
+                    .on_click([st]() { request_tray_exit(st); })
             );
 
             return ktui::MenuFlyout::show_at(

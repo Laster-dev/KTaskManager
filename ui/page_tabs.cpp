@@ -527,7 +527,7 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
                     ktui::PivotItem(KTMT("System boot"))
                 }
                 .selected_index(state.startup_pivot_idx.get())
-                .font_size(17.0f)
+                .font_size(14.0f)
                 .item_spacing(4.0f)
                 .show_divider(true)
                 .overflow_mode(ktui::PivotOverflowMode::Scroll)
@@ -1244,32 +1244,51 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
     auto make_combo_card = [&state](const char* title_key, const char* desc_key,
                                     std::vector<ktui::ComboBoxItem> items,
                                     ktui::State<int>& bound,
-                                    std::function<void(int)> on_changed) -> ktui::WidgetPtr {
+                                    auto&& on_changed) -> ktui::WidgetPtr {
+        UiAppState* st = &state;
         return ktui::SettingsCard(KTMT(title_key))
             .description(KTMT(desc_key))
             .child(
                 ktui::ComboBox(std::move(items))
                     .selected_index(bound.get())
                     .width(kSettingsControlWidth)
-                    .on_change([&state, on_changed = std::move(on_changed)](int idx, const std::string&) {
-                        if (on_changed) on_changed(idx);
-                        save_ui_config(state);
+                    .on_change([st, on_changed = std::forward<decltype(on_changed)>(on_changed)](int idx, const std::string&) {
+                        UiAppState* const app_state = st;
+                        if constexpr (!std::is_same_v<std::decay_t<decltype(on_changed)>, std::nullptr_t>) {
+                            on_changed(idx);
+                        }
+                        save_ui_config(*app_state);
                     })
                     .bind_two_way(bound)
             );
     };
     auto make_toggle_card = [&state](const char* title_key, const char* desc_key,
                                      ktui::State<bool>& bound,
-                                     std::function<void(bool)> on_changed = nullptr) -> ktui::WidgetPtr {
+                                     auto&& on_changed) -> ktui::WidgetPtr {
+        UiAppState* st = &state;
         return ktui::SettingsCard(KTMT(title_key))
             .description(KTMT(desc_key))
             .child(
                 ktui::ToggleSwitch()
                     .checked(bound.get())
-                    .on_change([&state, on_changed = std::move(on_changed)](bool on) {
-                        if (on_changed) on_changed(on);
-                        save_ui_config(state);
+                    .on_change([st, on_changed = std::forward<decltype(on_changed)>(on_changed)](bool on) {
+                        UiAppState* const app_state = st;
+                        if constexpr (!std::is_same_v<std::decay_t<decltype(on_changed)>, std::nullptr_t>) {
+                            on_changed(on);
+                        }
+                        save_ui_config(*app_state);
                     })
+                    .bind_two_way(bound)
+            );
+    };
+    auto make_simple_toggle_card = [&state](const char* title_key, const char* desc_key,
+                                            ktui::State<bool>& bound) -> ktui::WidgetPtr {
+        return ktui::SettingsCard(KTMT(title_key))
+            .description(KTMT(desc_key))
+            .child(
+                ktui::ToggleSwitch()
+                    .checked(bound.get())
+                    .on_change([&state](bool) { save_ui_config(state); })
                     .bind_two_way(bound)
             );
     };
@@ -1473,7 +1492,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         return wrap_tab(std::move(cards));
     };
 
-    auto build_general_tab = [&state, wrap_tab, &make_combo_card, &make_toggle_card]() -> ktui::WidgetPtr {
+    auto build_general_tab = [&state, wrap_tab, &make_combo_card, &make_toggle_card, &make_simple_toggle_card]() -> ktui::WidgetPtr {
         std::vector<ktui::WidgetPtr> cards;
         cards.push_back(make_combo_card(
             "Default start page", "Page opened by default when Task Manager starts",
@@ -1579,7 +1598,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                     state.window->request_redraw();
                 }
             }));
-        cards.push_back(make_toggle_card(
+        cards.push_back(make_simple_toggle_card(
             "Minimize to tray on close", "Hide to the notification area when closing; exit fully from the tray menu",
             state.minimize_to_tray));
         cards.push_back(make_combo_card(
@@ -1699,7 +1718,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         return wrap_tab(std::move(cards));
     };
 
-    auto build_updates_tab = [&state, wrap_tab, &make_combo_card, &make_toggle_card]() -> ktui::WidgetPtr {
+    auto build_updates_tab = [&state, wrap_tab, &make_combo_card, &make_simple_toggle_card]() -> ktui::WidgetPtr {
         static constexpr float kControlWidth = kSettingsControlWidth;
         const std::string cur_ver = std::string("v") + ktm::Updater::current_version();
         const std::string card_header = std::string(KTMT("Software updates")) + " (" + cur_ver + ")";
@@ -1838,7 +1857,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         );
 
         // 2. Auto check for updates
-        cards.push_back(make_toggle_card(
+        cards.push_back(make_simple_toggle_card(
             "Automatically check for updates",
             "Check for new GitHub releases automatically on startup and periodically in the background",
             state.auto_check_updates));
@@ -2008,7 +2027,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
             ktui::PivotItem(KTMT("About"))
         }
         .selected_index(state.settings_pivot_idx.get())
-        .font_size(18.0f)
+        .font_size(14.5f)
         .item_spacing(6.0f)
         .show_divider(true)
         .bind_two_way(state.settings_pivot_idx)
