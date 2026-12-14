@@ -104,3 +104,12 @@ ctest --preset win-msvc-release --output-on-failure
 ```
 
 </details>
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Committers, Reviewers, and Approvers**: [Laster-dev](https://github.com/Laster-dev)
+- **Privacy Policy**: KTaskManager runs completely locally on your device and does not collect, store, or upload any personal data or telemetry.
+- **License**: [MIT License](LICENSE)
+
