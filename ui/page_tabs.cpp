@@ -13,13 +13,7 @@ namespace ktm::ui {
 
 namespace {
 
-std::string lower_copy(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
-}
+inline std::string lower_copy(const std::string& s) { return ktm::win::to_lower_ascii(s); }
 
 std::string current_exe_utf8() {
     wchar_t buf[MAX_PATH]{};
@@ -836,32 +830,11 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                         .on_click([&state, pid]() {
                             show_process_inspector_dialog(state, pid);
                         }),
-                    ktui::MenuFlyoutItem(KTMT("Efficiency mode"))
-                        .is_checkable(true)
-                        .checked(is_eff)
-                        .on_click([pid, is_eff]() {
-                            notify_status(KTMT("Efficiency mode"), ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
-                        }),
-                    ktui::MenuFlyoutItem(KTMT("Go to details"))
-                        .svg(menu_icons::kGoTo)
-                        .on_click([&state, pid]() {
-                            state.selected_detail_pid.set(pid);
-                            state.pending_select_detail_pid = pid;
-                            state.nav_selected.set("details");
-                        }),
+                    make_proc_efficiency_item(pid, is_eff),
+                    make_proc_go_to_details_item(state, pid),
                     ktui::MenuFlyoutItem::separator(),
-                    ktui::MenuFlyoutItem(KTMT("Open file location"))
-                        .svg(menu_icons::kFolderOpen)
-                        .disabled(ppath.empty())
-                        .on_click([ppath]() {
-                            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
-                        }),
-                    ktui::MenuFlyoutItem(KTMT("Properties"))
-                        .svg(menu_icons::kInfo)
-                        .disabled(ppath.empty())
-                        .on_click([ppath]() {
-                            notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
-                        })
+                    make_proc_open_location_item(ppath),
+                    make_proc_properties_item(ppath)
                 };
             })
             .bind(state.rev, [update_rows](ktui::RenderDataGrid& g, uint64_t) { update_rows(g); });
@@ -900,12 +873,8 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 std::wstring full(sys_dir, len);
                 if (!full.empty() && full.back() != L'\\') full += L'\\';
                 full += L"filemgmt.dll";
-                int need = ::WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                if (need > 1) {
-                    std::string out(static_cast<size_t>(need - 1), '\0');
-                    ::WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, out.data(), need, nullptr, nullptr);
-                    return out;
-                }
+                std::string u8 = ktm::win::wide_to_utf8(full);
+                if (!u8.empty()) return u8;
             }
             return "C:\\Windows\\System32\\filemgmt.dll";
         }();
@@ -1016,6 +985,11 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                     else if (kind == 1) notify_status(KTMT("Stop service ") + sname, ktm::ServiceController::stop_service(sname));
                     else if (kind == 2) notify_status(KTMT("Restart service ") + sname, ktm::ServiceController::restart_service(sname));
                 };
+                auto startup_type_item = [sname](const char* label, ktm::ServiceStartupType type) {
+                    return ktui::MenuFlyoutItem(label).on_click([sname, type]() {
+                        notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, type));
+                    });
+                };
                 return {
                     ktui::MenuFlyoutItem(KTMT("Start"))
                         .svg(menu_icons::kPlay)
@@ -1030,27 +1004,12 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                     ktui::MenuFlyoutItem(KTMT("Startup type"))
                         .svg(menu_icons::kPriority)
                         .sub_items({
-                            ktui::MenuFlyoutItem(KTMT("Automatic")).on_click([sname]() {
-                                notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Automatic));
-                            }),
-                            ktui::MenuFlyoutItem(KTMT("Automatic (delayed)")).on_click([sname]() {
-                                notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::AutomaticDelayed));
-                            }),
-                            ktui::MenuFlyoutItem(KTMT("Manual")).on_click([sname]() {
-                                notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Manual));
-                            }),
-                            ktui::MenuFlyoutItem(KTMT("Disable")).on_click([sname]() {
-                                notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, ktm::ServiceStartupType::Disabled));
-                            })
+                            startup_type_item(KTMT("Automatic"), ktm::ServiceStartupType::Automatic),
+                            startup_type_item(KTMT("Automatic (delayed)"), ktm::ServiceStartupType::AutomaticDelayed),
+                            startup_type_item(KTMT("Manual"), ktm::ServiceStartupType::Manual),
+                            startup_type_item(KTMT("Disable"), ktm::ServiceStartupType::Disabled)
                         }),
-                    ktui::MenuFlyoutItem(KTMT("Go to details"))
-                        .svg(menu_icons::kGoTo)
-                        .disabled(spid == 0)
-                        .on_click([&state, spid]() {
-                            state.selected_detail_pid.set(spid);
-                            state.pending_select_detail_pid = spid;
-                            state.nav_selected.set("details");
-                        }),
+                    make_proc_go_to_details_item(state, spid),
                     ktui::MenuFlyoutItem::separator(),
                     ktui::MenuFlyoutItem(KTMT("Open services"))
                         .svg(menu_icons::kServices)

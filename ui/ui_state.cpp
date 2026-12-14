@@ -1889,6 +1889,17 @@ ktui::MenuFlyoutItem make_proc_efficiency_item(uint32_t pid, bool is_eff) {
         });
 }
 
+ktui::MenuFlyoutItem make_proc_go_to_details_item(UiAppState& state, uint32_t pid) {
+    return ktui::MenuFlyoutItem(KTMT("Go to details"))
+        .svg(menu_icons::kGoTo)
+        .disabled(pid == 0)
+        .on_click([&state, pid]() {
+            state.selected_detail_pid.set(pid);
+            state.pending_select_detail_pid = pid;
+            state.nav_selected.set("details");
+        });
+}
+
 ktui::MenuFlyoutItem make_proc_open_location_item(const std::string& ppath) {
     return ktui::MenuFlyoutItem(KTMT("Open file location"))
         .svg(menu_icons::kFolderOpen)

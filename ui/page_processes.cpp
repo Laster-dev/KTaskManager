@@ -1267,13 +1267,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
 
             items.push_back(ktui::MenuFlyoutItem::separator());
             append_proc_inspect_items(items, state, pid);
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Go to details"))
-                .svg(menu_icons::kGoTo)
-                .on_click([&state, pid]() {
-                    state.selected_detail_pid.set(pid);
-                    state.pending_select_detail_pid = pid;
-                    state.nav_selected.set("details");
-                }));
+            items.push_back(make_proc_go_to_details_item(state, pid));
             items.push_back(make_proc_efficiency_item(pid, is_eff));
             items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(make_proc_open_location_item(ppath));

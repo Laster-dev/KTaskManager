@@ -447,6 +447,7 @@ void append_column_header_menu_actions(
 void append_proc_terminate_items(std::vector<ktui::MenuFlyoutItem>& items, uint32_t pid);
 void append_proc_inspect_items(std::vector<ktui::MenuFlyoutItem>& items, UiAppState& state, uint32_t pid);
 ktui::MenuFlyoutItem make_proc_efficiency_item(uint32_t pid, bool is_eff);
+ktui::MenuFlyoutItem make_proc_go_to_details_item(UiAppState& state, uint32_t pid);
 ktui::MenuFlyoutItem make_proc_open_location_item(const std::string& ppath);
 ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath);
 void append_proc_dump_lock_items(
