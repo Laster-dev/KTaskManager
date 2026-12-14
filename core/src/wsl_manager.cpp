@@ -360,79 +360,49 @@ WslProbeResult WslManager::probe_wsl2_status(bool has_vmmem_process) {
         }
     }
 
-    HKEY root_key = nullptr;
+    win::UniqueRegKey root_key;
     if (::RegOpenKeyExW(HKEY_CURRENT_USER,
                         L"Software\\Microsoft\\Windows\\CurrentVersion\\Lxss",
-                        0, KEY_READ, &root_key) != ERROR_SUCCESS) {
+                        0, KEY_READ, root_key.put()) != ERROR_SUCCESS) {
         return res;
     }
 
-    std::string default_guid;
-    {
-        wchar_t def_buf[128]{};
-        DWORD cb = sizeof(def_buf);
-        DWORD type = 0;
-        if (::RegQueryValueExW(root_key, L"DefaultDistribution", nullptr, &type,
-                               reinterpret_cast<LPBYTE>(def_buf), &cb) == ERROR_SUCCESS &&
-            type == REG_SZ) {
-            default_guid = win::wide_to_utf8(def_buf);
-        }
-    }
+    std::wstring default_guid_w;
+    win::query_reg_wstring(root_key.get(), L"DefaultDistribution", default_guid_w);
+    const std::string default_guid = win::wide_to_utf8(default_guid_w);
 
     wchar_t sub_name[128]{};
     for (DWORD idx = 0;; ++idx) {
         DWORD name_len = 128;
-        LONG rc = ::RegEnumKeyExW(root_key, idx, sub_name, &name_len, nullptr, nullptr, nullptr, nullptr);
-        if (rc != ERROR_SUCCESS) break;
+        if (::RegEnumKeyExW(root_key.get(), idx, sub_name, &name_len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+            break;
+        }
 
-        HKEY sub_key = nullptr;
-        if (::RegOpenKeyExW(root_key, sub_name, 0, KEY_READ, &sub_key) != ERROR_SUCCESS) continue;
+        win::UniqueRegKey sub_key;
+        if (::RegOpenKeyExW(root_key.get(), sub_name, 0, KEY_READ, sub_key.put()) != ERROR_SUCCESS) continue;
 
-        wchar_t distro_w[256]{};
-        DWORD cb = sizeof(distro_w);
-        DWORD type = 0;
-        DWORD ver = 0;
-        DWORD flags = 0;
-        DWORD cb_dw = sizeof(DWORD);
-
-        if (::RegQueryValueExW(sub_key, L"DistributionName", nullptr, &type,
-                               reinterpret_cast<LPBYTE>(distro_w), &cb) == ERROR_SUCCESS &&
-            type == REG_SZ) {
-            cb_dw = sizeof(DWORD);
-            if (::RegQueryValueExW(sub_key, L"Version", nullptr, nullptr,
-                                   reinterpret_cast<LPBYTE>(&ver), &cb_dw) != ERROR_SUCCESS) {
-                ver = 1;
-            }
-            cb_dw = sizeof(DWORD);
-            if (::RegQueryValueExW(sub_key, L"Flags", nullptr, nullptr,
-                                   reinterpret_cast<LPBYTE>(&flags), &cb_dw) != ERROR_SUCCESS) {
-                flags = 0;
-            }
+        std::wstring distro_w;
+        if (win::query_reg_wstring(sub_key.get(), L"DistributionName", distro_w)) {
+            DWORD ver = 1;
+            DWORD flags = 0;
+            win::query_reg_dword(sub_key.get(), L"Version", ver);
+            win::query_reg_dword(sub_key.get(), L"Flags", flags);
 
             // On WSL2, Flags bit 3 (0x8) indicates ENABLE_WSL2 even when Version==2.
             const bool is_wsl2 = (ver == 2) && ((flags & 0x8) != 0);
             if (is_wsl2) {
                 res.has_wsl2_installed = true;
             }
-            wchar_t flavor_w[128]{};
-            DWORD cb_flavor = sizeof(flavor_w);
-            DWORD type_flavor = 0;
-            std::string flavor;
-            if (::RegQueryValueExW(sub_key, L"Flavor", nullptr, &type_flavor,
-                                   reinterpret_cast<LPBYTE>(flavor_w), &cb_flavor) == ERROR_SUCCESS &&
-                type_flavor == REG_SZ) {
-                flavor = win::wide_to_utf8(flavor_w);
-            }
+            std::wstring flavor_w;
+            win::query_reg_wstring(sub_key.get(), L"Flavor", flavor_w);
             WslDistroInfo info;
             info.name = win::wide_to_utf8(distro_w);
-            info.flavor = std::move(flavor);
+            info.flavor = win::wide_to_utf8(flavor_w);
             info.version = is_wsl2 ? 2 : 1;
             info.is_default = (_stricmp(win::wide_to_utf8(sub_name).c_str(), default_guid.c_str()) == 0);
             res.distros.push_back(std::move(info));
         }
-        ::RegCloseKey(sub_key);
     }
-    ::RegCloseKey(root_key);
 
     if (!res.has_wsl2_installed || !has_vmmem_process) {
         return res;

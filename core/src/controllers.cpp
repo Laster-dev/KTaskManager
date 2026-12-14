@@ -1731,28 +1731,25 @@ std::wstring extract_debugger_exe_path(std::wstring raw) {
     return (sp == std::wstring::npos) ? raw : raw.substr(0, sp);
 }
 
+std::wstring read_taskmgr_ifeo_debugger_w() noexcept {
+    win::UniqueRegKey key;
+    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kTaskMgrIfeoKey, 0,
+                        KEY_READ | KEY_WOW64_64KEY, key.put()) != ERROR_SUCCESS) {
+        return {};
+    }
+    std::wstring val;
+    if (!win::query_reg_wstring(key.get(), L"Debugger", val)) {
+        return {};
+    }
+    return extract_debugger_exe_path(std::move(val));
+}
+
 } // namespace
 
 bool SystemController::is_replacing_system_task_manager() noexcept {
     const std::wstring self_exe = get_current_exe_path_w();
     if (self_exe.empty()) return false;
-
-    win::UniqueRegKey key;
-    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kTaskMgrIfeoKey, 0,
-                        KEY_READ | KEY_WOW64_64KEY, key.put()) != ERROR_SUCCESS) {
-        return false;
-    }
-
-    wchar_t val[1024]{};
-    DWORD bytes = sizeof(val);
-    DWORD type = 0;
-    if (::RegQueryValueExW(key.get(), L"Debugger", nullptr, &type,
-                           reinterpret_cast<LPBYTE>(val), &bytes) != ERROR_SUCCESS ||
-        (type != REG_SZ && type != REG_EXPAND_SZ)) {
-        return false;
-    }
-    val[_countof(val) - 1] = L'\0';
-    const std::wstring dbg_exe = extract_debugger_exe_path(val);
+    const std::wstring dbg_exe = read_taskmgr_ifeo_debugger_w();
     return !dbg_exe.empty() && ::_wcsicmp(dbg_exe.c_str(), self_exe.c_str()) == 0;
 }
 
@@ -1815,21 +1812,7 @@ Status SystemController::set_replace_system_task_manager(bool enable) {
 namespace {
 
 bool has_taskmgr_ifeo_debugger() noexcept {
-    win::UniqueRegKey key;
-    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kTaskMgrIfeoKey, 0,
-                        KEY_READ | KEY_WOW64_64KEY, key.put()) != ERROR_SUCCESS) {
-        return false;
-    }
-    wchar_t val[1024]{};
-    DWORD bytes = sizeof(val);
-    DWORD type = 0;
-    if (::RegQueryValueExW(key.get(), L"Debugger", nullptr, &type,
-                           reinterpret_cast<LPBYTE>(val), &bytes) != ERROR_SUCCESS ||
-        (type != REG_SZ && type != REG_EXPAND_SZ)) {
-        return false;
-    }
-    val[_countof(val) - 1] = L'\0';
-    return !extract_debugger_exe_path(val).empty();
+    return !read_taskmgr_ifeo_debugger_w().empty();
 }
 
 std::wstring get_native_taskmgr_path_w() {
@@ -1915,25 +1898,6 @@ std::wstring strip_run_mru_suffix(std::wstring s) {
     return s;
 }
 
-bool read_reg_sz_value(HKEY hkey, const wchar_t* name, std::wstring& out) {
-    DWORD type = 0;
-    DWORD bytes = 0;
-    if (::RegQueryValueExW(hkey, name, nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS ||
-        (type != REG_SZ && type != REG_EXPAND_SZ) || bytes < sizeof(wchar_t)) {
-        return false;
-    }
-    std::wstring buf(bytes / sizeof(wchar_t), L'\0');
-    if (::RegQueryValueExW(hkey, name, nullptr, &type,
-                           reinterpret_cast<LPBYTE>(buf.data()), &bytes) != ERROR_SUCCESS) {
-        return false;
-    }
-    while (!buf.empty() && buf.back() == L'\0') {
-        buf.pop_back();
-    }
-    out = std::move(buf);
-    return true;
-}
-
 } // namespace
 
 std::vector<std::string> SystemController::get_run_mru_history() {
@@ -1944,7 +1908,7 @@ std::vector<std::string> SystemController::get_run_mru_history() {
     }
 
     std::wstring mru_list;
-    if (!read_reg_sz_value(key.get(), L"MRUList", mru_list) || mru_list.empty()) {
+    if (!win::query_reg_wstring(key.get(), L"MRUList", mru_list) || mru_list.empty()) {
         return result;
     }
 
@@ -1958,7 +1922,7 @@ std::vector<std::string> SystemController::get_run_mru_history() {
         }
         wchar_t val_name[2] = {ch, L'\0'};
         std::wstring raw;
-        if (!read_reg_sz_value(key.get(), val_name, raw)) {
+        if (!win::query_reg_wstring(key.get(), val_name, raw)) {
             continue;
         }
         std::wstring cmd = strip_run_mru_suffix(std::move(raw));
@@ -1994,7 +1958,7 @@ void SystemController::record_run_mru_history(const std::string& command) {
     }
 
     std::wstring raw_mru;
-    (void)read_reg_sz_value(key.get(), L"MRUList", raw_mru);
+    (void)win::query_reg_wstring(key.get(), L"MRUList", raw_mru);
 
     // Normalize MRUList to unique lowercase 'a'..'z' slots.
     std::wstring mru;
@@ -2015,7 +1979,7 @@ void SystemController::record_run_mru_history(const std::string& command) {
     for (wchar_t ch : mru) {
         wchar_t val_name[2] = {ch, L'\0'};
         std::wstring existing;
-        if (read_reg_sz_value(key.get(), val_name, existing)) {
+        if (win::query_reg_wstring(key.get(), val_name, existing)) {
             std::wstring cleaned = strip_run_mru_suffix(std::move(existing));
             if (::_wcsicmp(cleaned.c_str(), wcmd.c_str()) == 0) {
                 target_slot = ch;
