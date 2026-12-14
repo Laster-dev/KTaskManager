@@ -1815,9 +1815,16 @@ void ProcessCollector::collect(
                             sc.dep_enabled = (dep.Enable != 0);
                         }
 
+                        using IsWow64Process2Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+                        static const auto pIsWow64Process2 = []() -> IsWow64Process2Fn {
+                            HMODULE hk32 = ::GetModuleHandleW(L"kernel32.dll");
+                            return hk32 ? reinterpret_cast<IsWow64Process2Fn>(
+                                              ::GetProcAddress(hk32, "IsWow64Process2"))
+                                        : nullptr;
+                        }();
                         USHORT proc_machine = IMAGE_FILE_MACHINE_UNKNOWN;
                         USHORT native_machine = IMAGE_FILE_MACHINE_UNKNOWN;
-                        if (::IsWow64Process2(hproc.get(), &proc_machine, &native_machine)) {
+                        if (pIsWow64Process2 && pIsWow64Process2(hproc.get(), &proc_machine, &native_machine)) {
                             USHORT effective = (proc_machine != IMAGE_FILE_MACHINE_UNKNOWN) ? proc_machine : native_machine;
                             if (effective == IMAGE_FILE_MACHINE_I386) {
                                 sc.arch = ProcessArchitecture::X86;
@@ -1825,6 +1832,23 @@ void ProcessCollector::collect(
                                 sc.arch = ProcessArchitecture::X64;
                             } else if (effective == IMAGE_FILE_MACHINE_ARM64) {
                                 sc.arch = ProcessArchitecture::Arm64;
+                            }
+                        } else {
+                            BOOL is_wow64 = FALSE;
+                            if (::IsWow64Process(hproc.get(), &is_wow64)) {
+                                if (is_wow64) {
+                                    sc.arch = ProcessArchitecture::X86;
+                                } else {
+                                    SYSTEM_INFO si{};
+                                    ::GetNativeSystemInfo(&si);
+                                    if (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) {
+                                        sc.arch = ProcessArchitecture::X64;
+                                    } else if (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) {
+                                        sc.arch = ProcessArchitecture::Arm64;
+                                    } else if (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) {
+                                        sc.arch = ProcessArchitecture::X86;
+                                    }
+                                }
                             }
                         }
 
@@ -1860,8 +1884,10 @@ void ProcessCollector::collect(
                         }();
                         ULONG64 ui_ctx = 0;
                         if (pGetUiCtx && pGetUiCtx(hproc.get(), &ui_ctx)) {
-                            sc.is_immersive = (ui_ctx == 1);
-                            sc.is_immersive_broker = (ui_ctx == 2);
+                            // PROCESS_UICONTEXT_INFORMATION: low 32 bits = processUIContext, high 32 bits = dwFlags.
+                            const DWORD ui_ctx_kind = static_cast<DWORD>(ui_ctx & 0xFFFFFFFFULL);
+                            sc.is_immersive = (ui_ctx_kind == 1);
+                            sc.is_immersive_broker = (ui_ctx_kind == 2);
                         } else {
                             sc.is_immersive = (::IsImmersiveProcess(hproc.get()) != FALSE);
                             sc.is_immersive_broker = false;

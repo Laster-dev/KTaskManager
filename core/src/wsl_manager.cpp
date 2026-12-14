@@ -82,6 +82,10 @@ bool query_wsl2_vm_guid(GUID& out_guid, std::string& err_out) {
         err_out = "computecore.dll unavailable";
         return false;
     }
+    struct ModuleGuard {
+        HMODULE mod;
+        ~ModuleGuard() { if (mod) ::FreeLibrary(mod); }
+    } hcs_guard{hcs};
     auto fn_create = reinterpret_cast<PfnHcsCreateOperation>(::GetProcAddress(hcs, "HcsCreateOperation"));
     auto fn_enum = reinterpret_cast<PfnHcsEnumerateComputeSystems>(::GetProcAddress(hcs, "HcsEnumerateComputeSystems"));
     auto fn_wait = reinterpret_cast<PfnHcsWaitForOperationResult>(::GetProcAddress(hcs, "HcsWaitForOperationResult"));
@@ -269,6 +273,13 @@ bool run_wsl_command(const std::wstring& args,
     const DWORD wait_rc = ::WaitForSingleObject(pi.hProcess, timeout_ms);
     if (wait_rc == WAIT_TIMEOUT) {
         ::TerminateProcess(pi.hProcess, 1);
+        ::WaitForSingleObject(pi.hProcess, 500);
+        if (out_read) {
+            ::CancelIoEx(out_read, nullptr);
+            if (reader_thread.joinable()) {
+                ::CancelSynchronousIo(static_cast<HANDLE>(reader_thread.native_handle()));
+            }
+        }
     }
 
     DWORD exit_code = 1;
@@ -459,11 +470,16 @@ WslProbeResult WslManager::probe_wsl2_status(bool has_vmmem_process) {
     return res;
 }
 
-void WslManager::disconnect() {
+void WslManager::disconnect_locked() {
     SOCKET s = static_cast<SOCKET>(sock_.exchange(static_cast<uintptr_t>(INVALID_SOCKET)));
     if (s != INVALID_SOCKET) {
         ::closesocket(s);
     }
+}
+
+void WslManager::disconnect() {
+    std::lock_guard<std::mutex> lock(mu_);
+    disconnect_locked();
 }
 
 bool WslManager::deploy_and_start_agent(std::string& err_out) {
@@ -520,14 +536,22 @@ bool WslManager::deploy_and_start_agent(std::string& err_out) {
     DWORD code = 1;
     const std::wstring wsl_path_w = win::utf8_to_wide(gz_wsl);
     const std::wstring remote_bin = L"/run/ktm_wsl_agent_" + tag_w;
+    // Escape wsl_path_w for Windows CreateProcess double-quoted argv passing and pass it as $1
+    // to sh -c so special characters (', ", $, `, \) in %TEMP% are never interpreted by sh.
+    std::wstring quoted_wsl_path = L"\"";
+    for (wchar_t ch : wsl_path_w) {
+        if (ch == L'"') quoted_wsl_path += L"\\\"";
+        else quoted_wsl_path.push_back(ch);
+    }
+    quoted_wsl_path += L"\"";
     const std::wstring script =
         L"--system -u root -- sh -c \""
         L"([ -x '" + remote_bin + L"' ] || ("
         L"rm -f /run/ktm_wsl_agent /run/ktm_wsl_agent_v* && "
-        L"gzip -dc '" + wsl_path_w + L"' > '" + remote_bin + L".tmp' && "
+        L"gzip -dc \\\"$1\\\" > '" + remote_bin + L".tmp' && "
         L"chmod +x '" + remote_bin + L".tmp' && "
         L"mv -f '" + remote_bin + L".tmp' '" + remote_bin + L"')) && "
-        L"'" + remote_bin + L"' --vsock 50050 --daemon\"";
+        L"'" + remote_bin + L"' --vsock 50050 --daemon\" _ " + quoted_wsl_path;
 
     if (!run_wsl_command(script, nullptr, 0, &out, 15000, &code)) {
         err_out = "Timed out launching WSL2 agent";
@@ -643,7 +667,7 @@ std::string WslManager::send_command_locked(const std::string& cmd, bool multili
 
     int sent = ::send(s, cmd.data(), static_cast<int>(cmd.size()), 0);
     if (sent != static_cast<int>(cmd.size())) {
-        disconnect();
+        disconnect_locked();
         return {};
     }
 
@@ -652,14 +676,13 @@ std::string WslManager::send_command_locked(const std::string& cmd, bool multili
     for (;;) {
         int n = ::recv(s, buf, sizeof(buf), 0);
         if (n <= 0) {
-            disconnect();
+            disconnect_locked();
             return {};
         }
         resp.append(buf, static_cast<size_t>(n));
         if (multiline) {
-            if (resp.size() >= 4 &&
-                (resp.compare(resp.size() - 4, 4, "END\n") == 0 ||
-                 resp.find("\nEND\n") != std::string::npos)) {
+            if ((resp.size() == 4 && resp == "END\n") ||
+                resp.find("\nEND\n") != std::string::npos) {
                 break;
             }
         } else {

@@ -136,8 +136,17 @@ struct TaskManagerEngine::Impl {
         });
     }
 
+    void notify_wake() {
+        {
+            std::lock_guard<std::mutex> lk(wake_mutex);
+            wake_now.store(true, std::memory_order_release);
+        }
+        wake_cv.notify_all();
+    }
+
     ~Impl() {
         stop_worker();
+        perf_collector.reset();
         app_history_collector.stop();
         net_monitor.stop();
     }
@@ -184,8 +193,7 @@ struct TaskManagerEngine::Impl {
         if (!perf_collector) {
             perf_collector = std::make_unique<PerformanceCollector>();
             perf_collector->start_hardware_init_async([this]() {
-                wake_now.store(true, std::memory_order_release);
-                wake_cv.notify_all();
+                notify_wake();
             });
         }
 
@@ -315,7 +323,7 @@ struct TaskManagerEngine::Impl {
         speed.store(s, std::memory_order_relaxed);
         bool expected = false;
         if (!running.compare_exchange_strong(expected, true)) {
-            wake_cv.notify_all();
+            notify_wake();
             return;
         }
         worker = std::thread([this]() {
@@ -355,10 +363,11 @@ struct TaskManagerEngine::Impl {
     }
 
     void stop_worker() {
-        bool expected = true;
-        if (running.compare_exchange_strong(expected, false)) {
-            wake_cv.notify_all();
+        {
+            std::lock_guard<std::mutex> lk(wake_mutex);
+            running.store(false, std::memory_order_release);
         }
+        wake_cv.notify_all();
         if (worker.joinable()) {
             worker.join();
         }
@@ -386,7 +395,7 @@ bool TaskManagerEngine::is_running() const noexcept {
 
 void TaskManagerEngine::set_update_speed(UpdateSpeed speed) {
     impl_->speed.store(speed, std::memory_order_relaxed);
-    impl_->wake_cv.notify_all();
+    impl_->notify_wake();
 }
 
 UpdateSpeed TaskManagerEngine::update_speed() const noexcept {
@@ -396,8 +405,7 @@ UpdateSpeed TaskManagerEngine::update_speed() const noexcept {
 void TaskManagerEngine::set_active_mask(SampleMask mask) noexcept {
     uint32_t next = static_cast<uint32_t>(mask);
     if (impl_->active_mask.exchange(next, std::memory_order_relaxed) != next) {
-        impl_->wake_now.store(true, std::memory_order_release);
-        impl_->wake_cv.notify_all();
+        impl_->notify_wake();
     }
 }
 
@@ -441,8 +449,7 @@ void TaskManagerEngine::reset_app_history() {
             e.tile_updates_bytes = 0;
         }
     }
-    impl_->wake_now.store(true, std::memory_order_release);
-    impl_->wake_cv.notify_all();
+    impl_->notify_wake();
 }
 
 void TaskManagerEngine::set_app_history_reset_time_ft(uint64_t reset_ft) {
@@ -455,8 +462,7 @@ uint64_t TaskManagerEngine::app_history_reset_time_ft() const noexcept {
 
 void TaskManagerEngine::invalidate_startup_cache() {
     impl_->startup_dirty.store(true, std::memory_order_release);
-    impl_->wake_now.store(true, std::memory_order_release);
-    impl_->wake_cv.notify_all();
+    impl_->notify_wake();
 }
 
 } // namespace ktm

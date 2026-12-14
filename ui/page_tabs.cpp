@@ -208,7 +208,11 @@ ktui::WidgetPtr build_app_history_page(UiAppState& state) {
                 .style(RealIconDataGridStyle(state.app_history_row_icons))
                 .context_menu_builder([reset_usage_history, visible_app_names](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
                     std::string app_name;
-                    if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < visible_app_names->size()) {
+                    if (ev.grid && ev.orig_row >= 0 &&
+                        static_cast<size_t>(ev.orig_row) < ev.grid->rows().size() &&
+                        !ev.grid->rows()[static_cast<size_t>(ev.orig_row)].empty()) {
+                        app_name = ev.grid->rows()[static_cast<size_t>(ev.orig_row)][0];
+                    } else if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < visible_app_names->size()) {
                         app_name = (*visible_app_names)[static_cast<size_t>(ev.vis_row)];
                     }
                     std::vector<ktui::MenuFlyoutItem> items;
@@ -406,25 +410,51 @@ ktui::WidgetPtr build_startup_page(UiAppState& state) {
             .on_row_selected([&state](size_t idx) {
                 state.selected_startup_idx.set(static_cast<int>(idx));
             })
-            .context_menu_builder([&state, toggle_selected](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
-                if (ev.vis_row >= 0) state.selected_startup_idx.set(ev.vis_row);
-                int idx = state.selected_startup_idx.get();
-                if (idx < 0 || static_cast<size_t>(idx) >= state.startup_sorted_items.size()) return {};
-                const auto item = state.startup_sorted_items[static_cast<size_t>(idx)];
+            .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
+                if (ev.vis_row < 0) return {};
+                ktm::StartupAppInfo item{};
+                bool found = false;
+                if (ev.grid && ev.orig_row >= 0 &&
+                    static_cast<size_t>(ev.orig_row) < ev.grid->row_visuals().size()) {
+                    const std::string& rid = ev.grid->row_visuals()[static_cast<size_t>(ev.orig_row)].row_id;
+                    if (rid.rfind("st:", 0) == 0) {
+                        const std::string want_id = rid.substr(3);
+                        for (size_t i = 0; i < state.startup_sorted_items.size(); ++i) {
+                            if (state.startup_sorted_items[i].id == want_id) {
+                                item = state.startup_sorted_items[i];
+                                state.selected_startup_idx.set(static_cast<int>(i));
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!found) {
+                    if (static_cast<size_t>(ev.vis_row) >= state.startup_sorted_items.size()) return {};
+                    item = state.startup_sorted_items[static_cast<size_t>(ev.vis_row)];
+                    state.selected_startup_idx.set(ev.vis_row);
+                }
                 std::string target = item.target_path;
                 std::string name = item.name;
                 std::string copy_text = !item.command.empty() ? item.command : startup_location_text(item);
                 const bool can_enable = item.can_toggle && !item.enabled;
                 const bool can_disable = item.can_toggle && item.enabled;
+                auto toggle_item = [&state, item](bool enable) {
+                    auto st = ktm::StartupController::set_startup_enabled(item, enable);
+                    notify_status(enable ? KTMT("Enable startup item") : KTMT("Disable startup item"), st);
+                    if (st.ok()) {
+                        state.engine.invalidate_startup_cache();
+                    }
+                };
                 return {
                     ktui::MenuFlyoutItem(KTMT("Enable"))
                         .svg(menu_icons::kPlay)
                         .disabled(!can_enable)
-                        .on_click([toggle_selected]() { toggle_selected(true); }),
+                        .on_click([toggle_item]() { toggle_item(true); }),
                     ktui::MenuFlyoutItem(KTMT("Disable"))
                         .svg(menu_icons::kDisable)
                         .disabled(!can_disable)
-                        .on_click([toggle_selected]() { toggle_selected(false); }),
+                        .on_click([toggle_item]() { toggle_item(false); }),
                     ktui::MenuFlyoutItem::separator(),
                     ktui::MenuFlyoutItem(KTMT("Open file location"))
                         .svg(menu_icons::kFolderOpen)
@@ -727,15 +757,11 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                     uint32_t sid = static_cast<uint32_t>(std::strtoul(row_id.c_str() + 4, nullptr, 10));
                     if (expanded) state.collapsed_users.erase(sid);
                     else state.collapsed_users.insert(sid);
+                    state.rev.set(state.rev.get() + 1);
                 }
             })
             .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
-                int idx = state.selected_user_idx.get();
-                if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.user_row_pids.size()) {
-                    idx = ev.vis_row;
-                    state.selected_user_idx.set(idx);
-                }
-                if (idx < 0 || static_cast<size_t>(idx) >= state.user_row_pids.size()) {
+                if (ev.vis_row < 0) {
                     return {
                         ktui::MenuFlyoutItem(KTMT("Manage user accounts"))
                             .svg(menu_icons::kUsers)
@@ -745,8 +771,36 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                             })
                     };
                 }
-                uint32_t pid = state.user_row_pids[static_cast<size_t>(idx)];
-                uint32_t sid = state.user_row_sessions[static_cast<size_t>(idx)];
+                uint32_t pid = 0;
+                uint32_t sid = 0;
+                bool resolved = false;
+                if (ev.grid && ev.orig_row >= 0 &&
+                    static_cast<size_t>(ev.orig_row) < ev.grid->row_visuals().size()) {
+                    const std::string& rid = ev.grid->row_visuals()[static_cast<size_t>(ev.orig_row)].row_id;
+                    if (rid.rfind("usr:", 0) == 0) {
+                        pid = 0;
+                        sid = static_cast<uint32_t>(std::strtoul(rid.c_str() + 4, nullptr, 10));
+                        resolved = true;
+                    } else if (rid.rfind("up:", 0) == 0) {
+                        pid = static_cast<uint32_t>(std::strtoul(rid.c_str() + 3, nullptr, 10));
+                        resolved = true;
+                    }
+                }
+                if (!resolved) {
+                    if (static_cast<size_t>(ev.vis_row) >= state.user_row_pids.size()) {
+                        return {
+                            ktui::MenuFlyoutItem(KTMT("Manage user accounts"))
+                                .svg(menu_icons::kUsers)
+                                .on_click([]() {
+                                    auto st = ktm::SystemController::run_new_task("control.exe", "userpasswords", false);
+                                    notify_status(KTMT("Manage user accounts"), st);
+                                })
+                        };
+                    }
+                    pid = state.user_row_pids[static_cast<size_t>(ev.vis_row)];
+                    sid = state.user_row_sessions[static_cast<size_t>(ev.vis_row)];
+                }
+                state.selected_user_idx.set(ev.vis_row);
                 if (pid == 0) {
                     return {
                         ktui::MenuFlyoutItem(KTMT("Disconnect"))
@@ -918,10 +972,8 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
             .tabular_nums(true)
             .style(RealIconDataGridStyle(state.service_row_icons))
             .on_row_selected([&state](size_t idx) { state.selected_service_idx.set(static_cast<int>(idx)); })
-            .context_menu_builder([&state, svc_action](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
-                if (ev.vis_row >= 0) state.selected_service_idx.set(ev.vis_row);
-                int idx = state.selected_service_idx.get();
-                if (idx < 0 || static_cast<size_t>(idx) >= state.service_row_names.size()) {
+            .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
+                if (ev.vis_row < 0) {
                     return {
                         ktui::MenuFlyoutItem(KTMT("Open services"))
                             .svg(menu_icons::kServices)
@@ -930,18 +982,51 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                             })
                     };
                 }
-                std::string sname = state.service_row_names[static_cast<size_t>(idx)];
-                uint32_t spid = state.service_row_pids[static_cast<size_t>(idx)];
+                std::string sname;
+                uint32_t spid = 0;
+                if (ev.grid && ev.orig_row >= 0 &&
+                    static_cast<size_t>(ev.orig_row) < ev.grid->row_visuals().size()) {
+                    const std::string& rid = ev.grid->row_visuals()[static_cast<size_t>(ev.orig_row)].row_id;
+                    if (rid.rfind("svc:", 0) == 0) {
+                        sname = rid.substr(4);
+                        for (size_t i = 0; i < state.service_row_names.size(); ++i) {
+                            if (state.service_row_names[i] == sname) {
+                                spid = state.service_row_pids[i];
+                                state.selected_service_idx.set(static_cast<int>(i));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (sname.empty()) {
+                    if (static_cast<size_t>(ev.vis_row) >= state.service_row_names.size()) {
+                        return {
+                            ktui::MenuFlyoutItem(KTMT("Open services"))
+                                .svg(menu_icons::kServices)
+                                .on_click([]() {
+                                    ktm::SystemController::open_services_mmc();
+                                })
+                        };
+                    }
+                    sname = state.service_row_names[static_cast<size_t>(ev.vis_row)];
+                    spid = state.service_row_pids[static_cast<size_t>(ev.vis_row)];
+                    state.selected_service_idx.set(ev.vis_row);
+                }
+                auto run_svc = [sname](int kind) {
+                    if (kind == 0) notify_status(KTMT("Start service ") + sname, ktm::ServiceController::start_service(sname));
+                    else if (kind == 1) notify_status(KTMT("Stop service ") + sname, ktm::ServiceController::stop_service(sname));
+                    else if (kind == 2) notify_status(KTMT("Restart service ") + sname, ktm::ServiceController::restart_service(sname));
+                };
                 return {
                     ktui::MenuFlyoutItem(KTMT("Start"))
                         .svg(menu_icons::kPlay)
-                        .on_click([svc_action]() { svc_action(0); }),
+                        .on_click([run_svc]() { run_svc(0); }),
                     ktui::MenuFlyoutItem(KTMT("Stop"))
                         .svg(menu_icons::kStop)
-                        .on_click([svc_action]() { svc_action(1); }),
+                        .on_click([run_svc]() { run_svc(1); }),
                     ktui::MenuFlyoutItem(KTMT("Restart"))
                         .svg(menu_icons::kRestart)
-                        .on_click([svc_action]() { svc_action(2); }),
+                        .on_click([run_svc]() { run_svc(2); }),
                     ktui::MenuFlyoutItem::separator(),
                     ktui::MenuFlyoutItem(KTMT("Startup type"))
                         .svg(menu_icons::kPriority)
@@ -1126,11 +1211,11 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
         .multi_select(false)
         .reserve_scrollbar_space(true)
         .columns({
-            ktui::DataGridColumn(KTMT("Process name")).width(220.0f).sortable(true),
-            ktui::DataGridColumn("PID").width(80.0f).sortable(true).numeric(true),
-            ktui::DataGridColumn(KTMT("Status")).width(90.0f).sortable(true),
-            ktui::DataGridColumn(KTMT("User name")).width(140.0f).sortable(true),
-            ktui::DataGridColumn(KTMT("Executable path")).width(380.0f).sortable(true)
+            ktui::DataGridColumn(KTMT("Process name")).width(220.0f).sortable(false),
+            ktui::DataGridColumn("PID").width(80.0f).sortable(false).numeric(true),
+            ktui::DataGridColumn(KTMT("Status")).width(90.0f).sortable(false),
+            ktui::DataGridColumn(KTMT("User name")).width(140.0f).sortable(false),
+            ktui::DataGridColumn(KTMT("Executable path")).width(380.0f).sortable(false)
         })
         .row_height(density_row_height(state))
         .tabular_nums(true)

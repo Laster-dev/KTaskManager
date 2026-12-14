@@ -167,9 +167,9 @@ void apply_window_icon(HWND hwnd, HINSTANCE hinst, UINT icon_res_id) noexcept {
     const int sm_cy = ::GetSystemMetrics(SM_CYSMICON);
 
     HICON big_icon = reinterpret_cast<HICON>(::LoadImageW(
-        hinst, MAKEINTRESOURCEW(icon_res_id), IMAGE_ICON, big_cx, big_cy, LR_DEFAULTCOLOR));
+        hinst, MAKEINTRESOURCEW(icon_res_id), IMAGE_ICON, big_cx, big_cy, LR_DEFAULTCOLOR | LR_SHARED));
     HICON sm_icon = reinterpret_cast<HICON>(::LoadImageW(
-        hinst, MAKEINTRESOURCEW(icon_res_id), IMAGE_ICON, sm_cx, sm_cy, LR_DEFAULTCOLOR));
+        hinst, MAKEINTRESOURCEW(icon_res_id), IMAGE_ICON, sm_cx, sm_cy, LR_DEFAULTCOLOR | LR_SHARED));
 
     if (big_icon) {
         ::SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big_icon));

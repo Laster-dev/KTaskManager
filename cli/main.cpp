@@ -85,13 +85,14 @@ void print_top_processes(const SystemSnapshot& s, std::size_t limit) {
                 "PID", "Name", "CPU%", "Memory", "Disk/s", "GPU%", "Threads");
     std::size_t shown = 0;
     for (const auto* p : list) {
+        if (shown >= limit) break;
         if (p->pid == 0) continue;
         std::printf("%-7u %-28.28s %5.1f%% %10s %10s %5.1f%% %7u\n",
                     p->pid, p->name.c_str(), p->cpu_percent,
                     format_bytes(p->private_working_set_bytes).c_str(),
                     format_bytes(static_cast<uint64_t>(p->disk_total_bytes_per_sec)).c_str(),
                     p->gpu_percent, p->thread_count);
-        if (++shown >= limit) break;
+        ++shown;
     }
 }
 
@@ -131,10 +132,11 @@ void print_services(const SystemSnapshot& s, std::size_t limit) {
     std::printf("%-24s %-8s %-10s %-18s %s\n", "Name", "PID", "Status", "Group", "Description");
     std::size_t shown = 0;
     for (const auto& svc : s.services) {
+        if (shown >= limit) break;
         std::printf("%-24.24s %-8u %-10s %-18.18s %.40s\n",
                     svc.name.c_str(), svc.pid, service_state_str(svc.state),
                     svc.group.c_str(), svc.description.c_str());
-        if (++shown >= limit) break;
+        ++shown;
     }
 }
 
@@ -154,6 +156,7 @@ void print_app_history(const SystemSnapshot& s, std::size_t limit) {
     std::printf("%-30s %-12s %-12s %-5s\n", "Name", "CPU Time", "Network", "Pkg");
     std::size_t shown = 0;
     for (const auto& e : s.app_history) {
+        if (shown >= limit) break;
         const uint64_t sec = e.cpu_time_ms / 1000ULL;
         char tbuf[32]{};
         std::snprintf(tbuf, sizeof(tbuf), "%llu:%02llu:%02llu",
@@ -163,7 +166,7 @@ void print_app_history(const SystemSnapshot& s, std::size_t limit) {
         std::printf("%-30.30s %-12s %-12s %-5s\n",
                     e.app_name.c_str(), tbuf, format_bytes(e.network_bytes).c_str(),
                     e.is_packaged ? "UWP" : "Win32");
-        if (++shown >= limit) break;
+        ++shown;
     }
 }
 

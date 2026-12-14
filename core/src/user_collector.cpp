@@ -39,29 +39,35 @@ std::string query_wts_string(DWORD session_id, WTS_INFO_CLASS info_class) {
 std::string resolve_user_sid(const std::string& domain, const std::string& user) {
     if (user.empty()) return {};
     const std::wstring wuser = win::utf8_to_wide(user);
-    const std::wstring wdomain = win::utf8_to_wide(domain);
-    const wchar_t* sys = domain.empty() ? nullptr : wdomain.c_str();
+    const std::wstring waccount = domain.empty() ? wuser : (win::utf8_to_wide(domain) + L"\\" + wuser);
 
-    DWORD sid_size = 0;
-    DWORD dom_size = 0;
-    SID_NAME_USE use = SidTypeUnknown;
-    ::LookupAccountNameW(sys, wuser.c_str(), nullptr, &sid_size, nullptr, &dom_size, &use);
-    if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || sid_size == 0) {
-        return {};
+    auto lookup_local = [](const std::wstring& acct) -> std::string {
+        DWORD sid_size = 0;
+        DWORD dom_size = 0;
+        SID_NAME_USE use = SidTypeUnknown;
+        ::LookupAccountNameW(nullptr, acct.c_str(), nullptr, &sid_size, nullptr, &dom_size, &use);
+        if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || sid_size == 0) {
+            return {};
+        }
+        std::vector<uint8_t> sid_buf(sid_size);
+        std::vector<wchar_t> dom_buf(static_cast<std::size_t>(dom_size) + 1, L'\0');
+        if (!::LookupAccountNameW(nullptr, acct.c_str(), sid_buf.data(), &sid_size,
+                                 dom_buf.data(), &dom_size, &use)) {
+            return {};
+        }
+        LPWSTR sid_str = nullptr;
+        if (!::ConvertSidToStringSidW(reinterpret_cast<PSID>(sid_buf.data()), &sid_str) || !sid_str) {
+            return {};
+        }
+        std::string out = win::wide_to_utf8(sid_str);
+        ::LocalFree(sid_str);
+        return out;
+    };
+
+    if (std::string sid = lookup_local(waccount); !sid.empty()) {
+        return sid;
     }
-    std::vector<uint8_t> sid_buf(sid_size);
-    std::vector<wchar_t> dom_buf(static_cast<std::size_t>(dom_size) + 1, L'\0');
-    if (!::LookupAccountNameW(sys, wuser.c_str(), sid_buf.data(), &sid_size,
-                             dom_buf.data(), &dom_size, &use)) {
-        return {};
-    }
-    LPWSTR sid_str = nullptr;
-    if (!::ConvertSidToStringSidW(reinterpret_cast<PSID>(sid_buf.data()), &sid_str) || !sid_str) {
-        return {};
-    }
-    std::string out = win::wide_to_utf8(sid_str);
-    ::LocalFree(sid_str);
-    return out;
+    return domain.empty() ? std::string{} : lookup_local(wuser);
 }
 
 // Picture list the shell keeps: HKLM\...\AccountPicture\Users\<SID>\Image32..Image1080.
@@ -76,11 +82,12 @@ std::string query_account_picture(const std::string& sid, const wchar_t* value_n
         return {};
     }
     wchar_t buf[1024]{};
-    DWORD bytes = sizeof(buf);
+    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
     DWORD type = 0;
     std::string out;
     if (::RegQueryValueExW(key, value_name, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &bytes) == ERROR_SUCCESS &&
-        (type == REG_SZ || type == REG_EXPAND_SZ) && bytes > sizeof(wchar_t)) {
+        (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
+        buf[bytes / sizeof(wchar_t)] = L'\0';
         wchar_t expanded[1024]{};
         DWORD n = ::ExpandEnvironmentStringsW(buf, expanded, 1024);
         const wchar_t* path = (n > 0 && n <= 1024) ? expanded : buf;

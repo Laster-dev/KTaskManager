@@ -508,20 +508,20 @@ void relaunch_self_as_admin(UiAppState& state) {
             ::CoUninitialize();
         }
 
-        if (st_ptr->app) {
-            st_ptr->app->dispatcher().post_task([st_ptr, res]() {
-                if (res.ok()) {
-                    st_ptr->force_quitting = true;
+        st_ptr->post_to_ui([st_ptr, res]() {
+            if (res.ok()) {
+                st_ptr->force_quitting = true;
+                if (st_ptr->app) {
                     st_ptr->app->quit(0);
-                } else {
-                    ktm::win32_tray::acquire_single_instance_mutex();
-                    if (st_ptr->window) {
-                        st_ptr->window->show();
-                    }
-                    notify_status(KTMT("Administrator elevation"), res);
                 }
-            });
-        }
+            } else {
+                ktm::win32_tray::acquire_single_instance_mutex();
+                if (st_ptr->window) {
+                    st_ptr->window->show();
+                }
+                notify_status(KTMT("Administrator elevation"), res);
+            }
+        });
     }).detach();
 }
 
@@ -1071,6 +1071,7 @@ void apply_update_speed(UiAppState& state, int speed_idx) {
         state.prev_non_paused_speed_idx = std::clamp(state.update_speed_idx.get(), 0, 2);
     }
     state.update_speed_idx.set(idx);
+    state.update_speed_atomic.store(idx, std::memory_order_release);
     state.engine.set_update_speed(kSpeeds[idx]);
 }
 
@@ -1608,13 +1609,12 @@ void start_download_update(const std::shared_ptr<UiAppState>& state, bool auto_i
     const ktm::UpdateProxyConfig proxy_cfg = current_update_proxy_config(*state);
     auto busy = state->update_busy;
     auto cancel = state->update_cancel;
-    ktui::Application* app = state->app;
     std::weak_ptr<UiAppState> weak_state = state;
 
-    std::thread([weak_state, app, release, proxy_cfg, auto_install_when_ready, busy, cancel]() {
+    std::thread([weak_state, release, proxy_cfg, auto_install_when_ready, busy, cancel]() {
         const auto dl_start = std::chrono::steady_clock::now();
         auto last_post = dl_start - std::chrono::milliseconds(200);
-        auto on_progress = [weak_state, app, dl_start, &last_post](uint64_t dl, uint64_t total) {
+        auto on_progress = [weak_state, dl_start, &last_post](uint64_t dl, uint64_t total) {
             const auto now = std::chrono::steady_clock::now();
             if (now - last_post < std::chrono::milliseconds(120) && (total == 0 || dl < total)) {
                 return;
@@ -1623,76 +1623,80 @@ void start_download_update(const std::shared_ptr<UiAppState>& state, bool auto_i
             const double elapsed_sec = std::max(0.1, std::chrono::duration<double>(now - dl_start).count());
             const uint64_t bps = static_cast<uint64_t>(static_cast<double>(dl) / elapsed_sec);
             const float pct = (total > 0) ? std::clamp(static_cast<float>(dl) / static_cast<float>(total), 0.0f, 1.0f) : 0.0f;
-            app->dispatcher().post_task([weak_state, dl, total, pct, bps]() {
-                auto st = weak_state.lock();
-                if (!st) return;
-                st->update_progress_indeterminate.set(total == 0);
-                st->update_progress.set(pct);
-                const std::string speed_str = fmt_bytes(bps) + "/s";
-                char buf[192]{};
-                if (total > 0) {
-                    std::snprintf(buf, sizeof(buf), "%s %.0f%% (%s / %s · %s)",
-                                  KTMT("Downloading update"),
-                                  static_cast<double>(pct * 100.0f),
-                                  fmt_bytes(dl).c_str(),
-                                  fmt_bytes(total).c_str(),
-                                  speed_str.c_str());
-                } else {
-                    std::snprintf(buf, sizeof(buf), "%s (%s · %s)",
-                                  KTMT("Downloading update"),
-                                  fmt_bytes(dl).c_str(),
-                                  speed_str.c_str());
-                }
-                st->update_status_text.set(buf);
-                if (st->update_banner_open.get()) {
-                    st->update_banner_message.set(buf);
-                }
-            });
+            if (auto st_post = weak_state.lock()) {
+                st_post->post_to_ui([weak_state, dl, total, pct, bps]() {
+                    auto st = weak_state.lock();
+                    if (!st) return;
+                    st->update_progress_indeterminate.set(total == 0);
+                    st->update_progress.set(pct);
+                    const std::string speed_str = fmt_bytes(bps) + "/s";
+                    char buf[192]{};
+                    if (total > 0) {
+                        std::snprintf(buf, sizeof(buf), "%s %.0f%% (%s / %s · %s)",
+                                      KTMT("Downloading update"),
+                                      static_cast<double>(pct * 100.0f),
+                                      fmt_bytes(dl).c_str(),
+                                      fmt_bytes(total).c_str(),
+                                      speed_str.c_str());
+                    } else {
+                        std::snprintf(buf, sizeof(buf), "%s (%s · %s)",
+                                      KTMT("Downloading update"),
+                                      fmt_bytes(dl).c_str(),
+                                      speed_str.c_str());
+                    }
+                    st->update_status_text.set(buf);
+                    if (st->update_banner_open.get()) {
+                        st->update_banner_message.set(buf);
+                    }
+                });
+            }
         };
 
         ktm::UpdateDownloadResult res = ktm::Updater::download_release(release, proxy_cfg, on_progress, cancel.get());
         busy->store(false, std::memory_order_release);
 
-        app->dispatcher().post_task([weak_state, release, res, auto_install_when_ready]() {
-            auto st = weak_state.lock();
-            if (!st) return;
-            st->update_progress_indeterminate.set(false);
-            if (!res.ok) {
-                st->update_stage.set(6);
-                const std::string err_msg = res.error_message.empty() ? KTMT("Failed to download update package") : res.error_message;
-                st->update_status_text.set(err_msg);
-                if (st->update_banner_open.get()) {
-                    st->update_banner_title.set(KTMT("Update failed"));
-                    st->update_banner_message.set(err_msg);
+        if (auto st_post = weak_state.lock()) {
+            st_post->post_to_ui([weak_state, release, res, auto_install_when_ready]() {
+                auto st = weak_state.lock();
+                if (!st) return;
+                st->update_progress_indeterminate.set(false);
+                if (!res.ok) {
+                    st->update_stage.set(6);
+                    const std::string err_msg = res.error_message.empty() ? KTMT("Failed to download update package") : res.error_message;
+                    st->update_status_text.set(err_msg);
+                    if (st->update_banner_open.get()) {
+                        st->update_banner_title.set(KTMT("Update failed"));
+                        st->update_banner_message.set(err_msg);
+                    }
+                    return;
                 }
-                return;
-            }
 
-            st->downloaded_update_path = res.local_file_path;
-            st->update_progress.set(1.0f);
-            st->update_stage.set(5);
-            std::string status = std::string(KTMT("Update ready to install")) + ": " + release.tag_name;
-            if (res.verified_sha256) {
-                status += " (SHA-256 ";
-                status += KTMT("Verified");
-                status += ")";
-            }
-            st->update_status_text.set(status);
+                st->downloaded_update_path = res.local_file_path;
+                st->update_progress.set(1.0f);
+                st->update_stage.set(5);
+                std::string status = std::string(KTMT("Update ready to install")) + ": " + release.tag_name;
+                if (res.verified_sha256) {
+                    status += " (SHA-256 ";
+                    status += KTMT("Verified");
+                    status += ")";
+                }
+                st->update_status_text.set(status);
 
-            st->update_banner_title.set(KTMT("Update ready"));
-            st->update_banner_message.set(std::string(KTMT("New version downloaded and verified")) + ": " + release.tag_name);
-            st->update_banner_action_text.set(KTMT("Restart to update"));
-            st->update_banner_open.set(true);
+                st->update_banner_title.set(KTMT("Update ready"));
+                st->update_banner_message.set(std::string(KTMT("New version downloaded and verified")) + ": " + release.tag_name);
+                st->update_banner_action_text.set(KTMT("Restart to update"));
+                st->update_banner_open.set(true);
 
-            if (st->on_tray_notify) {
-                st->on_tray_notify(KTMT("Update ready"),
-                                   std::string(KTMT("New version downloaded and verified")) + ": " + release.tag_name);
-            }
+                if (st->on_tray_notify) {
+                    st->on_tray_notify(KTMT("Update ready"),
+                                       std::string(KTMT("New version downloaded and verified")) + ": " + release.tag_name);
+                }
 
-            if (auto_install_when_ready) {
-                apply_downloaded_update(*st);
-            }
-        });
+                if (auto_install_when_ready) {
+                    apply_downloaded_update(*st);
+                }
+            });
+        }
     }).detach();
 }
 
@@ -1709,76 +1713,77 @@ void start_check_for_updates(const std::shared_ptr<UiAppState>& state, bool manu
     const ktm::UpdateProxyConfig proxy_cfg = current_update_proxy_config(*state);
     auto busy = state->update_busy;
     auto cancel = state->update_cancel;
-    ktui::Application* app = state->app;
     std::weak_ptr<UiAppState> weak_state = state;
 
-    std::thread([weak_state, app, proxy_cfg, manual, busy, cancel]() {
+    std::thread([weak_state, proxy_cfg, manual, busy, cancel]() {
         ktm::UpdateCheckResult res = ktm::Updater::check_for_updates(proxy_cfg, cancel.get());
         busy->store(false, std::memory_order_release);
 
-        app->dispatcher().post_task([weak_state, res, manual]() {
-            auto st = weak_state.lock();
-            if (!st) return;
+        if (auto st_post = weak_state.lock()) {
+            st_post->post_to_ui([weak_state, res, manual]() {
+                auto st = weak_state.lock();
+                if (!st) return;
 
-            if (!res.ok) {
-                st->update_stage.set(6);
-                st->update_release_notes.set("");
-                st->update_status_text.set(res.error_message);
-                return;
-            }
+                if (!res.ok) {
+                    st->update_stage.set(6);
+                    st->update_release_notes.set("");
+                    st->update_status_text.set(res.error_message);
+                    return;
+                }
 
-            if (!res.has_update) {
-                st->update_stage.set(2);
-                st->update_release_notes.set("");
-                st->update_status_text.set(std::string(KTMT("You are up to date")) + " (v" + res.current_version + ")");
-                return;
-            }
+                if (!res.has_update) {
+                    st->update_stage.set(2);
+                    st->update_release_notes.set("");
+                    st->update_status_text.set(std::string(KTMT("You are up to date")) + " (v" + res.current_version + ")");
+                    return;
+                }
 
-            st->latest_release = res.release;
-            std::string normalized_notes;
-            normalized_notes.reserve(res.release.release_notes.size());
-            for (char ch : res.release.release_notes) {
-                if (ch != '\r') normalized_notes.push_back(ch);
-            }
-            st->update_release_notes.set(std::move(normalized_notes));
-            st->update_stage.set(3);
-            std::string status = std::string(KTMT("New version available")) + ": " + res.release.tag_name;
-            if (res.used_mirror) {
-                status += " (";
-                status += KTMT("Mirror accelerated");
-                status += ")";
-            }
-            st->update_status_text.set(status);
+                st->latest_release = res.release;
+                std::string normalized_notes;
+                normalized_notes.reserve(res.release.release_notes.size());
+                for (char ch : res.release.release_notes) {
+                    if (ch != '\r') normalized_notes.push_back(ch);
+                }
+                st->update_release_notes.set(std::move(normalized_notes));
+                st->update_stage.set(3);
+                std::string status = std::string(KTMT("New version available")) + ": " + res.release.tag_name;
+                if (res.used_mirror) {
+                    status += " (";
+                    status += KTMT("Mirror accelerated");
+                    status += ")";
+                }
+                st->update_status_text.set(status);
 
-            // Respect skipped version on silent background checks
-            if (!manual && !st->skipped_update_version.empty() &&
-                st->skipped_update_version == res.release.tag_name) {
-                return;
-            }
+                // Respect skipped version on silent background checks
+                if (!manual && !st->skipped_update_version.empty() &&
+                    st->skipped_update_version == res.release.tag_name) {
+                    return;
+                }
 
-            const int behavior = std::clamp(st->update_behavior.get(), 0, 2);
-            if (!manual && behavior == 1) {
-                // Auto-download & notify when ready
-                start_download_update(st, false);
-                return;
-            }
-            if (!manual && behavior == 2) {
-                // Auto-download & restart to apply
-                start_download_update(st, true);
-                return;
-            }
+                const int behavior = std::clamp(st->update_behavior.get(), 0, 2);
+                if (!manual && behavior == 1) {
+                    // Auto-download & notify when ready
+                    start_download_update(st, false);
+                    return;
+                }
+                if (!manual && behavior == 2) {
+                    // Auto-download & restart to apply
+                    start_download_update(st, true);
+                    return;
+                }
 
-            // NotifyOnly (or manual check found update): show in-app banner + tray notification
-            st->update_banner_title.set(KTMT("Update available"));
-            st->update_banner_message.set(std::string(KTMT("New version available")) + ": " + res.release.tag_name);
-            st->update_banner_action_text.set(KTMT("Update now"));
-            st->update_banner_open.set(true);
+                // NotifyOnly (or manual check found update): show in-app banner + tray notification
+                st->update_banner_title.set(KTMT("Update available"));
+                st->update_banner_message.set(std::string(KTMT("New version available")) + ": " + res.release.tag_name);
+                st->update_banner_action_text.set(KTMT("Update now"));
+                st->update_banner_open.set(true);
 
-            if (st->on_tray_notify) {
-                st->on_tray_notify(KTMT("Update available"),
-                                   std::string(KTMT("New version available")) + ": " + res.release.tag_name);
-            }
-        });
+                if (st->on_tray_notify) {
+                    st->on_tray_notify(KTMT("Update available"),
+                                       std::string(KTMT("New version available")) + ": " + res.release.tag_name);
+                }
+            });
+        }
     }).detach();
 }
 

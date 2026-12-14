@@ -28,12 +28,14 @@ std::string query_svchost_group(const std::wstring& service_name) {
         return {};
     }
     wchar_t buf[512]{};
-    DWORD bytes = sizeof(buf);
+    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
     DWORD type = 0;
     if (::RegQueryValueExW(key.get(), L"ImagePath", nullptr, &type,
-                           reinterpret_cast<LPBYTE>(buf), &bytes) != ERROR_SUCCESS) {
+                           reinterpret_cast<LPBYTE>(buf), &bytes) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ)) {
         return {};
     }
+    buf[bytes / sizeof(wchar_t)] = L'\0';
     std::string img = win::wide_to_utf8(buf);
     std::string lower = win::to_lower_ascii(img);
     if (lower.find("svchost.exe") == std::string::npos) {

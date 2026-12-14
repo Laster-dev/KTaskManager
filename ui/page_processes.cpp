@@ -1075,7 +1075,12 @@ void sync_proc_layout_from_grid(UiAppState& state, ktui::RenderDataGrid& grid, c
             state.proc_col_widths[active_cols[i]] = widths[i];
         }
     }
-    state.proc_sort_col = grid.sorted_column();
+    const int cur_scol = grid.sorted_column();
+    if (cur_scol >= 0 && static_cast<size_t>(cur_scol) < active_cols.size()) {
+        state.proc_sort_col = static_cast<int>(kProcCols[active_cols[static_cast<size_t>(cur_scol)]].id);
+    } else {
+        state.proc_sort_col = -1;
+    }
     state.proc_sort_dir = static_cast<int>(grid.sort_direction());
 }
 
@@ -1091,9 +1096,17 @@ void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool a
         grid.set_columns(build_proc_grid_columns(state));
         state.proc_applied_cols_rev = state.proc_cols_rev;
         active_cols = active_proc_col_indices(state);
-        if (state.proc_sort_col >= 0 && static_cast<size_t>(state.proc_sort_col) < active_cols.size() &&
-            state.proc_sort_dir > 0 && state.proc_sort_dir <= 2) {
-            grid.set_sort_state(state.proc_sort_col, static_cast<ktui::DataGridSortDirection>(state.proc_sort_dir));
+        int mapped_vis_col = -1;
+        if (state.proc_sort_col >= 0) {
+            for (size_t i = 0; i < active_cols.size(); ++i) {
+                if (static_cast<int>(kProcCols[active_cols[i]].id) == state.proc_sort_col) {
+                    mapped_vis_col = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (mapped_vis_col >= 0 && state.proc_sort_dir > 0 && state.proc_sort_dir <= 2) {
+            grid.set_sort_state(mapped_vis_col, static_cast<ktui::DataGridSortDirection>(state.proc_sort_dir));
         }
     }
 
@@ -1174,6 +1187,8 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                 if (expanded) state.collapsed_tree_pids.erase(tpid);
                 else state.collapsed_tree_pids.insert(tpid);
             }
+            // Rebuild visible row -> PID mapping immediately so clicks/menus stay aligned even when paused.
+            state.rev.set(state.rev.get() + 1);
         })
         .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent&) -> std::vector<ktui::MenuFlyoutItem> {
             ensure_proc_cols_init(state);
@@ -1208,12 +1223,43 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             return items;
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
-            uint32_t pid = state.selected_proc_pid.get();
-            if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.proc_row_pids.size()) {
-                pid = state.proc_row_pids[static_cast<size_t>(ev.vis_row)];
-                state.selected_proc_pid.set(pid);
+            if (!state.snapshot) return {};
+            uint32_t pid = 0;
+            bool resolved_from_row = false;
+            if (ev.grid && ev.orig_row >= 0 &&
+                static_cast<size_t>(ev.orig_row) < ev.grid->row_visuals().size()) {
+                const std::string& rid = ev.grid->row_visuals()[static_cast<size_t>(ev.orig_row)].row_id;
+                if (rid.rfind("cat:", 0) == 0) {
+                    return {};
+                } else if (rid.rfind("pid:", 0) == 0) {
+                    pid = static_cast<uint32_t>(std::strtoul(rid.c_str() + 4, nullptr, 10));
+                    resolved_from_row = true;
+                } else if (rid.rfind("tree:", 0) == 0) {
+                    pid = static_cast<uint32_t>(std::strtoul(rid.c_str() + 5, nullptr, 10));
+                    resolved_from_row = true;
+                } else if (rid.rfind("win:", 0) == 0 || rid.rfind("svc:", 0) == 0) {
+                    pid = static_cast<uint32_t>(std::strtoul(rid.c_str() + 4, nullptr, 10));
+                    resolved_from_row = true;
+                } else if (rid.rfind("grp:", 0) == 0) {
+                    const std::string gkey = rid.substr(4);
+                    for (const auto& g : state.snapshot->process_groups) {
+                        if (g.group_key == gkey) {
+                            pid = g.primary_pid;
+                            resolved_from_row = true;
+                            break;
+                        }
+                    }
+                }
             }
-            if (pid == 0 || !state.snapshot) {
+            if (!resolved_from_row) {
+                if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.proc_row_pids.size()) {
+                    pid = state.proc_row_pids[static_cast<size_t>(ev.vis_row)];
+                } else {
+                    return {};
+                }
+            }
+            state.selected_proc_pid.set(pid);
+            if (pid == 0) {
                 return {};
             }
             const auto* proc = ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid);

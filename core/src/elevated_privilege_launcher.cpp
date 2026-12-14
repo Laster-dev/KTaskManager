@@ -456,6 +456,9 @@ void split_shell_command(const std::wstring& raw, std::wstring& out_file,
         }
         return;
     }
+    if (::GetFileAttributesW(out_file.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
     const auto sp = out_file.find(L' ');
     if (sp != std::wstring::npos) {
         out_params = out_file.substr(sp + 1);
@@ -521,8 +524,16 @@ Status ElevatedPrivilegeLauncher::launch(
     if (level == RunPrivilegeLevel::Administrator) {
         std::wstring exec_file;
         std::wstring exec_params;
-        split_shell_command(file, exec_file, exec_params);
-        if (exec_params.empty()) exec_params = args;
+        if (!args.empty()) {
+            exec_file = file;
+            while (!exec_file.empty() && exec_file.front() == L' ') exec_file.erase(exec_file.begin());
+            if (exec_file.size() >= 2 && exec_file.front() == L'"' && exec_file.back() == L'"') {
+                exec_file = exec_file.substr(1, exec_file.size() - 2);
+            }
+            exec_params = args;
+        } else {
+            split_shell_command(file, exec_file, exec_params);
+        }
         return invoke_elevated_shellexec(exec_file, exec_params);
     }
 

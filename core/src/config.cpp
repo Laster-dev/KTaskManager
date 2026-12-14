@@ -12,6 +12,7 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -73,7 +74,10 @@ std::vector<float> parse_floats(const std::string& s) {
         std::string tok = (comma == std::string::npos) ? s.substr(pos) : s.substr(pos, comma - pos);
         tok = trim_copy(tok);
         if (!tok.empty()) {
-            out.push_back(std::strtof(tok.c_str(), nullptr));
+            const float v = std::strtof(tok.c_str(), nullptr);
+            if (std::isfinite(v) && v >= 0.0f && v <= 4000.0f) {
+                out.push_back(v);
+            }
         }
         if (comma == std::string::npos) break;
         pos = comma + 1;
@@ -193,7 +197,8 @@ AppConfig AppConfig::load(const std::string& path) {
     auto get_float = [&](const char* k, float def) {
         auto it = kv.find(k);
         if (it == kv.end() || it->second.empty()) return def;
-        return std::strtof(it->second.c_str(), nullptr);
+        const float v = std::strtof(it->second.c_str(), nullptr);
+        return std::isfinite(v) ? v : def;
     };
     auto get_str = [&](const char* k, const std::string& def) {
         auto it = kv.find(k);

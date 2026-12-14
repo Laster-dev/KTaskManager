@@ -365,20 +365,31 @@ std::optional<std::string> McpServer::handle_line(std::string_view line) {
 }
 
 int McpServer::run_stdio(std::FILE* in, std::FILE* out) {
+    static constexpr std::size_t kMaxLineBytes = 4 * 1024 * 1024;
     std::string line;
-    char buf[4096];
-    while (std::fgets(buf, sizeof(buf), in) != nullptr) {
-        line += buf;
-        if (!line.empty() && line.back() == '\n') {
-            if (auto resp = handle_line(line)) {
-                std::fwrite(resp->data(), 1, resp->size(), out);
-                std::fputc('\n', out);
-                std::fflush(out);
+    bool overflowed = false;
+    int ch = 0;
+    while ((ch = std::fgetc(in)) != EOF) {
+        if (ch == '\n') {
+            if (!overflowed && !line.empty()) {
+                if (auto resp = handle_line(line)) {
+                    std::fwrite(resp->data(), 1, resp->size(), out);
+                    std::fputc('\n', out);
+                    std::fflush(out);
+                }
             }
             line.clear();
+            overflowed = false;
+        } else if (!overflowed) {
+            if (line.size() < kMaxLineBytes) {
+                line.push_back(static_cast<char>(ch));
+            } else {
+                overflowed = true;
+                line.clear();
+            }
         }
     }
-    if (!line.empty()) {
+    if (!overflowed && !line.empty()) {
         if (auto resp = handle_line(line)) {
             std::fwrite(resp->data(), 1, resp->size(), out);
             std::fputc('\n', out);
@@ -768,11 +779,10 @@ JsonValue McpServer::tool_list_processes(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_get_process_details(const JsonValue& args) {
-    const auto* pid_val = args.find("pid");
-    if (!pid_val || !pid_val->is_number()) {
-        return make_tool_text("Missing required integer parameter 'pid'.", true);
+    uint32_t pid = 0;
+    if (!args.try_get_u32("pid", pid)) {
+        return make_tool_text("Missing or invalid unsigned integer parameter 'pid'.", true);
     }
-    const uint32_t pid = args.get_u32("pid");
     const bool include_wct = args.get_bool("include_wait_chain", false);
 
     auto snap = acquire_snapshot(SampleMask::Processes);
@@ -1082,11 +1092,10 @@ JsonValue McpServer::tool_find_file_locking_pids(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_terminate_process(const JsonValue& args) {
-    const auto* pid_val = args.find("pid");
-    if (!pid_val || !pid_val->is_number()) {
-        return make_tool_text("Missing required integer parameter 'pid'.", true);
+    uint32_t pid = 0;
+    if (!args.try_get_u32("pid", pid)) {
+        return make_tool_text("Missing or invalid unsigned integer parameter 'pid'.", true);
     }
-    const uint32_t pid = args.get_u32("pid");
     const bool tree = args.get_bool("tree", false);
 
     Status st = tree ? ProcessController::terminate_process_tree(pid)
@@ -1098,11 +1107,10 @@ JsonValue McpServer::tool_terminate_process(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_set_process_state(const JsonValue& args) {
-    const auto* pid_val = args.find("pid");
-    if (!pid_val || !pid_val->is_number()) {
-        return make_tool_text("Missing required integer parameter 'pid'.", true);
+    uint32_t pid = 0;
+    if (!args.try_get_u32("pid", pid)) {
+        return make_tool_text("Missing or invalid unsigned integer parameter 'pid'.", true);
     }
-    const uint32_t pid = args.get_u32("pid");
     const std::string action = to_lower_ascii(args.get_string("action"));
 
     JsonValue extra = JsonValue::object();
@@ -1161,11 +1169,10 @@ JsonValue McpServer::tool_control_service(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_create_memory_dump(const JsonValue& args) {
-    const auto* pid_val = args.find("pid");
-    if (!pid_val || !pid_val->is_number()) {
-        return make_tool_text("Missing required integer parameter 'pid'.", true);
+    uint32_t pid = 0;
+    if (!args.try_get_u32("pid", pid)) {
+        return make_tool_text("Missing or invalid unsigned integer parameter 'pid'.", true);
     }
-    const uint32_t pid = args.get_u32("pid");
     const std::string output_path = args.get_string("output_path");
     if (output_path.empty()) {
         return make_tool_text("Missing required string parameter 'output_path'.", true);
@@ -1243,13 +1250,11 @@ JsonValue McpServer::tool_list_users(const JsonValue&) {
 }
 
 JsonValue McpServer::tool_set_process_affinity(const JsonValue& args) {
-    const auto* pid_val = args.find("pid");
-    const auto* mask_val = args.find("affinity_mask");
-    if (!pid_val || !pid_val->is_number() || !mask_val || !mask_val->is_number()) {
-        return make_tool_text("Missing required integer parameters 'pid' and 'affinity_mask'.", true);
+    uint32_t pid = 0;
+    uint64_t mask = 0;
+    if (!args.try_get_u32("pid", pid) || !args.try_get_u64("affinity_mask", mask)) {
+        return make_tool_text("Missing or invalid unsigned integer parameters 'pid' and 'affinity_mask'.", true);
     }
-    const uint32_t pid = args.get_u32("pid");
-    const uint64_t mask = static_cast<uint64_t>(mask_val->int_val);
     JsonValue extra = JsonValue::object();
     extra.set("pid", pid);
     extra.set("affinity_mask", mask);
@@ -1276,11 +1281,14 @@ JsonValue McpServer::tool_run_new_task(const JsonValue& args) {
 JsonValue McpServer::tool_close_tcp_connection(const JsonValue& args) {
     const std::string laddr = args.get_string("local_addr");
     const std::string raddr = args.get_string("remote_addr");
-    const uint16_t lport = static_cast<uint16_t>(args.get_u32("local_port"));
-    const uint16_t rport = static_cast<uint16_t>(args.get_u32("remote_port"));
-    if (laddr.empty() || raddr.empty() || lport == 0 || rport == 0) {
-        return make_tool_text("Missing required local_addr/local_port/remote_addr/remote_port.", true);
+    uint32_t lport_u32 = 0, rport_u32 = 0;
+    if (laddr.empty() || raddr.empty() ||
+        !args.try_get_u32("local_port", lport_u32) || !args.try_get_u32("remote_port", rport_u32) ||
+        lport_u32 == 0 || lport_u32 > 65535 || rport_u32 == 0 || rport_u32 > 65535) {
+        return make_tool_text("Missing or invalid local_addr/local_port/remote_addr/remote_port (ports must be 1..65535).", true);
     }
+    const uint16_t lport = static_cast<uint16_t>(lport_u32);
+    const uint16_t rport = static_cast<uint16_t>(rport_u32);
 
     auto parse_ipv4_nl = [](const std::string& s, uint32_t& out) -> bool {
         unsigned int a = 0, b = 0, c = 0, d = 0;
@@ -1431,11 +1439,10 @@ JsonValue McpServer::tool_list_wsl_processes(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_control_wsl_process(const JsonValue& args) {
-    const auto* pid_val = args.find("pid");
-    if (!pid_val || !pid_val->is_number()) {
-        return make_tool_text("Missing required integer parameter 'pid'.", true);
+    uint32_t pid = 0;
+    if (!args.try_get_u32("pid", pid)) {
+        return make_tool_text("Missing or invalid unsigned integer parameter 'pid'.", true);
     }
-    const uint32_t pid = args.get_u32("pid");
     const std::string action = to_lower_ascii(args.get_string("action"));
     const bool tree = args.get_bool("tree", false);
 

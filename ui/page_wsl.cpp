@@ -227,8 +227,11 @@ void update_wsl_grid_rows(UiAppState& state, ktui::RenderDataGrid& grid, const s
             std::stable_sort(kv.second.begin(), kv.second.end(), compare_proc);
         }
 
+        std::unordered_set<uint32_t> visited;
+        visited.reserve(list.size());
         std::function<ktui::DataGridRow(const ktm::WslProcessInfo*, bool)> build_node =
             [&](const ktm::WslProcessInfo* p, bool parent_visible) -> ktui::DataGridRow {
+            visited.insert(p->pid);
             ktui::DataGridRow r = make_wsl_grid_row(p, unit, max_mem, max_io);
             if (parent_visible) {
                 state.wsl_visible_pids.push_back(p->pid);
@@ -240,9 +243,12 @@ void update_wsl_grid_rows(UiAppState& state, ktui::RenderDataGrid& grid, const s
                 std::vector<ktui::DataGridRow> kids;
                 kids.reserve(it->second.size());
                 for (const auto* ch : it->second) {
+                    if (visited.count(ch->pid)) continue;
                     kids.push_back(build_node(ch, parent_visible && is_exp));
                 }
-                r.children(std::move(kids));
+                if (!kids.empty()) {
+                    r.children(std::move(kids));
+                }
             }
             return r;
         };
@@ -250,6 +256,7 @@ void update_wsl_grid_rows(UiAppState& state, ktui::RenderDataGrid& grid, const s
         std::vector<ktui::DataGridRow> rows;
         rows.reserve(roots.size());
         for (const auto* root : roots) {
+            if (visited.count(root->pid)) continue;
             rows.push_back(build_node(root, true));
         }
         grid.set_tree_rows(std::move(rows));
@@ -304,8 +311,8 @@ void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
     }
 
     // Fast path when on WSL page & elevated: collect AF_HYPERV directly (~1-2ms) without waiting on wsl.exe
-    if (on_wsl_page && ktm::SystemController::is_elevated() && !state.wsl_probe_inflight) {
-        state.wsl_probe_inflight = true;
+    if (on_wsl_page && ktm::SystemController::is_elevated() &&
+        !state.wsl_probe_inflight.exchange(true, std::memory_order_acq_rel)) {
         const bool need_full_probe =
             (state.wsl_last_probe_time.time_since_epoch().count() == 0 ||
              (now - state.wsl_last_probe_time) >= std::chrono::milliseconds(2500));
@@ -333,37 +340,36 @@ void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
                 }
             }
             if (auto st = weak_st.lock()) {
-                if (st->app) {
-                    st->app->dispatcher().post_task([weak_st, need_full_probe, probe = std::move(probe),
-                                                     snap_wsl = std::move(snap_wsl)]() mutable {
-                        auto s = weak_st.lock();
-                        if (!s) return;
-                        s->wsl_probe_inflight = false;
-                        if (need_full_probe) {
-                            const std::string old_sig = running_distro_signature(s->wsl_distros);
-                            const std::string new_sig = running_distro_signature(probe.distros);
-                            s->wsl_distros = std::move(probe.distros);
-                            const auto tnow = std::chrono::steady_clock::now();
-                            if (probe.wsl2_running) {
+                const bool posted = st->post_to_ui([weak_st, need_full_probe, probe = std::move(probe),
+                                                    snap_wsl = std::move(snap_wsl)]() mutable {
+                    auto s = weak_st.lock();
+                    if (!s) return;
+                    s->wsl_probe_inflight.store(false, std::memory_order_release);
+                    if (need_full_probe) {
+                        const std::string old_sig = running_distro_signature(s->wsl_distros);
+                        const std::string new_sig = running_distro_signature(probe.distros);
+                        s->wsl_distros = std::move(probe.distros);
+                        const auto tnow = std::chrono::steady_clock::now();
+                        if (probe.wsl2_running) {
+                            s->wsl_has_zero_since = false;
+                            if (!s->wsl_nav_visible.get()) s->wsl_nav_visible.set(true);
+                            else if (old_sig != new_sig) s->wsl_menu_rev.set(s->wsl_menu_rev.get() + 1);
+                        } else if (s->wsl_nav_visible.get()) {
+                            if (!s->wsl_has_zero_since) {
+                                s->wsl_has_zero_since = true;
+                                s->wsl_zero_since = tnow;
+                            } else if ((tnow - s->wsl_zero_since) >= std::chrono::milliseconds(2500)) {
                                 s->wsl_has_zero_since = false;
-                                if (!s->wsl_nav_visible.get()) s->wsl_nav_visible.set(true);
-                                else if (old_sig != new_sig) s->wsl_menu_rev.set(s->wsl_menu_rev.get() + 1);
-                            } else if (s->wsl_nav_visible.get()) {
-                                if (!s->wsl_has_zero_since) {
-                                    s->wsl_has_zero_since = true;
-                                    s->wsl_zero_since = tnow;
-                                } else if ((tnow - s->wsl_zero_since) >= std::chrono::milliseconds(2500)) {
-                                    s->wsl_has_zero_since = false;
-                                    s->wsl_nav_visible.set(false);
-                                    s->wsl_manager.disconnect();
-                                }
+                                s->wsl_nav_visible.set(false);
+                                s->wsl_manager.disconnect();
                             }
                         }
-                        s->wsl_snapshot = std::move(snap_wsl);
-                        s->wsl_rev.set(s->wsl_rev.get() + 1);
-                    });
-                } else {
-                    st->wsl_probe_inflight = false;
+                    }
+                    s->wsl_snapshot = std::move(snap_wsl);
+                    s->wsl_rev.set(s->wsl_rev.get() + 1);
+                });
+                if (!posted) {
+                    st->wsl_probe_inflight.store(false, std::memory_order_release);
                 }
             }
         }).detach();
@@ -371,10 +377,9 @@ void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
     }
 
     const auto probe_interval = std::chrono::milliseconds(2000);
-    if (!state.wsl_probe_inflight &&
-        (state.wsl_last_probe_time.time_since_epoch().count() == 0 ||
-         (now - state.wsl_last_probe_time) >= probe_interval)) {
-        state.wsl_probe_inflight = true;
+    if ((state.wsl_last_probe_time.time_since_epoch().count() == 0 ||
+         (now - state.wsl_last_probe_time) >= probe_interval) &&
+        !state.wsl_probe_inflight.exchange(true, std::memory_order_acq_rel)) {
         state.wsl_last_probe_time = now;
 
         auto weak_st = state.weak_from_this();
@@ -385,46 +390,45 @@ void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
             const bool should_prewarm = (elevated && probe.wsl2_running && !on_wsl_page);
 
             if (auto st = weak_st.lock()) {
-                if (st->app) {
-                    st->app->dispatcher().post_task([weak_st, probe = std::move(probe), should_prewarm]() mutable {
-                        auto s = weak_st.lock();
-                        if (!s) return;
-                        s->wsl_probe_inflight = false;
+                const bool posted = st->post_to_ui([weak_st, probe = std::move(probe), should_prewarm]() mutable {
+                    auto s = weak_st.lock();
+                    if (!s) return;
+                    s->wsl_probe_inflight.store(false, std::memory_order_release);
 
-                        const bool was_visible = s->wsl_nav_visible.get();
-                        const std::string old_sig = running_distro_signature(s->wsl_distros);
-                        const std::string new_sig = running_distro_signature(probe.distros);
-                        s->wsl_distros = std::move(probe.distros);
+                    const bool was_visible = s->wsl_nav_visible.get();
+                    const std::string old_sig = running_distro_signature(s->wsl_distros);
+                    const std::string new_sig = running_distro_signature(probe.distros);
+                    s->wsl_distros = std::move(probe.distros);
 
-                        const auto tnow = std::chrono::steady_clock::now();
-                        if (probe.wsl2_running) {
-                            s->wsl_has_zero_since = false;
-                            if (!was_visible) {
-                                s->wsl_nav_visible.set(true);
-                            } else if (old_sig != new_sig) {
-                                s->wsl_menu_rev.set(s->wsl_menu_rev.get() + 1);
-                            }
-                            if (should_prewarm && !was_visible) {
-                                auto w2 = s->weak_from_this();
-                                std::thread([w2]() {
-                                    if (auto st2 = w2.lock()) st2->wsl_manager.prewarm();
-                                }).detach();
-                            }
-                        } else {
-                            if (was_visible) {
-                                if (!s->wsl_has_zero_since) {
-                                    s->wsl_has_zero_since = true;
-                                    s->wsl_zero_since = tnow;
-                                } else if ((tnow - s->wsl_zero_since) >= std::chrono::milliseconds(2500)) {
-                                    s->wsl_has_zero_since = false;
-                                    s->wsl_nav_visible.set(false);
-                                    s->wsl_manager.disconnect();
-                                }
+                    const auto tnow = std::chrono::steady_clock::now();
+                    if (probe.wsl2_running) {
+                        s->wsl_has_zero_since = false;
+                        if (!was_visible) {
+                            s->wsl_nav_visible.set(true);
+                        } else if (old_sig != new_sig) {
+                            s->wsl_menu_rev.set(s->wsl_menu_rev.get() + 1);
+                        }
+                        if (should_prewarm && !was_visible) {
+                            auto w2 = s->weak_from_this();
+                            std::thread([w2]() {
+                                if (auto st2 = w2.lock()) st2->wsl_manager.prewarm();
+                            }).detach();
+                        }
+                    } else {
+                        if (was_visible) {
+                            if (!s->wsl_has_zero_since) {
+                                s->wsl_has_zero_since = true;
+                                s->wsl_zero_since = tnow;
+                            } else if ((tnow - s->wsl_zero_since) >= std::chrono::milliseconds(2500)) {
+                                s->wsl_has_zero_since = false;
+                                s->wsl_nav_visible.set(false);
+                                s->wsl_manager.disconnect();
                             }
                         }
-                    });
-                } else {
-                    st->wsl_probe_inflight = false;
+                    }
+                });
+                if (!posted) {
+                    st->wsl_probe_inflight.store(false, std::memory_order_release);
                 }
             }
         }).detach();
@@ -469,14 +473,12 @@ ktui::WidgetPtr build_wsl_page(UiAppState& state, const std::string& distro_name
                 std::thread([weak_st, vmmem_ws, distros_copy = std::move(distros_copy)]() mutable {
                     if (auto st = weak_st.lock()) {
                         auto snap_wsl = st->wsl_manager.collect_snapshot(vmmem_ws, distros_copy);
-                        if (st->app) {
-                            st->app->dispatcher().post_task([weak_st, snap_wsl = std::move(snap_wsl)]() mutable {
-                                if (auto s2 = weak_st.lock()) {
-                                    s2->wsl_snapshot = std::move(snap_wsl);
-                                    s2->wsl_rev.set(s2->wsl_rev.get() + 1);
-                                }
-                            });
-                        }
+                        st->post_to_ui([weak_st, snap_wsl = std::move(snap_wsl)]() mutable {
+                            if (auto s2 = weak_st.lock()) {
+                                s2->wsl_snapshot = std::move(snap_wsl);
+                                s2->wsl_rev.set(s2->wsl_rev.get() + 1);
+                            }
+                        });
                     }
                 }).detach();
             }

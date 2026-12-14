@@ -20,7 +20,8 @@ std::string lower_copy(const std::string& s) {
 } // namespace
 
 ktui::WidgetPtr build_connections_page(UiAppState& state) {
-    auto update_rows = [&state](ktui::RenderDataGrid& grid) {
+    auto conn_by_id = std::make_shared<std::unordered_map<std::string, ktm::NetworkConnectionInfo>>();
+    auto update_rows = [&state, conn_by_id](ktui::RenderDataGrid& grid) {
         if (!state.snapshot) return;
         const auto& conns = state.snapshot->connections;
 
@@ -72,6 +73,8 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
 
         state.conn_sorted_items.clear();
         state.conn_sorted_items.reserve(list.size());
+        conn_by_id->clear();
+        conn_by_id->reserve(list.size());
         state.conn_row_icons->clear();
 
         std::vector<ktui::DataGridRow> rows;
@@ -81,6 +84,7 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
             state.conn_sorted_items.push_back(*c);
             std::string rid = "cn:" + c->protocol + ":" + c->local_addr + ":" + std::to_string(c->local_port) +
                               ":" + c->remote_addr + ":" + std::to_string(c->remote_port) + ":" + std::to_string(c->pid);
+            (*conn_by_id)[rid] = *c;
             (*state.conn_row_icons)[rid] = resolve_row_icon(state.engine.icon_cache(), c->process_image_path);
 
             ktui::DataGridRow r({
@@ -120,14 +124,23 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
             .on_row_selected([&state](size_t idx) {
                 state.selected_conn_idx.set(static_cast<int>(idx));
             })
-            .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
-                int idx = state.selected_conn_idx.get();
-                if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.conn_sorted_items.size()) {
-                    idx = ev.vis_row;
-                    state.selected_conn_idx.set(idx);
+            .context_menu_builder([&state, conn_by_id](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
+                if (ev.vis_row < 0) return {};
+                ktm::NetworkConnectionInfo c{};
+                bool found = false;
+                if (ev.grid && ev.orig_row >= 0 &&
+                    static_cast<size_t>(ev.orig_row) < ev.grid->row_visuals().size()) {
+                    const std::string& rid = ev.grid->row_visuals()[static_cast<size_t>(ev.orig_row)].row_id;
+                    if (auto it = conn_by_id->find(rid); it != conn_by_id->end()) {
+                        c = it->second;
+                        found = true;
+                    }
                 }
-                if (idx < 0 || static_cast<size_t>(idx) >= state.conn_sorted_items.size()) return {};
-                const auto c = state.conn_sorted_items[static_cast<size_t>(idx)];
+                if (!found) {
+                    if (static_cast<size_t>(ev.vis_row) >= state.conn_sorted_items.size()) return {};
+                    c = state.conn_sorted_items[static_cast<size_t>(ev.vis_row)];
+                }
+                state.selected_conn_idx.set(ev.vis_row);
                 const bool can_close = (c.protocol == "TCP" && c.state == "ESTABLISHED");
                 std::string endpoint_str = c.local_addr + ":" + std::to_string(c.local_port) +
                                            " -> " + c.remote_addr + ":" + std::to_string(c.remote_port);

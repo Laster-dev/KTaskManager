@@ -41,6 +41,7 @@ struct NetEventPrefix {
 
 struct ProcessNetworkMonitor::Impl {
     std::atomic<bool> active{false};
+    std::mutex lifecycle_mutex;
     TRACEHANDLE session_handle = 0;
     TRACEHANDLE trace_handle = INVALID_PROCESSTRACE_HANDLE;
     std::thread consumer_thread;
@@ -109,8 +110,17 @@ struct ProcessNetworkMonitor::Impl {
     }
 
     bool start_trace() {
-        if (active.load()) {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex);
+        if (active.load(std::memory_order_acquire)) {
             return true;
+        }
+        // If an earlier consumer_thread exited externally (e.g. session stopped outside), join it first.
+        if (consumer_thread.joinable()) {
+            consumer_thread.join();
+        }
+        if (trace_handle != INVALID_PROCESSTRACE_HANDLE) {
+            ::CloseTrace(trace_handle);
+            trace_handle = INVALID_PROCESSTRACE_HANDLE;
         }
 
         const std::size_t prop_size = sizeof(EVENT_TRACE_PROPERTIES) + sizeof(kSessionName) + 64;
@@ -154,14 +164,17 @@ struct ProcessNetworkMonitor::Impl {
         }
 
         active.store(true, std::memory_order_release);
-        consumer_thread = std::thread([this]() {
-            ::ProcessTrace(&trace_handle, 1, nullptr, nullptr);
+        const TRACEHANDLE local_trace = trace_handle;
+        consumer_thread = std::thread([this, local_trace]() {
+            TRACEHANDLE h = local_trace;
+            ::ProcessTrace(&h, 1, nullptr, nullptr);
             active.store(false, std::memory_order_release);
         });
         return true;
     }
 
     void stop_trace() {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex);
         // Stop the ETW session FIRST so ProcessTrace() unblocks immediately
         if (session_handle != 0) {
             const std::size_t prop_size = sizeof(EVENT_TRACE_PROPERTIES) + sizeof(kSessionName) + 64;

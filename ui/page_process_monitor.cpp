@@ -665,8 +665,8 @@ void start_monitoring_process(UiAppState& state, uint32_t pid) {
     mp->etw_monitor->set_data_ready_callback([weak_st, weak_mp]() {
         auto st = weak_st.lock();
         auto m = weak_mp.lock();
-        if (!st || !m || !st->app) return;
-        st->app->dispatcher().post_task([st, m]() {
+        if (!st || !m) return;
+        st->post_to_ui([st, m]() {
             if (!st->in_tray_background && m->etw_monitor) {
                 m->etw_snapshot = m->etw_monitor->snapshot();
                 st->rev.set(st->rev.get() + 1);
@@ -709,7 +709,15 @@ void stop_monitoring_process(UiAppState& state, uint32_t pid) {
     const auto old_size = list.size();
     list.erase(
         std::remove_if(list.begin(), list.end(), [pid](const std::shared_ptr<MonitoredProcessState>& mp) {
-            return !mp || mp->pid == pid;
+            if (!mp) return true;
+            if (mp->pid == pid) {
+                if (mp->etw_monitor) {
+                    mp->etw_monitor->set_data_ready_callback(nullptr);
+                    mp->etw_monitor->set_enabled_mask(ktm::EtwCat_None);
+                }
+                return true;
+            }
+            return false;
         }),
         list.end());
 
@@ -740,6 +748,10 @@ void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap)
         }
         const auto* proc = ktm::SnapshotQuery::find_process_by_pid(*snap, mp->pid);
         if (!proc) {
+            if (mp->etw_monitor) {
+                mp->etw_monitor->set_data_ready_callback(nullptr);
+                mp->etw_monitor->set_enabled_mask(ktm::EtwCat_None);
+            }
             if (cur_nav == mp->page_id) {
                 cur_nav_removed = true;
             }
@@ -1163,7 +1175,20 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
         })
         .context_menu_builder([&state, mp, row_ids, row_details, selected_row_id](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
             std::string row_txt = mp->selected_detail.get();
-            if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < row_details->size()) {
+            if (ev.grid && ev.orig_row >= 0 &&
+                static_cast<size_t>(ev.orig_row) < ev.grid->row_visuals().size()) {
+                const std::string& rid = ev.grid->row_visuals()[static_cast<size_t>(ev.orig_row)].row_id;
+                if (!rid.empty()) {
+                    for (size_t i = 0; i < row_ids->size() && i < row_details->size(); ++i) {
+                        if ((*row_ids)[i] == rid) {
+                            row_txt = (*row_details)[i];
+                            mp->selected_detail.set(row_txt);
+                            *selected_row_id = rid;
+                            break;
+                        }
+                    }
+                }
+            } else if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < row_details->size()) {
                 row_txt = (*row_details)[static_cast<size_t>(ev.vis_row)];
                 mp->selected_detail.set(row_txt);
                 if (static_cast<size_t>(ev.vis_row) < row_ids->size()) {

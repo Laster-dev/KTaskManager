@@ -211,82 +211,123 @@ auto make_color_svg_icon_painter(const char* svg_xml) {
     };
 }
 
-std::wstring build_crash_path(const wchar_t* filename) noexcept {
+wchar_t g_crash_log_path[MAX_PATH]{};
+wchar_t g_crash_dmp_path[MAX_PATH]{};
+
+void init_crash_paths_once() noexcept {
     wchar_t dir[MAX_PATH]{};
     DWORD n = ::GetModuleFileNameW(nullptr, dir, MAX_PATH);
+    bool use_exe_dir = false;
     if (n > 0 && n < MAX_PATH) {
         wchar_t* slash = std::wcsrchr(dir, L'\\');
         if (slash) *(slash + 1) = L'\0';
-        std::wstring p = std::wstring(dir) + filename;
-        HANDLE probe = ::CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (probe != INVALID_HANDLE_VALUE) {
-            ::CloseHandle(probe);
-            ::DeleteFileW(p.c_str());
-            return p;
+        wchar_t probe_path[MAX_PATH]{};
+        if (::swprintf_s(probe_path, L"%sktaskmgr_crash.probe", dir) > 0) {
+            HANDLE probe = ::CreateFileW(probe_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (probe != INVALID_HANDLE_VALUE) {
+                ::CloseHandle(probe);
+                ::DeleteFileW(probe_path);
+                use_exe_dir = true;
+            }
         }
+    }
+    if (use_exe_dir) {
+        ::swprintf_s(g_crash_log_path, L"%sktaskmgr_crash.txt", dir);
+        ::swprintf_s(g_crash_dmp_path, L"%sktaskmgr_crash.dmp", dir);
+        return;
     }
     wchar_t local[MAX_PATH]{};
     DWORD ln = ::GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-    if (ln > 0 && ln < MAX_PATH) {
-        std::wstring folder = std::wstring(local) + L"\\KTaskManager";
-        ::CreateDirectoryW(folder.c_str(), nullptr);
-        return folder + L"\\" + filename;
+    if (ln > 0 && ln < MAX_PATH - 32) {
+        wchar_t folder[MAX_PATH]{};
+        if (::swprintf_s(folder, L"%s\\KTaskManager", local) > 0) {
+            ::CreateDirectoryW(folder, nullptr);
+            ::swprintf_s(g_crash_log_path, L"%s\\ktaskmgr_crash.txt", folder);
+            ::swprintf_s(g_crash_dmp_path, L"%s\\ktaskmgr_crash.dmp", folder);
+            return;
+        }
     }
-    return filename;
+    ::wcscpy_s(g_crash_log_path, L"ktaskmgr_crash.txt");
+    ::wcscpy_s(g_crash_dmp_path, L"ktaskmgr_crash.dmp");
 }
 
 void write_crash_artifacts(EXCEPTION_POINTERS* ep, const char* reason) noexcept {
     static std::atomic<bool> s_written{false};
     if (s_written.exchange(true, std::memory_order_acq_rel)) return;
 
-    const std::wstring log_path = build_crash_path(L"ktaskmgr_crash.txt");
-    const std::wstring dmp_path = build_crash_path(L"ktaskmgr_crash.dmp");
+    const wchar_t* log_path = g_crash_log_path[0] ? g_crash_log_path : L"ktaskmgr_crash.txt";
+    const wchar_t* dmp_path = g_crash_dmp_path[0] ? g_crash_dmp_path : L"ktaskmgr_crash.dmp";
 
-    if (FILE* f = ::_wfopen(log_path.c_str(), L"w")) {
-        std::fprintf(f, "Reason: %s\n", reason ? reason : "UnhandledException");
-        std::fprintf(f, "PID: %lu  TID: %lu\n",
-                     static_cast<unsigned long>(::GetCurrentProcessId()),
-                     static_cast<unsigned long>(::GetCurrentThreadId()));
+    // Use lock-free Win32 file I/O + stack buffer (no heap allocations or CRT stdio locks)
+    HANDLE hlog = ::CreateFileW(log_path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hlog != INVALID_HANDLE_VALUE) {
+        char buf[1024]{};
+        int len = std::snprintf(buf, sizeof(buf),
+                                "Reason: %s\r\nPID: %lu  TID: %lu\r\n",
+                                reason ? reason : "UnhandledException",
+                                static_cast<unsigned long>(::GetCurrentProcessId()),
+                                static_cast<unsigned long>(::GetCurrentThreadId()));
+        if (len > 0) {
+            DWORD written = 0;
+            ::WriteFile(hlog, buf, static_cast<DWORD>(std::min<int>(len, static_cast<int>(sizeof(buf) - 1))), &written, nullptr);
+        }
         using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOEXW*);
         if (HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll")) {
             if (auto fn = reinterpret_cast<RtlGetVersionFn>(::GetProcAddress(ntdll, "RtlGetVersion"))) {
                 OSVERSIONINFOEXW osv{};
                 osv.dwOSVersionInfoSize = sizeof(osv);
                 if (fn(&osv) == 0) {
-                    std::fprintf(f, "OS: %lu.%lu.%lu (ProductType=%u)\n",
-                                 static_cast<unsigned long>(osv.dwMajorVersion),
-                                 static_cast<unsigned long>(osv.dwMinorVersion),
-                                 static_cast<unsigned long>(osv.dwBuildNumber),
-                                 static_cast<unsigned>(osv.wProductType));
+                    len = std::snprintf(buf, sizeof(buf), "OS: %lu.%lu.%lu (ProductType=%u)\r\n",
+                                        static_cast<unsigned long>(osv.dwMajorVersion),
+                                        static_cast<unsigned long>(osv.dwMinorVersion),
+                                        static_cast<unsigned long>(osv.dwBuildNumber),
+                                        static_cast<unsigned>(osv.wProductType));
+                    if (len > 0) {
+                        DWORD written = 0;
+                        ::WriteFile(hlog, buf, static_cast<DWORD>(std::min<int>(len, static_cast<int>(sizeof(buf) - 1))), &written, nullptr);
+                    }
                 }
             }
         }
         if (ep && ep->ExceptionRecord) {
             const auto* er = ep->ExceptionRecord;
-            std::fprintf(f, "ExceptionCode: 0x%08lX\n", static_cast<unsigned long>(er->ExceptionCode));
-            std::fprintf(f, "ExceptionAddress: 0x%p\n", er->ExceptionAddress);
+            len = std::snprintf(buf, sizeof(buf), "ExceptionCode: 0x%08lX\r\nExceptionAddress: 0x%p\r\n",
+                                static_cast<unsigned long>(er->ExceptionCode), er->ExceptionAddress);
+            if (len > 0) {
+                DWORD written = 0;
+                ::WriteFile(hlog, buf, static_cast<DWORD>(std::min<int>(len, static_cast<int>(sizeof(buf) - 1))), &written, nullptr);
+            }
             HMODULE mod = nullptr;
             if (::GetModuleHandleExW(
                     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                     static_cast<LPCWSTR>(er->ExceptionAddress), &mod) && mod) {
                 wchar_t mod_name[MAX_PATH]{};
                 ::GetModuleFileNameW(mod, mod_name, MAX_PATH);
+                char mod_utf8[MAX_PATH * 3]{};
+                ::WideCharToMultiByte(CP_UTF8, 0, mod_name, -1, mod_utf8, sizeof(mod_utf8), nullptr, nullptr);
                 const auto offset = reinterpret_cast<uintptr_t>(er->ExceptionAddress) -
                                     reinterpret_cast<uintptr_t>(mod);
-                std::fprintf(f, "Module: %ls + 0x%llX\n",
-                             mod_name, static_cast<unsigned long long>(offset));
+                len = std::snprintf(buf, sizeof(buf), "Module: %s + 0x%llX\r\n",
+                                    mod_utf8, static_cast<unsigned long long>(offset));
+                if (len > 0) {
+                    DWORD written = 0;
+                    ::WriteFile(hlog, buf, static_cast<DWORD>(std::min<int>(len, static_cast<int>(sizeof(buf) - 1))), &written, nullptr);
+                }
             }
         }
-        std::fclose(f);
+        ::CloseHandle(hlog);
     }
 
-    if (HMODULE dbghelp = ::LoadLibraryW(L"dbghelp.dll")) {
+    HMODULE dbghelp = ::GetModuleHandleW(L"dbghelp.dll");
+    if (!dbghelp) dbghelp = ::LoadLibraryW(L"dbghelp.dll");
+    if (dbghelp) {
         using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
                                                  PMINIDUMP_EXCEPTION_INFORMATION,
                                                  PMINIDUMP_USER_STREAM_INFORMATION,
                                                  PMINIDUMP_CALLBACK_INFORMATION);
         if (auto fn = reinterpret_cast<MiniDumpWriteDumpFn>(::GetProcAddress(dbghelp, "MiniDumpWriteDump"))) {
-            HANDLE hf = ::CreateFileW(dmp_path.c_str(), GENERIC_WRITE, 0, nullptr,
+            HANDLE hf = ::CreateFileW(dmp_path, GENERIC_WRITE, 0, nullptr,
                                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (hf != INVALID_HANDLE_VALUE) {
                 MINIDUMP_EXCEPTION_INFORMATION mei{};
@@ -299,7 +340,6 @@ void write_crash_artifacts(EXCEPTION_POINTERS* ep, const char* reason) noexcept 
                 ::CloseHandle(hf);
             }
         }
-        ::FreeLibrary(dbghelp);
     }
 }
 
@@ -314,6 +354,7 @@ void ktm_terminate_handler() {
 }
 
 void install_crash_handler() noexcept {
+    init_crash_paths_once();
     ::SetUnhandledExceptionFilter(ktm_unhandled_exception_filter);
     std::set_terminate(ktm_terminate_handler);
 }
@@ -401,8 +442,10 @@ int main(int argc, char** argv) {
     auto tray = std::make_shared<ktm::win32_tray::SystemTrayIcon>();
     state->tray_icon = tray.get();
     auto on_perf_page = std::make_shared<std::atomic<bool>>(false);
-    uint64_t sub_token = state->engine.subscribe([state, &app, tray](const ktm::SnapshotPtr& snap) {
-        app.dispatcher().post_task([state, snap, tray]() {
+    uint64_t sub_token = state->engine.subscribe([weak_state = state->weak_from_this(), tray](const ktm::SnapshotPtr& snap) {
+        auto state = weak_state.lock();
+        if (!state) return;
+        state->post_to_ui([state, snap, tray]() {
             if (!state->in_tray_background) {
                 state->snapshot = snap;
                 const auto now = std::chrono::steady_clock::now();
@@ -454,12 +497,14 @@ int main(int argc, char** argv) {
 
     // Background icon extraction finished (App History cold paths): bump rev so the page re-resolves
     // rows and swaps placeholder icons for real ones, even when sampling is paused.
-    state->engine.icon_cache().set_async_ready_callback([state, &app]() {
-        app.dispatcher().post_task([state]() {
-            if (!state->in_tray_background) {
-                state->rev.set(state->rev.get() + 1);
-            }
-        });
+    state->engine.icon_cache().set_async_ready_callback([weak_state = state->weak_from_this()]() {
+        if (auto state = weak_state.lock()) {
+            state->post_to_ui([state]() {
+                if (!state->in_tray_background) {
+                    state->rev.set(state->rev.get() + 1);
+                }
+            });
+        }
     });
 
     const std::string start_page = state->nav_selected.get();
@@ -486,6 +531,14 @@ int main(int argc, char** argv) {
 
     auto win = app.create_window(desc);
     if (!win) {
+        state->shutdown_ui_dispatch();
+        state->engine.unsubscribe(sub_token);
+        state->engine.icon_cache().set_async_ready_callback(nullptr);
+        state->engine.stop();
+        ktm::win32_tray::release_single_instance_mutex();
+        if (SUCCEEDED(com_hr)) {
+            ::CoUninitialize();
+        }
         return 1;
     }
 
@@ -1168,24 +1221,22 @@ int main(int argc, char** argv) {
                     std::thread([weak_st, act, title]() {
                         auto res = ktm::SystemController::purge_system_memory(act);
                         if (auto s = weak_st.lock()) {
-                            if (s->app) {
-                                s->app->dispatcher().post_task([weak_st, res, title]() {
-                                    auto s2 = weak_st.lock();
-                                    if (!s2) return;
-                                    if (res.status.ok()) {
-                                        char buf[96];
-                                        std::snprintf(buf, sizeof(buf), "%.1f MB",
-                                                      static_cast<double>(res.freed_bytes) / (1024.0 * 1024.0));
-                                        const std::string msg = KTMT("Memory freed") + std::string(": ") + buf;
-                                        if (s2->tray_icon) {
-                                            s2->tray_icon->show_balloon_notification(title.c_str(), msg.c_str());
-                                        }
-                                        ktm::ui::notify_status(title, res.status);
-                                    } else {
-                                        ktm::ui::notify_status(title, res.status);
+                            s->post_to_ui([weak_st, res, title]() {
+                                auto s2 = weak_st.lock();
+                                if (!s2) return;
+                                if (res.status.ok()) {
+                                    char buf[96];
+                                    std::snprintf(buf, sizeof(buf), "%.1f MB",
+                                                  static_cast<double>(res.freed_bytes) / (1024.0 * 1024.0));
+                                    const std::string msg = KTMT("Memory freed") + std::string(": ") + buf;
+                                    if (s2->tray_icon) {
+                                        s2->tray_icon->show_balloon_notification(title.c_str(), msg.c_str());
                                     }
-                                });
-                            }
+                                    ktm::ui::notify_status(title, res.status);
+                                } else {
+                                    ktm::ui::notify_status(title, res.status);
+                                }
+                            });
                         }
                     }).detach();
                 };
@@ -1221,18 +1272,16 @@ int main(int argc, char** argv) {
                                 std::thread([weak_st]() {
                                     if (auto s = weak_st.lock()) {
                                         auto wst = s->wsl_manager.drop_caches();
-                                        if (s->app) {
-                                            s->app->dispatcher().post_task([weak_st, wst]() {
-                                                if (auto s2 = weak_st.lock()) {
-                                                    if (wst.ok() && s2->tray_icon) {
-                                                        s2->tray_icon->show_balloon_notification(
-                                                            KTMT("Drop WSL page cache"),
-                                                            KTMT("WSL page cache flushed"));
-                                                    }
-                                                    ktm::ui::notify_status(KTMT("Drop WSL page cache"), wst);
+                                        s->post_to_ui([weak_st, wst]() {
+                                            if (auto s2 = weak_st.lock()) {
+                                                if (wst.ok() && s2->tray_icon) {
+                                                    s2->tray_icon->show_balloon_notification(
+                                                        KTMT("Drop WSL page cache"),
+                                                        KTMT("WSL page cache flushed"));
                                                 }
-                                            });
-                                        }
+                                                ktm::ui::notify_status(KTMT("Drop WSL page cache"), wst);
+                                            }
+                                        });
                                     }
                                 }).detach();
                             })
@@ -1334,7 +1383,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             if (!scroll_pending->exchange(true, std::memory_order_acq_rel)) {
-                app.dispatcher().post_task([state, scroll_pending]() {
+                if (!state->post_to_ui([state, scroll_pending]() {
                     scroll_pending->store(false, std::memory_order_release);
                     if (!ktui::MotionSettings::animations_enabled()) {
                         if (state->chart_scroll_phase.get() != 0.0f) {
@@ -1357,7 +1406,9 @@ int main(int argc, char** argv) {
                     if (std::abs(state->chart_scroll_phase.get() - lead) > 1e-4f) {
                         state->chart_scroll_phase.set(lead);
                     }
-                });
+                })) {
+                    scroll_pending->store(false, std::memory_order_release);
+                }
             }
         }
     });
@@ -1376,7 +1427,7 @@ int main(int argc, char** argv) {
             };
             if (!sleep_interruptible(4000)) return;
             for (;;) {
-                app.dispatcher().post_task([state]() {
+                state->post_to_ui([state]() {
                     if (state->auto_check_updates.get() && !state->update_busy->load(std::memory_order_relaxed)) {
                         ktm::ui::start_check_for_updates(state, false);
                     }
@@ -1396,9 +1447,10 @@ int main(int argc, char** argv) {
                     if (!update_timer_running->load(std::memory_order_relaxed)) return;
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 }
-                if (state->update_speed_idx.get() == 3 && !state->in_tray_background) {
-                    app.dispatcher().post_task([state]() {
-                        if (!state->in_tray_background) {
+                if (state->update_speed_atomic.load(std::memory_order_acquire) == 3 &&
+                    !state->in_tray_background.load(std::memory_order_acquire)) {
+                    state->post_to_ui([state]() {
+                        if (!state->in_tray_background.load(std::memory_order_acquire)) {
                             ktm::ui::update_wsl_state(*state, state->snapshot);
                         }
                     });
@@ -1409,6 +1461,8 @@ int main(int argc, char** argv) {
 
     int rc = app.run();
 
+    // Prevent any detached background workers from posting to stack-local `app` during teardown.
+    state->shutdown_ui_dispatch();
     update_timer_running->store(false, std::memory_order_relaxed);
     ktm::ui::cancel_update_operation(*state);
     if (update_timer_thread.joinable()) {

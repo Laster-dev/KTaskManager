@@ -240,19 +240,30 @@ bool extract_tdh_properties(PEVENT_RECORD record, TdhPropMap& out,
     const BYTE* user_end = user_data + record->UserDataLength;
     if (fmt_buf.size() < 2048) fmt_buf.resize(2048);
 
+    std::vector<USHORT> prop_u16_vals(info->TopLevelPropertyCount, 0);
     for (ULONG i = 0; i < info->TopLevelPropertyCount; ++i) {
         const EVENT_PROPERTY_INFO& epi = info->EventPropertyInfoArray[i];
-        if (epi.Flags & PropertyStruct) continue;
-        if (epi.NameOffset == 0) continue;
+        // Struct, dynamic-count, or fixed-count array properties cannot be skipped without losing byte alignment.
+        if ((epi.Flags & PropertyStruct) || (epi.Flags & PropertyParamCount) || epi.count > 1) break;
+        if (epi.NameOffset == 0) break;
         std::string pname = win::wide_to_utf8(reinterpret_cast<const wchar_t*>(info_buf.data() + epi.NameOffset));
         if (user_data >= user_end) break;
+
+        USHORT prop_len = epi.length;
+        if (epi.Flags & PropertyParamLength) {
+            if (epi.lengthPropertyIndex < i) {
+                prop_len = prop_u16_vals[epi.lengthPropertyIndex];
+            } else {
+                break;
+            }
+        }
 
         USHORT consumed = 0;
         ULONG fmt_sz = static_cast<ULONG>(fmt_buf.size() * sizeof(wchar_t));
         TDHSTATUS pst = ::TdhFormatProperty(
             info, nullptr, ptr_sz,
             epi.nonStructType.InType, epi.nonStructType.OutType,
-            epi.length, static_cast<USHORT>(user_end - user_data),
+            prop_len, static_cast<USHORT>(user_end - user_data),
             const_cast<PBYTE>(user_data), &fmt_sz, fmt_buf.data(), &consumed);
         if (pst == ERROR_INSUFFICIENT_BUFFER) {
             fmt_buf.resize(fmt_sz / sizeof(wchar_t) + 16);
@@ -260,11 +271,19 @@ bool extract_tdh_properties(PEVENT_RECORD record, TdhPropMap& out,
             pst = ::TdhFormatProperty(
                 info, nullptr, ptr_sz,
                 epi.nonStructType.InType, epi.nonStructType.OutType,
-                epi.length, static_cast<USHORT>(user_end - user_data),
+                prop_len, static_cast<USHORT>(user_end - user_data),
                 const_cast<PBYTE>(user_data), &fmt_sz, fmt_buf.data(), &consumed);
         }
         if (pst == ERROR_SUCCESS) {
-            out.props[pname] = win::wide_to_utf8(fmt_buf.data());
+            std::string val = win::wide_to_utf8(fmt_buf.data());
+            if (!val.empty()) {
+                char* ep = nullptr;
+                unsigned long long parsed = std::strtoull(val.c_str(), &ep, 0);
+                if (ep && *ep == '\0' && parsed <= 0xFFFFu) {
+                    prop_u16_vals[i] = static_cast<USHORT>(parsed);
+                }
+            }
+            out.props[pname] = std::move(val);
             user_data += consumed;
         } else {
             break;
@@ -311,6 +330,10 @@ struct ProcessEtwMonitor::Impl {
     }
 
     ~Impl() {
+        {
+            std::lock_guard<std::mutex> clk(cb_mutex);
+            on_data_ready = nullptr;
+        }
         {
             std::lock_guard<std::mutex> lk(ctrl_mutex);
             ctrl_stop = true;
@@ -786,10 +809,13 @@ struct ProcessEtwMonitor::Impl {
             const std::string& qtype = first_prop(tdh, {"QueryType"});
             const std::string& qres = first_prop(tdh, {"QueryResults", "Address"});
             const uint32_t qst = parse_u32(first_prop(tdh, {"QueryStatus", "Status"}));
-            std::lock_guard<std::mutex> lock(data_mutex);
-            total_events++;
-            data_seq++;
-            push_ring(dns_events, EtwDnsEvent{now_time_str(), qname, qtype, qres, qst});
+            {
+                std::lock_guard<std::mutex> lock(data_mutex);
+                total_events++;
+                data_seq++;
+                push_ring(dns_events, EtwDnsEvent{now_time_str(), qname, qtype, qres, qst});
+            }
+            notify_ready(false);
             return;
         }
 
@@ -797,7 +823,7 @@ struct ProcessEtwMonitor::Impl {
         if (guid_eq(prov, kKernelProcessGuid) || guid_eq(prov, kThreadGuid) || guid_eq(prov, kImageLoadGuid)) {
             const bool is_kproc = guid_eq(prov, kKernelProcessGuid);
             const uint16_t ev_id = record->EventHeader.EventDescriptor.Id;
-            if (is_kproc && ev_id != 3 && ev_id != 4 && ev_id != 5) return;
+            if (is_kproc && ev_id != 3 && ev_id != 4 && ev_id != 5 && ev_id != 6) return;
 
             TdhPropMap tdh;
             if (!extract_tdh_properties(record, tdh, info_buf, fmt_buf)) return;
@@ -806,43 +832,66 @@ struct ProcessEtwMonitor::Impl {
 
             if (guid_eq(prov, kThreadGuid) || (is_kproc && (ev_id == 3 || ev_id == 4))) {
                 const uint32_t tid = parse_u32(first_prop(tdh, {"TThreadId", "ThreadId", "ThreadID"}));
-                std::lock_guard<std::mutex> lock(data_mutex);
-                total_events++;
-                data_seq++;
-                if (tid != 0) {
-                    const bool is_start = is_kproc ? (ev_id == 3) : (opcode == 1 || opcode == 3);
-                    const bool is_stop = is_kproc ? (ev_id == 4) : (opcode == 2 || opcode == 4);
-                    if (is_start) {
-                        known_tids.insert(tid);
-                        auto& t = threads_map[tid];
-                        t.tid = tid;
-                        t.start_address = parse_u64(first_prop(tdh, {"Win32StartAddr", "StartAddr"}));
-                        t.start_symbol = t.start_address ? resolve_addr_in_modules(t.start_address, modules_map) : "";
-                        t.state = "Running";
-                    } else if (is_stop) {
-                        known_tids.erase(tid);
-                        if (auto it = threads_map.find(tid); it != threads_map.end()) {
-                            it->second.state = "Exited";
-                        }
-                    }
-                }
-            } else {
-                const std::string& raw_path = first_prop(tdh, {"FileName", "ImageName"});
-                const uint64_t base = parse_u64(first_prop(tdh, {"ImageBase"}));
-                const uint32_t sz = parse_u32(first_prop(tdh, {"ImageSize"}));
-                if (!raw_path.empty()) {
-                    std::string path = normalize_nt_path(raw_path, vol_map);
-                    const auto slash = path.find_last_of("\\/");
-                    std::string name = (slash != std::string::npos) ? path.substr(slash + 1) : path;
+                {
                     std::lock_guard<std::mutex> lock(data_mutex);
                     total_events++;
                     data_seq++;
-                    auto& m = modules_map[base];
-                    m.name = name;
-                    m.path = std::move(path);
-                    m.base_address = base;
-                    m.size_bytes = sz;
-                    m.loaded_via_etw = true;
+                    if (tid != 0) {
+                        const bool is_start = is_kproc ? (ev_id == 3) : (opcode == 1 || opcode == 3);
+                        const bool is_stop = is_kproc ? (ev_id == 4) : (opcode == 2 || opcode == 4);
+                        if (is_start) {
+                            known_tids.insert(tid);
+                            auto& t = threads_map[tid];
+                            t.tid = tid;
+                            t.start_address = parse_u64(first_prop(tdh, {"Win32StartAddr", "StartAddr"}));
+                            t.start_symbol = t.start_address ? resolve_addr_in_modules(t.start_address, modules_map) : "";
+                            t.state = "Running";
+                        } else if (is_stop) {
+                            known_tids.erase(tid);
+                            if (auto it = threads_map.find(tid); it != threads_map.end()) {
+                                it->second.state = "Exited";
+                            }
+                            if (threads_map.size() > 512) {
+                                for (auto it = threads_map.begin(); it != threads_map.end() && threads_map.size() > 256;) {
+                                    if (it->second.state == "Exited") it = threads_map.erase(it);
+                                    else ++it;
+                                }
+                            }
+                        }
+                    }
+                }
+                notify_ready(false);
+            } else {
+                const bool is_unload = (is_kproc && ev_id == 6) || (!is_kproc && opcode == 2);
+                const uint64_t base = parse_u64(first_prop(tdh, {"ImageBase"}));
+                if (is_unload) {
+                    if (base != 0) {
+                        std::lock_guard<std::mutex> lock(data_mutex);
+                        total_events++;
+                        data_seq++;
+                        modules_map.erase(base);
+                    }
+                    notify_ready(false);
+                } else {
+                    const std::string& raw_path = first_prop(tdh, {"FileName", "ImageName"});
+                    const uint32_t sz = parse_u32(first_prop(tdh, {"ImageSize"}));
+                    if (!raw_path.empty()) {
+                        std::string path = normalize_nt_path(raw_path, vol_map);
+                        const auto slash = path.find_last_of("\\/");
+                        std::string name = (slash != std::string::npos) ? path.substr(slash + 1) : path;
+                        {
+                            std::lock_guard<std::mutex> lock(data_mutex);
+                            total_events++;
+                            data_seq++;
+                            auto& m = modules_map[base];
+                            m.name = name;
+                            m.path = std::move(path);
+                            m.base_address = base;
+                            m.size_bytes = sz;
+                            m.loaded_via_etw = true;
+                        }
+                        notify_ready(false);
+                    }
                 }
             }
         }
@@ -958,6 +1007,11 @@ struct ProcessEtwMonitor::Impl {
                     TRACEHANDLE h = user_trace;
                     user_thread = std::thread([h]() mutable { ::ProcessTrace(&h, 1, nullptr, nullptr); });
                     u_ok = true;
+                } else {
+                    init_props(props);
+                    ::ControlTraceW(user_session, sname.c_str(), props, EVENT_TRACE_CONTROL_STOP);
+                    user_session = 0;
+                    k_ok = false;
                 }
             } else if (st == ERROR_ACCESS_DENIED) {
                 need_elev = true;

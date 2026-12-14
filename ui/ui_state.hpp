@@ -106,8 +106,27 @@ struct MonitoredProcessState {
 struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktm::TaskManagerEngine engine;
     ktui::Application* app = nullptr;
+    std::mutex app_dispatch_mutex;
+    std::atomic<bool> app_shutting_down{false};
     ktui::Window* window = nullptr;
     ktm::win32_tray::SystemTrayIcon* tray_icon = nullptr;
+
+    // Thread-safe UI dispatcher posting that becomes a no-op once shutdown_ui_dispatch() runs,
+    // preventing detached background threads from dereferencing a destroyed stack-local Application.
+    bool post_to_ui(std::function<void()> fn) {
+        std::lock_guard<std::mutex> lock(app_dispatch_mutex);
+        if (app_shutting_down.load(std::memory_order_acquire) || !app) {
+            return false;
+        }
+        app->dispatcher().post_task(std::move(fn));
+        return true;
+    }
+
+    void shutdown_ui_dispatch() {
+        std::lock_guard<std::mutex> lock(app_dispatch_mutex);
+        app_shutting_down.store(true, std::memory_order_release);
+        app = nullptr;
+    }
 
     ktm::SnapshotPtr snapshot;
     std::chrono::steady_clock::time_point last_sample_time = std::chrono::steady_clock::now();
@@ -159,6 +178,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<bool> pointer_reveal_enabled{true};
     ktui::State<int> settings_pivot_idx{0};
     ktui::State<int> update_speed_idx{1};  // 0=High, 1=Normal, 2=Low, 3=Paused
+    std::atomic<int> update_speed_atomic{1};
     int prev_non_paused_speed_idx = 1;
     ktui::State<int> byte_unit_idx{0};     // 0=Traditional (1024 KB/MB), 1=Binary IEC (KiB/MiB), 2=Decimal SI (1000 kB/MB)
     ktui::State<int> language_idx{0};     // 0=跟随系统, 1..8 具体语言
@@ -190,7 +210,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::chrono::steady_clock::time_point wsl_last_probe_time{};
     std::chrono::steady_clock::time_point wsl_zero_since{};
     bool wsl_has_zero_since = false;
-    bool wsl_probe_inflight = false;
+    std::atomic<bool> wsl_probe_inflight{false};
     ktui::State<int> font_family_idx{0};   // 0=系统默认, >0=system_fonts 索引+1
     std::string active_font_family;        // 延迟枚举系统字体前保存当前生效字体族
     ktui::State<double> font_size{13.0};
@@ -269,7 +289,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     bool nav_pane_open = false;
     bool has_saved_normal_size = false;
     bool force_quitting = false;
-    bool in_tray_background = false;
+    std::atomic<bool> in_tray_background{false};
     std::function<void()> restore_from_tray;
     std::function<void()> hide_to_tray;
 

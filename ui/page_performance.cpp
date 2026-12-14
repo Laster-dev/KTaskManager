@@ -1531,12 +1531,14 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     };
 
     auto build_sidebar_sig = [](const ktm::PerformanceSnapshot& p) -> std::string {
-        size_t conn_nets = 0;
-        for (const auto& n : p.networks) {
-            if (n.connected) ++conn_nets;
+        std::string net_sig;
+        for (size_t i = 0; i < p.networks.size(); ++i) {
+            if (p.networks[i].connected) {
+                net_sig += std::to_string(i) + ":" + p.networks[i].name + ",";
+            }
         }
         return std::to_string(p.disks.size()) + "|" +
-               std::to_string(conn_nets) + "|" +
+               net_sig + "|" +
                std::to_string(p.networks.size()) + "|" +
                std::to_string(p.gpus.size()) + "|" +
                (p.battery.present ? "1" : "0");
@@ -1681,9 +1683,27 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         .padding(8.0f, 8.0f)
         .bind(state.rev, [&state, build_sidebar_sig, build_sidebar_stack, last_dev_sig, sidebar_widget_holder](ktui::RenderDecoratedBox& box, uint64_t) {
             if (!state.snapshot) return;
-            std::string sig = build_sidebar_sig(state.snapshot->performance);
+            const auto& p = state.snapshot->performance;
+            std::string sig = build_sidebar_sig(p);
             if (sig != *last_dev_sig) {
                 *last_dev_sig = std::move(sig);
+                // Reset perf_selected to "cpu" if the currently selected device was hot-unplugged.
+                const std::string cur_sel = state.perf_selected.get();
+                bool valid_sel = (cur_sel == "cpu" || cur_sel == "mem" ||
+                                  (cur_sel == "battery" && p.battery.present));
+                if (!valid_sel && cur_sel.rfind("disk:", 0) == 0) {
+                    const size_t di = static_cast<size_t>(std::strtoul(cur_sel.c_str() + 5, nullptr, 10));
+                    valid_sel = (di < p.disks.size());
+                } else if (!valid_sel && cur_sel.rfind("net:", 0) == 0) {
+                    const size_t ni = static_cast<size_t>(std::strtoul(cur_sel.c_str() + 4, nullptr, 10));
+                    valid_sel = (ni < p.networks.size());
+                } else if (!valid_sel && cur_sel.rfind("gpu:", 0) == 0) {
+                    const size_t gi = static_cast<size_t>(std::strtoul(cur_sel.c_str() + 4, nullptr, 10));
+                    valid_sel = (gi < p.gpus.size());
+                }
+                if (!valid_sel) {
+                    state.perf_selected.set("cpu");
+                }
                 *sidebar_widget_holder = build_sidebar_stack();
                 box.set_child_box((*sidebar_widget_holder)->create_render_node());
             }

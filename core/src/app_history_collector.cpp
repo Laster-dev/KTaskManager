@@ -443,21 +443,23 @@ void scan_installed_packages_into(std::unordered_map<std::string, AppHistoryEntr
         }
 
         wchar_t val[512]{};
-        DWORD val_bytes = sizeof(val);
+        DWORD val_bytes = sizeof(val) - sizeof(wchar_t);
         DWORD type = 0;
         std::wstring root_dir;
         if (::RegQueryValueExW(pkg_key.get(), L"PackageRootFolder", nullptr, &type,
                                reinterpret_cast<LPBYTE>(val), &val_bytes) == ERROR_SUCCESS &&
             type == REG_SZ) {
+            val[val_bytes / sizeof(wchar_t)] = L'\0';
             root_dir = val;
         }
 
         // Check registry DisplayName first so manifest parsing can skip SHLoadIndirectString when already resolved
         std::string reg_disp_name;
-        val_bytes = sizeof(val);
+        val_bytes = sizeof(val) - sizeof(wchar_t);
         if (::RegQueryValueExW(pkg_key.get(), L"DisplayName", nullptr, &type,
                                reinterpret_cast<LPBYTE>(val), &val_bytes) == ERROR_SUCCESS &&
             type == REG_SZ) {
+            val[val_bytes / sizeof(wchar_t)] = L'\0';
             std::string resolved = resolve_indirect_string(val);
             if (!resolved.empty()) {
                 reg_disp_name = std::move(resolved);
@@ -622,18 +624,20 @@ bool try_seed_from_srum_api(
     DWORD qr_cpu = fn_query(1, &st_start, &st_end, 2, &rs_cpu);
     if (qr_cpu == 0) {
         any_ok = true;
-        if (rs_cpu && rs_cpu->records) {
-            for (uint32_t i = 0; i < rs_cpu->record_count; ++i) {
-                const auto& rec = rs_cpu->records[i];
-                if (!rec.columns || rec.column_count == 0) continue;
-                if (auto* ent = resolve_cached(rec.app_id_type, rec.app_id)) {
-                    uint64_t fg = 0, bg = 0;
-                    for (uint32_t c = 0; c < rec.column_count; ++c) {
-                        const uint32_t cid = rec.columns[c].col_id;
-                        if (cid == 0) fg = rec.columns[c].value;
-                        else if (cid == 1) bg = rec.columns[c].value;
+        if (rs_cpu) {
+            if (rs_cpu->records) {
+                for (uint32_t i = 0; i < rs_cpu->record_count; ++i) {
+                    const auto& rec = rs_cpu->records[i];
+                    if (!rec.columns || rec.column_count == 0) continue;
+                    if (auto* ent = resolve_cached(rec.app_id_type, rec.app_id)) {
+                        uint64_t fg = 0, bg = 0;
+                        for (uint32_t c = 0; c < rec.column_count; ++c) {
+                            const uint32_t cid = rec.columns[c].col_id;
+                            if (cid == 0) fg = rec.columns[c].value;
+                            else if (cid == 1) bg = rec.columns[c].value;
+                        }
+                        ent->cpu_time_ms += (fg + bg) / cycles_per_ms;
                     }
-                    ent->cpu_time_ms += (fg + bg) / cycles_per_ms;
                 }
             }
             fn_free(rs_cpu);
@@ -645,18 +649,20 @@ bool try_seed_from_srum_api(
     DWORD qr_net = fn_query(0, &st_start, &st_end, 2, &rs_net);
     if (qr_net == 0) {
         any_ok = true;
-        if (rs_net && rs_net->records) {
-            for (uint32_t i = 0; i < rs_net->record_count; ++i) {
-                const auto& rec = rs_net->records[i];
-                if (!rec.columns || rec.column_count == 0) continue;
-                if (auto* ent = resolve_cached(rec.app_id_type, rec.app_id)) {
-                    uint64_t snt = 0, rcv = 0;
-                    for (uint32_t c = 0; c < rec.column_count; ++c) {
-                        const uint32_t cid = rec.columns[c].col_id;
-                        if (cid == 3) snt = rec.columns[c].value;
-                        else if (cid == 4) rcv = rec.columns[c].value;
+        if (rs_net) {
+            if (rs_net->records) {
+                for (uint32_t i = 0; i < rs_net->record_count; ++i) {
+                    const auto& rec = rs_net->records[i];
+                    if (!rec.columns || rec.column_count == 0) continue;
+                    if (auto* ent = resolve_cached(rec.app_id_type, rec.app_id)) {
+                        uint64_t snt = 0, rcv = 0;
+                        for (uint32_t c = 0; c < rec.column_count; ++c) {
+                            const uint32_t cid = rec.columns[c].col_id;
+                            if (cid == 3) snt = rec.columns[c].value;
+                            else if (cid == 4) rcv = rec.columns[c].value;
+                        }
+                        ent->network_bytes += (snt + rcv);
                     }
-                    ent->network_bytes += (snt + rcv);
                 }
             }
             fn_free(rs_net);
@@ -750,13 +756,15 @@ AppHistoryCollector::~AppHistoryCollector() {
 }
 
 void AppHistoryCollector::stop() {
-    stop_requested_.store(true, std::memory_order_release);
+    std::thread to_join;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        stop_requested_.store(true, std::memory_order_release);
         on_ready_cb_ = nullptr;
+        to_join = std::move(bg_thread_);
     }
-    if (bg_thread_.joinable()) {
-        bg_thread_.join();
+    if (to_join.joinable()) {
+        to_join.join();
     }
 }
 
@@ -798,7 +806,7 @@ void AppHistoryCollector::prewarm_async() {
 }
 
 void AppHistoryCollector::start_background_load_locked() {
-    if (bg_started_) return;
+    if (bg_started_ || stop_requested_.load(std::memory_order_acquire)) return;
     bg_started_ = true;
 
     const uint64_t gen = reset_generation_;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <unordered_map>
 
@@ -85,9 +86,12 @@ std::vector<const ProcessInfo*> SnapshotQuery::query_processes(
                 order = win::compare_strings_native(a->user_name, b->user_name);
                 break;
             }
-            case ProcessSortColumn::Cpu:
-                order = (a->cpu_percent < b->cpu_percent) ? -1 : ((a->cpu_percent > b->cpu_percent) ? 1 : 0);
+            case ProcessSortColumn::Cpu: {
+                const double ca = std::isnan(a->cpu_percent) ? -1.0 : a->cpu_percent;
+                const double cb = std::isnan(b->cpu_percent) ? -1.0 : b->cpu_percent;
+                order = (ca < cb) ? -1 : ((ca > cb) ? 1 : 0);
                 break;
+            }
             case ProcessSortColumn::Memory:
                 order = (a->private_working_set_bytes < b->private_working_set_bytes)
                             ? -1
@@ -103,9 +107,12 @@ std::vector<const ProcessInfo*> SnapshotQuery::query_processes(
                             ? -1
                             : ((a->network_bytes_per_sec > b->network_bytes_per_sec) ? 1 : 0);
                 break;
-            case ProcessSortColumn::Gpu:
-                order = (a->gpu_percent < b->gpu_percent) ? -1 : ((a->gpu_percent > b->gpu_percent) ? 1 : 0);
+            case ProcessSortColumn::Gpu: {
+                const double ga = std::isnan(a->gpu_percent) ? -1.0 : a->gpu_percent;
+                const double gb = std::isnan(b->gpu_percent) ? -1.0 : b->gpu_percent;
+                order = (ga < gb) ? -1 : ((ga > gb) ? 1 : 0);
                 break;
+            }
             case ProcessSortColumn::Threads:
                 order = (a->thread_count < b->thread_count) ? -1 : ((a->thread_count > b->thread_count) ? 1 : 0);
                 break;
@@ -218,9 +225,12 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
                 }
                 break;
             }
-            case ProcessSortColumn::Cpu:
-                order = (a->cpu_percent < b->cpu_percent) ? -1 : ((a->cpu_percent > b->cpu_percent) ? 1 : 0);
+            case ProcessSortColumn::Cpu: {
+                const double ca = std::isnan(a->cpu_percent) ? -1.0 : a->cpu_percent;
+                const double cb = std::isnan(b->cpu_percent) ? -1.0 : b->cpu_percent;
+                order = (ca < cb) ? -1 : ((ca > cb) ? 1 : 0);
                 break;
+            }
             case ProcessSortColumn::Memory:
                 order = (a->memory_bytes < b->memory_bytes) ? -1 : ((a->memory_bytes > b->memory_bytes) ? 1 : 0);
                 break;
@@ -234,9 +244,12 @@ std::vector<const ProcessGroup*> SnapshotQuery::query_process_groups(
                             ? -1
                             : ((a->network_bytes_per_sec > b->network_bytes_per_sec) ? 1 : 0);
                 break;
-            case ProcessSortColumn::Gpu:
-                order = (a->gpu_percent < b->gpu_percent) ? -1 : ((a->gpu_percent > b->gpu_percent) ? 1 : 0);
+            case ProcessSortColumn::Gpu: {
+                const double ga = std::isnan(a->gpu_percent) ? -1.0 : a->gpu_percent;
+                const double gb = std::isnan(b->gpu_percent) ? -1.0 : b->gpu_percent;
+                order = (ga < gb) ? -1 : ((ga > gb) ? 1 : 0);
                 break;
+            }
             default: {
                 order = win::compare_strings_native(a->name, b->name);
                 if (order == 0) {

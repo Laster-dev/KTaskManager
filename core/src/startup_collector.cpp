@@ -190,9 +190,15 @@ void scan_run_key(
     uint8_t val_data[2048]{};
     while (true) {
         DWORD name_len = 256;
-        DWORD data_len = sizeof(val_data);
+        DWORD data_len = sizeof(val_data) - sizeof(wchar_t);
         DWORD type = 0;
         LONG rc = ::RegEnumValueW(key.get(), idx++, val_name, &name_len, nullptr, &type, val_data, &data_len);
+        if (rc == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        if (rc == ERROR_MORE_DATA) {
+            continue;
+        }
         if (rc != ERROR_SUCCESS) {
             break;
         }
@@ -200,7 +206,13 @@ void scan_run_key(
             continue;
         }
         std::wstring wname(val_name, name_len);
-        std::wstring wcmd(reinterpret_cast<const wchar_t*>(val_data));
+        const std::size_t wchar_cnt = data_len / sizeof(wchar_t);
+        const auto* wptr = reinterpret_cast<const wchar_t*>(val_data);
+        std::size_t actual_len = 0;
+        while (actual_len < wchar_cnt && wptr[actual_len] != L'\0') {
+            ++actual_len;
+        }
+        std::wstring wcmd(wptr, actual_len);
         std::wstring wexe = extract_exe_from_command(wcmd);
 
         StartupAppInfo item;
@@ -411,19 +423,21 @@ PackagedStartupMeta resolve_packaged_startup_meta(const std::wstring& pfn) {
 
         meta.found = true;
         wchar_t val[512]{};
-        DWORD bytes = sizeof(val);
+        DWORD bytes = sizeof(val) - sizeof(wchar_t);
         DWORD type = 0;
         if (::RegQueryValueExW(pkg_key.get(), L"DisplayName", nullptr, &type,
                                reinterpret_cast<LPBYTE>(val), &bytes) == ERROR_SUCCESS &&
             type == REG_SZ) {
+            val[bytes / sizeof(wchar_t)] = L'\0';
             meta.display_name = resolve_indirect_w(val);
         }
 
         std::wstring root_dir;
-        bytes = sizeof(val);
+        bytes = sizeof(val) - sizeof(wchar_t);
         if (::RegQueryValueExW(pkg_key.get(), L"PackageRootFolder", nullptr, &type,
                                reinterpret_cast<LPBYTE>(val), &bytes) == ERROR_SUCCESS &&
             type == REG_SZ) {
+            val[bytes / sizeof(wchar_t)] = L'\0';
             root_dir = val;
         }
 
@@ -846,12 +860,13 @@ void scan_winlogon_entries(std::vector<StartupAppInfo>& out) {
         if (::RegOpenKeyExW(p.root, p.subkey, 0, KEY_READ, key.put()) != ERROR_SUCCESS) continue;
 
         wchar_t buf[1024]{};
-        DWORD bytes = sizeof(buf);
+        DWORD bytes = sizeof(buf) - sizeof(wchar_t);
         DWORD type = 0;
         if (::RegQueryValueExW(key.get(), p.val_name, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &bytes) != ERROR_SUCCESS ||
             (type != REG_SZ && type != REG_EXPAND_SZ)) {
             continue;
         }
+        buf[bytes / sizeof(wchar_t)] = L'\0';
         std::wstring raw(buf);
         // Split comma-separated entries (e.g. Userinit = "C:\Windows\system32\userinit.exe,")
         size_t pos = 0;
@@ -905,10 +920,12 @@ void scan_ifeo_debuggers(std::vector<StartupAppInfo>& out) {
         if (::RegOpenKeyExW(root.get(), exe_key.c_str(), 0, KEY_READ, k.put()) != ERROR_SUCCESS) continue;
 
         wchar_t dbg[1024]{};
-        DWORD bytes = sizeof(dbg);
+        DWORD bytes = sizeof(dbg) - sizeof(wchar_t);
         DWORD type = 0;
         if (::RegQueryValueExW(k.get(), L"Debugger", nullptr, &type, reinterpret_cast<LPBYTE>(dbg), &bytes) == ERROR_SUCCESS &&
-            (type == REG_SZ || type == REG_EXPAND_SZ) && dbg[0]) {
+            (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
+            dbg[bytes / sizeof(wchar_t)] = L'\0';
+            if (!dbg[0]) continue;
             std::wstring wdbg(dbg);
             std::wstring wexe = extract_exe_from_command(wdbg);
 
@@ -948,12 +965,14 @@ void scan_appinit_dlls(std::vector<StartupAppInfo>& out) {
         if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, p.subkey, 0, KEY_READ, key.put()) != ERROR_SUCCESS) continue;
 
         wchar_t dlls[2048]{};
-        DWORD bytes = sizeof(dlls);
+        DWORD bytes = sizeof(dlls) - sizeof(wchar_t);
         DWORD type = 0;
         if (::RegQueryValueExW(key.get(), L"AppInit_DLLs", nullptr, &type, reinterpret_cast<LPBYTE>(dlls), &bytes) != ERROR_SUCCESS ||
-            (type != REG_SZ && type != REG_EXPAND_SZ) || !dlls[0]) {
+            (type != REG_SZ && type != REG_EXPAND_SZ) || bytes < sizeof(wchar_t)) {
             continue;
         }
+        dlls[bytes / sizeof(wchar_t)] = L'\0';
+        if (!dlls[0]) continue;
         DWORD load_flag = 0;
         DWORD flag_bytes = sizeof(load_flag);
         DWORD flag_type = 0;
@@ -996,15 +1015,19 @@ void scan_boot_execute(std::vector<StartupAppInfo>& out) {
         return;
     }
     wchar_t buf[2048]{};
-    DWORD bytes = sizeof(buf);
+    DWORD bytes = sizeof(buf) - 2 * sizeof(wchar_t);
     DWORD type = 0;
     if (::RegQueryValueExW(key.get(), L"BootExecute", nullptr, &type, reinterpret_cast<LPBYTE>(buf), &bytes) != ERROR_SUCCESS ||
         type != REG_MULTI_SZ) {
         return;
     }
+    const std::size_t wlen = bytes / sizeof(wchar_t);
+    buf[wlen] = L'\0';
+    buf[wlen + 1] = L'\0';
     const wchar_t* cur = buf;
+    const wchar_t* end = buf + wlen;
     int idx = 0;
-    while (*cur) {
+    while (cur < end && *cur) {
         std::wstring entry(cur);
         cur += entry.size() + 1;
         std::wstring wexe = extract_exe_from_command(entry);

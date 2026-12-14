@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -84,14 +85,51 @@ struct JsonValue {
     [[nodiscard]] int64_t get_int(std::string_view key, int64_t fallback = 0) const noexcept {
         if (const auto* v = find(key)) {
             if (v->type == Type::Int) return v->int_val;
-            if (v->type == Type::Double) return static_cast<int64_t>(v->double_val);
+            if (v->type == Type::Double && std::isfinite(v->double_val) &&
+                v->double_val >= -9223372036854775808.0 && v->double_val < 9223372036854775808.0) {
+                return static_cast<int64_t>(v->double_val);
+            }
         }
         return fallback;
     }
 
+    [[nodiscard]] bool try_get_u32(std::string_view key, uint32_t& out) const noexcept {
+        const auto* v = find(key);
+        if (!v || !v->is_number()) return false;
+        if (v->type == Type::Int) {
+            if (v->int_val < 0 || v->int_val > 0xFFFFFFFFLL) return false;
+            out = static_cast<uint32_t>(v->int_val);
+            return true;
+        }
+        if (v->type == Type::Double && std::isfinite(v->double_val) &&
+            v->double_val >= 0.0 && v->double_val <= 4294967295.0 &&
+            std::floor(v->double_val) == v->double_val) {
+            out = static_cast<uint32_t>(v->double_val);
+            return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] bool try_get_u64(std::string_view key, uint64_t& out) const noexcept {
+        const auto* v = find(key);
+        if (!v || !v->is_number()) return false;
+        if (v->type == Type::Int) {
+            if (v->int_val < 0) return false;
+            out = static_cast<uint64_t>(v->int_val);
+            return true;
+        }
+        if (v->type == Type::Double && std::isfinite(v->double_val) &&
+            v->double_val >= 0.0 && v->double_val < 18446744073709551616.0 &&
+            std::floor(v->double_val) == v->double_val) {
+            out = static_cast<uint64_t>(v->double_val);
+            return true;
+        }
+        return false;
+    }
+
     [[nodiscard]] uint32_t get_u32(std::string_view key, uint32_t fallback = 0) const noexcept {
-        const int64_t val = get_int(key, static_cast<int64_t>(fallback));
-        return val < 0 ? fallback : static_cast<uint32_t>(val);
+        uint32_t out = fallback;
+        return try_get_u32(key, out) ? out : fallback;
     }
 
     void set(std::string key, JsonValue val) {
@@ -255,15 +293,20 @@ private:
                         return false;
                     }
                     if (cp >= 0xD800u && cp <= 0xDBFFu) {
-                        if (pos_ + 2 <= s_.size() && s_[pos_] == '\\' && s_[pos_ + 1] == 'u') {
-                            pos_ += 2;
-                            uint32_t low = 0;
-                            if (!parse_hex4(low) || low < 0xDC00u || low > 0xDFFFu) {
-                                err = "Invalid UTF-16 surrogate pair";
-                                return false;
-                            }
-                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                        if (pos_ + 2 > s_.size() || s_[pos_] != '\\' || s_[pos_ + 1] != 'u') {
+                            err = "Unpaired high UTF-16 surrogate";
+                            return false;
                         }
+                        pos_ += 2;
+                        uint32_t low = 0;
+                        if (!parse_hex4(low) || low < 0xDC00u || low > 0xDFFFu) {
+                            err = "Invalid UTF-16 surrogate pair";
+                            return false;
+                        }
+                        cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                    } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                        err = "Unpaired low UTF-16 surrogate";
+                        return false;
                     }
                     append_utf8(out, cp);
                     break;
@@ -316,14 +359,16 @@ private:
         std::string num_str(s_.substr(start, pos_ - start));
         char* end_ptr = nullptr;
         if (!is_float) {
+            errno = 0;
             long long iv = std::strtoll(num_str.c_str(), &end_ptr, 10);
-            if (end_ptr == num_str.c_str() + num_str.size()) {
+            if (errno != ERANGE && end_ptr == num_str.c_str() + num_str.size()) {
                 out = JsonValue(static_cast<int64_t>(iv));
                 return true;
             }
         }
+        errno = 0;
         double dv = std::strtod(num_str.c_str(), &end_ptr);
-        if (end_ptr != num_str.c_str() + num_str.size() || !std::isfinite(dv)) {
+        if (errno == ERANGE || end_ptr != num_str.c_str() + num_str.size() || !std::isfinite(dv)) {
             err = "Number out of range";
             return false;
         }

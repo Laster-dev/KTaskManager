@@ -132,16 +132,36 @@ Status ProcessController::terminate_process_tree(uint32_t pid) {
         } while (::Process32NextW(snap.get(), &pe));
     }
 
-    // BFS to collect entire subtree, then terminate bottom-up
+    // Helper to query process creation time (100ns FILETIME) to prevent PID-reuse mis-attachment.
+    auto query_create_time = [](uint32_t target_pid) -> uint64_t {
+        win::UniqueHandle hp(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target_pid));
+        if (!hp) return 0;
+        FILETIME ct{}, et{}, kt{}, ut{};
+        if (!::GetProcessTimes(hp.get(), &ct, &et, &kt, &ut)) return 0;
+        return (static_cast<uint64_t>(ct.dwHighDateTime) << 32) | ct.dwLowDateTime;
+    };
+
+    const uint32_t self_pid = ::GetCurrentProcessId();
+    // BFS to collect entire subtree (verifying parent_ct <= child_ct against PID reuse), then terminate bottom-up
     std::vector<uint32_t> order;
     std::unordered_set<uint32_t> visited;
+    std::unordered_map<uint32_t, uint64_t> create_times;
+    create_times[pid] = query_create_time(pid);
     order.push_back(pid);
     visited.insert(pid);
     for (std::size_t i = 0; i < order.size(); ++i) {
-        auto it = children_map.find(order[i]);
+        const uint32_t parent_pid = order[i];
+        const uint64_t parent_ct = create_times[parent_pid];
+        auto it = children_map.find(parent_pid);
         if (it != children_map.end()) {
             for (uint32_t child : it->second) {
+                if (child == 0 || child == 4 || child == self_pid) continue;
+                const uint64_t child_ct = query_create_time(child);
+                if (parent_ct != 0 && child_ct != 0 && child_ct < parent_ct) {
+                    continue; // Parent PID was reused; this child belongs to an older exited parent
+                }
                 if (visited.insert(child).second) {
+                    create_times[child] = child_ct;
                     order.push_back(child);
                 }
             }
@@ -150,6 +170,7 @@ Status ProcessController::terminate_process_tree(uint32_t pid) {
 
     Status final_status = Status::success();
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        if (*it == self_pid) continue;
         Status st = terminate_process(*it);
         if (!st.ok() && *it == pid) {
             final_status = st;
@@ -346,7 +367,9 @@ Status ProcessController::set_efficiency_mode(uint32_t pid, bool enable) {
 
     PROCESS_POWER_THROTTLING_STATE state{};
     state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    // Per Win32 docs: ControlMask=0, StateMask=0 restores OS default power throttling
+    // (ControlMask=EXECUTION_SPEED with StateMask=0 would force HighQoS permanently).
+    state.ControlMask = enable ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
     state.StateMask = enable ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
 
     if (!::SetProcessInformation(h.get(), ProcessPowerThrottling, &state, sizeof(state))) {
@@ -396,7 +419,14 @@ Status ProcessController::create_memory_dump(uint32_t pid, const std::string& ou
     if (output_path.empty()) {
         return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Output path is empty");
     }
-    win::UniqueHandle hproc(::OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid));
+    const DWORD desired_access = full_memory
+        ? (PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE)
+        : (PROCESS_QUERY_INFORMATION | PROCESS_VM_READ);
+    win::UniqueHandle hproc(::OpenProcess(desired_access, FALSE, pid));
+    if (!hproc && full_memory) {
+        // Fallback without PROCESS_DUP_HANDLE if restricted (MiniDumpWriteDump will still capture memory)
+        hproc.reset(::OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid));
+    }
     if (!hproc) {
         return status_from_last_error("OpenProcess(PROCESS_QUERY_INFORMATION|PROCESS_VM_READ)");
     }
@@ -413,7 +443,13 @@ Status ProcessController::create_memory_dump(uint32_t pid, const std::string& ou
                                   : MiniDumpNormal;
 
     if (!::MiniDumpWriteDump(hproc.get(), pid, hfile.get(), dump_type, nullptr, nullptr, nullptr)) {
-        return status_from_last_error("MiniDumpWriteDump");
+        // MiniDumpWriteDump sets an HRESULT as LastError; convert FACILITY_WIN32 HRESULT to Win32 code.
+        const DWORD raw_err = ::GetLastError();
+        const DWORD win32_err = ((raw_err & 0xFFFF0000u) == 0x80070000u) ? (raw_err & 0xFFFFu) : raw_err;
+        hfile.reset();
+        ::DeleteFileW(wpath.c_str());
+        return Status::error(win::map_win32_error(win32_err), win32_err,
+                             "MiniDumpWriteDump: " + win::format_win32_error(win32_err));
     }
     return Status::success();
 }
@@ -447,7 +483,8 @@ Result<std::vector<ThreadWaitChain>> ProcessController::analyze_wait_chain(uint3
                 ThreadWaitChain chain;
                 chain.root_thread_id = te.th32ThreadID;
                 chain.is_deadlock = (is_cycle != FALSE);
-                for (DWORD i = 0; i < node_count; ++i) {
+                const DWORD safe_count = std::min<DWORD>(node_count, WCT_MAX_NODE_COUNT);
+                for (DWORD i = 0; i < safe_count; ++i) {
                     WaitChainNode n;
                     n.object_type = wct_object_type_name(nodes[i].ObjectType);
                     n.status = wct_object_status_name(nodes[i].ObjectStatus);
@@ -904,8 +941,9 @@ DWORD find_winlogon_pid() {
 Result<DWORD> start_trusted_installer_service() {
     SC_HANDLE scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (!scm) {
-        return Result<DWORD>::error(win::map_win32_error(::GetLastError()), ::GetLastError(),
-                                    "OpenSCManagerW: " + win::format_win32_error(::GetLastError()));
+        const DWORD err = ::GetLastError();
+        return Result<DWORD>::error(win::map_win32_error(err), err,
+                                    "OpenSCManagerW: " + win::format_win32_error(err));
     }
     SC_HANDLE svc = ::OpenServiceW(scm, L"TrustedInstaller", SERVICE_START | SERVICE_QUERY_STATUS);
     if (!svc) {
@@ -1210,9 +1248,27 @@ Status launch_with_primary_token(
 
     // If target is a document, folder, URL, .msc, or shell verb, delegate to cmd.exe /c start ""
     // under the SAME downgraded token so it still runs at the requested privilege level.
+    // Escape cmd.exe metacharacters outside quotes so URLs (e.g. ?a=1&b=2) or paths with '&'/'|'
+    // cannot break out into separate shell commands.
     if (last_err == ERROR_BAD_EXE_FORMAT || last_err == ERROR_FILE_NOT_FOUND ||
         last_err == ERROR_PATH_NOT_FOUND || last_err == ERROR_NO_ASSOCIATION) {
-        std::wstring shell_cmd = L"cmd.exe /c start \"\" " + cmdline;
+        std::wstring escaped;
+        escaped.reserve(cmdline.size() + 16);
+        bool in_quotes = false;
+        for (wchar_t ch : cmdline) {
+            if (ch == L'"') {
+                in_quotes = !in_quotes;
+                escaped.push_back(ch);
+            } else if (!in_quotes &&
+                       (ch == L'^' || ch == L'&' || ch == L'|' ||
+                        ch == L'<' || ch == L'>' || ch == L'(' || ch == L')')) {
+                escaped.push_back(L'^');
+                escaped.push_back(ch);
+            } else {
+                escaped.push_back(ch);
+            }
+        }
+        std::wstring shell_cmd = L"cmd.exe /c start \"\" " + escaped;
         DWORD fallback_err = 0;
         if (try_spawn(shell_cmd, CREATE_NO_WINDOW, fallback_err)) {
             return Status::success();
@@ -1495,6 +1551,13 @@ bool SystemController::try_launch_via_scheduled_task() {
     if (exe_len == 0 || exe_len >= _countof(exe_buf)) return false;
     const std::wstring cur_exe(exe_buf, exe_len);
 
+    const HRESULT hr_co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool need_uninit = (hr_co == S_OK || hr_co == S_FALSE);
+    struct CoGuard {
+        bool uninit;
+        ~CoGuard() { if (uninit) ::CoUninitialize(); }
+    } co_guard{need_uninit};
+
     ITaskService* service = nullptr;
     HRESULT hr = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER,
                                     IID_ITaskService, reinterpret_cast<void**>(&service));
@@ -1530,6 +1593,13 @@ Status SystemController::sync_auto_elevate_scheduled_task(bool enable) {
         return Status::error(ErrorCode::AccessDenied, ERROR_ACCESS_DENIED,
                              "Administrator privileges required to manage scheduled task");
     }
+
+    const HRESULT hr_co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool need_uninit = (hr_co == S_OK || hr_co == S_FALSE);
+    struct CoGuard {
+        bool uninit;
+        ~CoGuard() { if (uninit) ::CoUninitialize(); }
+    } co_guard{need_uninit};
 
     ITaskService* service = nullptr;
     HRESULT hr = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER,
@@ -2052,13 +2122,24 @@ Status StartupController::delete_startup_entry(const StartupAppInfo& item) {
             break;
         case StartupSource::StartupFolderCurrentUser:
         case StartupSource::StartupFolderCommon: {
-            const std::string& file_to_delete = !item.command.empty() ? item.command : item.target_path;
-            if (file_to_delete.empty()) {
-                return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Empty startup file path");
+            // Only delete the shortcut/file inside the Startup folder (item.command); never fall back
+            // to item.target_path which points to the application's actual executable.
+            if (item.command.empty()) {
+                return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Empty startup shortcut path");
             }
-            std::wstring wp = win::utf8_to_wide(file_to_delete);
+            std::wstring wp = win::utf8_to_wide(item.command);
             if (!::DeleteFileW(wp.c_str())) {
                 return status_from_last_error("DeleteFileW");
+            }
+            // Clean up any stale StartupApproved entry for this shortcut filename
+            if (!item.registry_value_name.empty()) {
+                HKEY app_root = (item.source == StartupSource::StartupFolderCurrentUser) ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE;
+                win::UniqueRegKey app_key;
+                if (::RegOpenKeyExW(app_root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder",
+                                    0, KEY_SET_VALUE, app_key.put()) == ERROR_SUCCESS) {
+                    std::wstring wval = win::utf8_to_wide(item.registry_value_name);
+                    ::RegDeleteValueW(app_key.get(), wval.c_str());
+                }
             }
             return Status::success();
         }
@@ -2198,25 +2279,35 @@ Result<std::vector<uint32_t>> SystemController::find_file_locking_pids(const std
     std::wstring wpath = win::utf8_to_wide(file_path);
     LPCWSTR paths[1] = {wpath.c_str()};
     rc = pReg(session, 1, paths, 0, nullptr, 0, nullptr);
+    if (rc != ERROR_SUCCESS) {
+        pEnd(session);
+        ::FreeLibrary(rm);
+        return Result<std::vector<uint32_t>>::error(
+            win::map_win32_error(rc), rc, "RmRegisterResources: " + win::format_win32_error(rc));
+    }
+
     std::vector<uint32_t> pids;
-    if (rc == ERROR_SUCCESS) {
-        UINT needed = 0;
-        UINT count = 0;
-        DWORD reason = 0;
-        rc = pList(session, &needed, &count, nullptr, &reason);
-        if (rc == ERROR_MORE_DATA && needed > 0) {
-            std::vector<KtmRmProcessInfo> infos(needed);
-            count = needed;
-            rc = pList(session, &needed, &count, infos.data(), &reason);
-            if (rc == ERROR_SUCCESS) {
-                for (UINT i = 0; i < count; ++i) {
-                    pids.push_back(infos[i].Process.dwProcessId);
-                }
+    UINT needed = 0;
+    UINT count = 0;
+    DWORD reason = 0;
+    rc = pList(session, &needed, &count, nullptr, &reason);
+    for (int attempt = 0; attempt < 4 && rc == ERROR_MORE_DATA && needed > 0; ++attempt) {
+        std::vector<KtmRmProcessInfo> infos(needed + 4);
+        count = static_cast<UINT>(infos.size());
+        rc = pList(session, &needed, &count, infos.data(), &reason);
+        if (rc == ERROR_SUCCESS) {
+            for (UINT i = 0; i < count; ++i) {
+                pids.push_back(infos[i].Process.dwProcessId);
             }
+            break;
         }
     }
     pEnd(session);
     ::FreeLibrary(rm);
+    if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA) {
+        return Result<std::vector<uint32_t>>::error(
+            win::map_win32_error(rc), rc, "RmGetList: " + win::format_win32_error(rc));
+    }
     return Result<std::vector<uint32_t>>::success(std::move(pids));
 }
 

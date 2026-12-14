@@ -208,7 +208,7 @@ HttpResponse http_get_text(const std::string& url,
         DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         ::WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
     } else {
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         ::WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
     }
 
@@ -307,7 +307,7 @@ bool http_download_to_file(const std::string& url,
         return false;
     }
 
-    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     ::WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
 
     if (!::WinHttpSendRequest(req.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
@@ -392,7 +392,7 @@ bool http_download_to_file(const std::string& url,
         }
     }
 
-    if (downloaded < 65536) {
+    if (downloaded < 65536 || (total_bytes > 0 && downloaded != total_bytes)) {
         file.reset();
         ::DeleteFileW(dest_wpath.c_str());
         if (out_error) *out_error = KTMT("Downloaded update file is incomplete or invalid");
@@ -655,7 +655,8 @@ SemVer Updater::parse_semver(const std::string& raw) {
     int parts[3] = {0, 0, 0};
     int part_idx = 0;
     size_t pos = 0;
-    while (pos <= s.size() && part_idx < 3) {
+    while (pos <= s.size()) {
+        if (part_idx >= 3) return v; // Reject extra dot-separated components
         const size_t dot = s.find('.', pos);
         const std::string tok = (dot == std::string::npos) ? s.substr(pos) : s.substr(pos, dot - pos);
         if (tok.empty()) return v;
@@ -685,8 +686,53 @@ int Updater::compare_semver(const SemVer& a, const SemVer& b) noexcept {
     if (!a_pre && !b_pre) return 0;
     if (a_pre && !b_pre) return -1; // prerelease < stable
     if (!a_pre && b_pre) return 1;
-    const int cmp = a.prerelease.compare(b.prerelease);
-    return (cmp < 0) ? -1 : ((cmp > 0) ? 1 : 0);
+
+    // SemVer 2.0.0 dot-separated prerelease identifier comparison
+    auto is_all_digits = [](std::string_view sv) noexcept -> bool {
+        if (sv.empty()) return false;
+        for (char ch : sv) {
+            if (ch < '0' || ch > '9') return false;
+        }
+        return true;
+    };
+    size_t pa = 0, pb = 0;
+    const size_t na = a.prerelease.size(), nb = b.prerelease.size();
+    while (pa <= na && pb <= nb) {
+        const size_t da = a.prerelease.find('.', pa);
+        const size_t db = b.prerelease.find('.', pb);
+        const std::string_view ia(a.prerelease.data() + pa, (da == std::string::npos) ? (na - pa) : (da - pa));
+        const std::string_view ib(b.prerelease.data() + pb, (db == std::string::npos) ? (nb - pb) : (db - pb));
+        if (ia != ib) {
+            const bool a_num = is_all_digits(ia);
+            const bool b_num = is_all_digits(ib);
+            if (a_num && b_num) {
+                // Compare numeric identifiers without overflow by stripping leading zeros
+                auto strip_zeros = [](std::string_view sv) noexcept -> std::string_view {
+                    size_t i = 0;
+                    while (i + 1 < sv.size() && sv[i] == '0') ++i;
+                    return sv.substr(i);
+                };
+                const auto sa = strip_zeros(ia);
+                const auto sb = strip_zeros(ib);
+                if (sa.size() != sb.size()) return (sa.size() < sb.size()) ? -1 : 1;
+                const int c = sa.compare(sb);
+                if (c != 0) return (c < 0) ? -1 : 1;
+            } else if (a_num != b_num) {
+                return a_num ? -1 : 1; // Numeric identifiers have lower precedence than non-numeric
+            } else {
+                const int c = ia.compare(ib);
+                if (c != 0) return (c < 0) ? -1 : 1;
+            }
+        }
+        const bool end_a = (da == std::string::npos);
+        const bool end_b = (db == std::string::npos);
+        if (end_a && end_b) return 0;
+        if (end_a) return -1; // Fewer prerelease fields has lower precedence
+        if (end_b) return 1;
+        pa = da + 1;
+        pb = db + 1;
+    }
+    return 0;
 }
 
 bool Updater::is_newer_version(const std::string& candidate, const std::string& current) {
@@ -863,7 +909,22 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
         // Best-effort enrichment of release notes / asset size / SHA-256 when mirror redirect found a new tag
         const bool was_mirror = result.used_mirror;
         UpdateReleaseInfo saved = result.release;
-        if (!try_github_api()) {
+        result.release = UpdateReleaseInfo{};
+        if (try_github_api()) {
+            const SemVer enriched_ver = parse_semver(result.release.tag_name);
+            if (enriched_ver.valid) {
+                char eb[64]{};
+                std::snprintf(eb, sizeof(eb), "%d.%d.%d", enriched_ver.major, enriched_ver.minor, enriched_ver.patch);
+                result.release.version = eb;
+                if (!enriched_ver.prerelease.empty()) {
+                    result.release.version += "-";
+                    result.release.version += enriched_ver.prerelease;
+                }
+            } else {
+                result.release.version = result.release.tag_name;
+            }
+            result.has_update = is_newer_version(result.release.tag_name, result.current_version);
+        } else {
             result.release = std::move(saved);
             result.error_message.clear();
         }
@@ -1007,17 +1068,20 @@ UpdateDownloadResult Updater::download_release(const UpdateReleaseInfo& release,
         return res;
     }
 
-    // 4. Verify SHA-256 integrity
+    // 4. Verify SHA-256 integrity (mandatory — refuse to install unverified binaries)
     const std::string part_utf8 = win::wide_to_utf8(part_wpath);
     res.actual_sha256 = compute_file_sha256(part_utf8);
-    if (!expected_sha.empty()) {
-        if (res.actual_sha256.empty() || res.actual_sha256 != expected_sha) {
-            ::DeleteFileW(part_wpath.c_str());
-            res.error_message = KTMT("SHA-256 verification failed; update file may be corrupted");
-            return res;
-        }
-        res.verified_sha256 = true;
+    if (expected_sha.empty()) {
+        ::DeleteFileW(part_wpath.c_str());
+        res.error_message = KTMT("SHA-256 checksum unavailable; refusing to apply unverified update");
+        return res;
     }
+    if (res.actual_sha256.empty() || res.actual_sha256 != expected_sha) {
+        ::DeleteFileW(part_wpath.c_str());
+        res.error_message = KTMT("SHA-256 verification failed; update file may be corrupted");
+        return res;
+    }
+    res.verified_sha256 = true;
 
     if (!::MoveFileExW(part_wpath.c_str(), final_wpath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         ::DeleteFileW(part_wpath.c_str());
@@ -1065,9 +1129,33 @@ bool Updater::launch_apply_update(const std::string& downloaded_exe_path, std::s
 }
 
 bool Updater::handle_update_cli(int argc, char** argv) {
-    if (argc >= 4 && std::strcmp(argv[1], "--apply-update") == 0) {
-        const DWORD old_pid = static_cast<DWORD>(std::strtoul(argv[2], nullptr, 10));
-        const std::wstring target_exe = win::utf8_to_wide(argv[3]);
+    // Parse wide command line directly via CommandLineToArgvW so non-ASCII paths (e.g. Chinese
+    // user profiles / install directories) are never mangled by ANSI argv -> UTF-8 conversion.
+    int wargc = 0;
+    LPWSTR* wargv = ::CommandLineToArgvW(::GetCommandLineW(), &wargc);
+    auto free_wargv = [&]() {
+        if (wargv) {
+            ::LocalFree(wargv);
+            wargv = nullptr;
+        }
+    };
+
+    auto get_arg_w = [&](int idx) -> std::wstring {
+        if (wargv && idx < wargc && wargv[idx]) {
+            return std::wstring(wargv[idx]);
+        }
+        if (argv && idx < argc && argv[idx]) {
+            return win::utf8_to_wide(argv[idx]);
+        }
+        return {};
+    };
+    const int eff_argc = wargv ? wargc : argc;
+    const std::wstring arg1 = (eff_argc >= 2) ? get_arg_w(1) : std::wstring{};
+
+    if (eff_argc >= 4 && arg1 == L"--apply-update") {
+        const DWORD old_pid = static_cast<DWORD>(std::wcstoul(get_arg_w(2).c_str(), nullptr, 10));
+        const std::wstring target_exe = get_arg_w(3);
+        free_wargv();
         const std::wstring self_exe = get_self_exe_path_wide();
         if (target_exe.empty() || self_exe.empty()) {
             return true;
@@ -1142,8 +1230,9 @@ bool Updater::handle_update_cli(int argc, char** argv) {
         return true;
     }
 
-    if (argc >= 3 && std::strcmp(argv[1], "--cleanup-update") == 0) {
-        const std::wstring temp_exe = win::utf8_to_wide(argv[2]);
+    if (eff_argc >= 3 && arg1 == L"--cleanup-update") {
+        const std::wstring temp_exe = get_arg_w(2);
+        free_wargv();
         const std::wstring self_exe = get_self_exe_path_wide();
         std::thread([temp_exe, self_exe]() {
             ::Sleep(1500);
@@ -1162,6 +1251,7 @@ bool Updater::handle_update_cli(int argc, char** argv) {
         return false;
     }
 
+    free_wargv();
     return false;
 }
 

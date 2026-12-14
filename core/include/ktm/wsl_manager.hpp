@@ -105,6 +105,7 @@ public:
 private:
     bool ensure_connected(std::string& err_out);
     bool deploy_and_start_agent(std::string& err_out);
+    void disconnect_locked();
     std::string send_command_locked(const std::string& cmd, bool multiline);
 
     std::mutex mu_;

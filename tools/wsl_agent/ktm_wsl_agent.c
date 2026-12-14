@@ -201,6 +201,7 @@ static int parse_proc_entry(int pid, ProcEntry* out, long page_kb) {
     // flags(9), minflt(10), cminflt(11), majflt(12), cmajflt(13), utime(14), stime(15),
     // cutime(16), cstime(17), priority(18), nice(19), num_threads(20), itrealvalue(21),
     // starttime(22), vsize(23), rss(24)
+    if (rp[1] == '\0' || rp[2] == '\0') return -1;
     const char* p = rp + 2;
     char state = 'S';
     int ppid = 0, pgid = 0;
@@ -423,7 +424,7 @@ static int kill_tree_rec(int root_pid, int sig) {
         snprintf(path, sizeof(path), "/proc/%d/stat", pid);
         if (read_small_file(path, buf, sizeof(buf)) <= 0) continue;
         char* rp = strrchr(buf, ')');
-        if (!rp) continue;
+        if (!rp || rp[1] == '\0' || rp[2] == '\0') continue;
         char st = 'S';
         int ppid = 0;
         if (sscanf(rp + 2, "%c %d", &st, &ppid) == 2 && ppid == root_pid) {

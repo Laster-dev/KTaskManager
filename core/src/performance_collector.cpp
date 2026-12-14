@@ -49,17 +49,29 @@ void query_cpu_p_e_cores(CpuPerformance& cpu) {
                                       len, &len, ::GetCurrentProcess(), 0)) {
         return;
     }
-    std::map<BYTE, std::unordered_set<BYTE>> class_to_cores;
+    std::map<BYTE, std::unordered_set<uint32_t>> class_to_cores;
     uint32_t max_logical_idx = 0;
     std::vector<std::pair<uint32_t, BYTE>> logical_classes;
+    // Compute per-group global logical processor base offsets for >64 CPU systems
+    std::vector<uint32_t> group_base;
+    const WORD grp_cnt = ::GetActiveProcessorGroupCount();
+    group_base.reserve(grp_cnt);
+    uint32_t running_base = 0;
+    for (WORD g = 0; g < grp_cnt; ++g) {
+        group_base.push_back(running_base);
+        running_base += ::GetActiveProcessorCount(g);
+    }
     ULONG offset = 0;
     while (offset < len) {
         const auto* info = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buf.data() + offset);
         if (info->Size == 0) break;
         if (info->Type == CpuSetInformation) {
-            class_to_cores[info->CpuSet.EfficiencyClass].insert(info->CpuSet.CoreIndex);
-            const uint32_t lp = info->CpuSet.LogicalProcessorIndex;
-            if (lp < 256) {
+            const uint32_t grp = info->CpuSet.Group;
+            const uint32_t core_key = (grp << 8) | static_cast<uint32_t>(info->CpuSet.CoreIndex);
+            class_to_cores[info->CpuSet.EfficiencyClass].insert(core_key);
+            const uint32_t base = (grp < group_base.size()) ? group_base[grp] : (grp * 64u);
+            const uint32_t lp = base + info->CpuSet.LogicalProcessorIndex;
+            if (lp < 1024) {
                 logical_classes.emplace_back(lp, info->CpuSet.EfficiencyClass);
                 if (lp > max_logical_idx) max_logical_idx = lp;
             }
@@ -580,13 +592,17 @@ std::unordered_set<char> query_pagefile_drives() {
         return drives;
     }
     wchar_t buf[1024]{};
-    DWORD bytes = sizeof(buf);
+    DWORD bytes = sizeof(buf) - 2 * sizeof(wchar_t);
     DWORD type = 0;
     if (::RegQueryValueExW(key.get(), L"ExistingPageFiles", nullptr, &type,
                            reinterpret_cast<LPBYTE>(buf), &bytes) == ERROR_SUCCESS &&
         type == REG_MULTI_SZ) {
+        const std::size_t wlen = bytes / sizeof(wchar_t);
+        buf[wlen] = L'\0';
+        buf[wlen + 1] = L'\0';
         const wchar_t* p = buf;
-        while (*p != L'\0') {
+        const wchar_t* end = buf + wlen;
+        while (p < end && *p != L'\0') {
             std::wstring s(p);
             auto colon = s.find(L':');
             if (colon != std::wstring::npos && colon > 0) {
@@ -645,17 +661,19 @@ void query_physical_disk_hardware(uint32_t disk_index, DiskPerformance& disk,
     std::vector<uint8_t> buf(1024, 0);
     DWORD bytes = 0;
     if (::DeviceIoControl(h.get(), IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
-                          buf.data(), static_cast<DWORD>(buf.size()), &bytes, nullptr)) {
+                          buf.data(), static_cast<DWORD>(buf.size()), &bytes, nullptr) &&
+        bytes >= sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
         const auto* desc = reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buf.data());
+        auto bounded_cstr = [&](DWORD off) -> std::string {
+            if (off == 0 || off >= bytes) return {};
+            const char* p = reinterpret_cast<const char*>(buf.data() + off);
+            const std::size_t max_len = static_cast<std::size_t>(bytes - off);
+            const std::size_t n = ::strnlen(p, max_len);
+            return trim_ascii(std::string(p, n));
+        };
         if (disk.model.empty()) {
-            std::string vendor;
-            std::string product;
-            if (desc->VendorIdOffset > 0 && desc->VendorIdOffset < bytes) {
-                vendor = trim_ascii(std::string(reinterpret_cast<const char*>(buf.data() + desc->VendorIdOffset)));
-            }
-            if (desc->ProductIdOffset > 0 && desc->ProductIdOffset < bytes) {
-                product = trim_ascii(std::string(reinterpret_cast<const char*>(buf.data() + desc->ProductIdOffset)));
-            }
+            std::string vendor = bounded_cstr(desc->VendorIdOffset);
+            std::string product = bounded_cstr(desc->ProductIdOffset);
             if (!vendor.empty() && !product.empty()) {
                 disk.model = vendor + " " + product;
             } else if (!product.empty()) {
@@ -933,7 +951,7 @@ struct PerformanceCollector::Impl {
                 }
 
                 auto* m2 = reinterpret_cast<EMI_METADATA_V2*>(mbuf.data());
-                const uint32_t ch_cnt = std::min<uint32_t>(static_cast<uint32_t>(m2->ChannelCount), 16u);
+                const uint32_t ch_cnt = std::min<uint32_t>(static_cast<uint32_t>(m2->ChannelCount), 256u);
                 int found_pkg = -1;
                 int found_igpu = -1;
                 EMI_CHANNEL_V2* ch = &m2->Channels[0];
@@ -973,14 +991,14 @@ struct PerformanceCollector::Impl {
         }
 
         void sample() noexcept {
-            if (device == INVALID_HANDLE_VALUE || channel_count == 0 || channel_count > 16) {
+            if (device == INVALID_HANDLE_VALUE || channel_count == 0 || channel_count > 256) {
                 return;
             }
-            EMI_CHANNEL_MEASUREMENT_DATA data[16]{};
+            std::vector<EMI_CHANNEL_MEASUREMENT_DATA> data(channel_count);
             const DWORD out_bytes = static_cast<DWORD>(sizeof(EMI_CHANNEL_MEASUREMENT_DATA) * channel_count);
             DWORD br = 0;
             if (!::DeviceIoControl(device, IOCTL_EMI_GET_MEASUREMENT, nullptr, 0,
-                                   data, out_bytes, &br, nullptr)) {
+                                   data.data(), out_bytes, &br, nullptr)) {
                 return;
             }
             auto update_ch = [](const EMI_CHANNEL_MEASUREMENT_DATA& cur,
@@ -1390,16 +1408,46 @@ struct PerformanceCollector::Impl {
 
         constexpr ULONG kSystemProcessorPerformanceInformation = 8;
         std::vector<KtmProcessorPerfInfo> curr(cpu_state.logical_processors);
-        ULONG ret_len = 0;
-        if (nt_query(kSystemProcessorPerformanceInformation, curr.data(),
-                     static_cast<ULONG>(curr.size() * sizeof(KtmProcessorPerfInfo)), &ret_len) < 0) {
-            return;
+        std::size_t filled_count = 0;
+
+        using NtQuerySystemInformationExFn = NTSTATUS(NTAPI*)(ULONG, PVOID, ULONG, PVOID, ULONG, PULONG);
+        static const auto nt_query_ex = []() -> NtQuerySystemInformationExFn {
+            HMODULE hnt = ::GetModuleHandleW(L"ntdll.dll");
+            return hnt ? reinterpret_cast<NtQuerySystemInformationExFn>(
+                             ::GetProcAddress(hnt, "NtQuerySystemInformationEx"))
+                       : nullptr;
+        }();
+
+        const WORD grp_count = ::GetActiveProcessorGroupCount();
+        if (grp_count > 1 && nt_query_ex) {
+            for (WORD g = 0; g < grp_count && filled_count < curr.size(); ++g) {
+                const DWORD g_procs = ::GetActiveProcessorCount(g);
+                if (g_procs == 0) continue;
+                const std::size_t want = std::min<std::size_t>(g_procs, curr.size() - filled_count);
+                USHORT grp_id = g;
+                ULONG g_ret = 0;
+                if (nt_query_ex(kSystemProcessorPerformanceInformation, &grp_id, sizeof(grp_id),
+                                curr.data() + filled_count,
+                                static_cast<ULONG>(want * sizeof(KtmProcessorPerfInfo)), &g_ret) >= 0) {
+                    const std::size_t got = std::min<std::size_t>(want, g_ret / sizeof(KtmProcessorPerfInfo));
+                    filled_count += got;
+                }
+            }
+        }
+        if (filled_count == 0) {
+            ULONG ret_len = 0;
+            if (nt_query(kSystemProcessorPerformanceInformation, curr.data(),
+                         static_cast<ULONG>(curr.size() * sizeof(KtmProcessorPerfInfo)), &ret_len) < 0) {
+                return;
+            }
+            filled_count = std::min<std::size_t>(curr.size(), ret_len / sizeof(KtmProcessorPerfInfo));
+            if (filled_count == 0) return;
         }
 
         if (prev_cpu_times.size() == curr.size()) {
             double sum_total = 0.0;
             double sum_kernel = 0.0;
-            for (std::size_t i = 0; i < curr.size(); ++i) {
+            for (std::size_t i = 0; i < filled_count; ++i) {
                 const uint64_t d_idle = static_cast<uint64_t>(curr[i].IdleTime.QuadPart - prev_cpu_times[i].IdleTime.QuadPart);
                 const uint64_t d_kern = static_cast<uint64_t>(curr[i].KernelTime.QuadPart - prev_cpu_times[i].KernelTime.QuadPart);
                 const uint64_t d_user = static_cast<uint64_t>(curr[i].UserTime.QuadPart - prev_cpu_times[i].UserTime.QuadPart);
@@ -1420,8 +1468,8 @@ struct PerformanceCollector::Impl {
                 sum_total += core_pct;
                 sum_kernel += kern_pct;
             }
-            cpu_state.total_utilization = sum_total / static_cast<double>(curr.size());
-            cpu_state.kernel_utilization = sum_kernel / static_cast<double>(curr.size());
+            cpu_state.total_utilization = sum_total / static_cast<double>(filled_count);
+            cpu_state.kernel_utilization = sum_kernel / static_cast<double>(filled_count);
         }
 
         cpu_state.total_history.push(static_cast<float>(cpu_state.total_utilization));
@@ -1857,6 +1905,7 @@ struct PerformanceCollector::Impl {
                     uint64_t luid = aa->Luid.Value;
                     auto& ips = luid_ips[luid];
                     for (auto* ua = aa->FirstUnicastAddress; ua; ua = ua->Next) {
+                        if (!ua->Address.lpSockaddr) continue;
                         if (ua->Address.lpSockaddr->sa_family == AF_INET && ips.first.empty()) {
                             ips.first = format_adapter_ip(ua->Address);
                         } else if (ua->Address.lpSockaddr->sa_family == AF_INET6 && ips.second.empty()) {

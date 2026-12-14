@@ -78,100 +78,116 @@ void ConnectionCollector::collect(const std::vector<ProcessInfo>& processes,
         }
     };
 
+    auto query_table_with_retry = [](auto&& fn, std::vector<uint8_t>& buf) -> bool {
+        ULONG sz = 0;
+        if (fn(nullptr, &sz) != ERROR_INSUFFICIENT_BUFFER || sz == 0) {
+            return false;
+        }
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            buf.resize(sz + 4096);
+            ULONG cur_sz = static_cast<ULONG>(buf.size());
+            DWORD rc = fn(buf.data(), &cur_sz);
+            if (rc == NO_ERROR) {
+                return true;
+            }
+            if (rc != ERROR_INSUFFICIENT_BUFFER || cur_sz == 0) {
+                return false;
+            }
+            sz = cur_sz;
+        }
+        return false;
+    };
+
     // 1. TCPv4
     {
-        ULONG sz = 0;
-        if (::GetExtendedTcpTable(nullptr, &sz, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) == ERROR_INSUFFICIENT_BUFFER && sz > 0) {
-            std::vector<uint8_t> buf(sz);
-            if (::GetExtendedTcpTable(buf.data(), &sz, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) == NO_ERROR) {
-                const auto* tbl = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
-                for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
-                    const auto& row = tbl->table[i];
-                    NetworkConnectionInfo c;
-                    c.protocol = "TCP";
-                    c.local_addr = fmt_ipv4(row.dwLocalAddr);
-                    c.local_port = net_port(row.dwLocalPort);
-                    c.remote_addr = fmt_ipv4(row.dwRemoteAddr);
-                    c.remote_port = (row.dwState == MIB_TCP_STATE_LISTEN) ? 0 : net_port(row.dwRemotePort);
-                    c.state = tcp_state_name(row.dwState);
-                    c.pid = row.dwOwningPid;
-                    c.local_addr_v4 = row.dwLocalAddr;
-                    c.remote_addr_v4 = row.dwRemoteAddr;
-                    fill_proc(c);
-                    out_connections.push_back(std::move(c));
-                }
+        std::vector<uint8_t> buf;
+        if (query_table_with_retry([](PVOID p, PULONG s) {
+                return ::GetExtendedTcpTable(p, s, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
+            }, buf)) {
+            const auto* tbl = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
+            for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+                const auto& row = tbl->table[i];
+                NetworkConnectionInfo c;
+                c.protocol = "TCP";
+                c.local_addr = fmt_ipv4(row.dwLocalAddr);
+                c.local_port = net_port(row.dwLocalPort);
+                c.remote_addr = fmt_ipv4(row.dwRemoteAddr);
+                c.remote_port = (row.dwState == MIB_TCP_STATE_LISTEN) ? 0 : net_port(row.dwRemotePort);
+                c.state = tcp_state_name(row.dwState);
+                c.pid = row.dwOwningPid;
+                c.local_addr_v4 = row.dwLocalAddr;
+                c.remote_addr_v4 = row.dwRemoteAddr;
+                fill_proc(c);
+                out_connections.push_back(std::move(c));
             }
         }
     }
 
     // 2. TCPv6
     {
-        ULONG sz = 0;
-        if (::GetExtendedTcpTable(nullptr, &sz, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_ALL, 0) == ERROR_INSUFFICIENT_BUFFER && sz > 0) {
-            std::vector<uint8_t> buf(sz);
-            if (::GetExtendedTcpTable(buf.data(), &sz, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_ALL, 0) == NO_ERROR) {
-                const auto* tbl = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buf.data());
-                for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
-                    const auto& row = tbl->table[i];
-                    NetworkConnectionInfo c;
-                    c.protocol = "TCPv6";
-                    c.local_addr = fmt_ipv6(row.ucLocalAddr);
-                    c.local_port = net_port(row.dwLocalPort);
-                    c.remote_addr = fmt_ipv6(row.ucRemoteAddr);
-                    c.remote_port = (row.dwState == MIB_TCP_STATE_LISTEN) ? 0 : net_port(row.dwRemotePort);
-                    c.state = tcp_state_name(row.dwState);
-                    c.pid = row.dwOwningPid;
-                    fill_proc(c);
-                    out_connections.push_back(std::move(c));
-                }
+        std::vector<uint8_t> buf;
+        if (query_table_with_retry([](PVOID p, PULONG s) {
+                return ::GetExtendedTcpTable(p, s, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_ALL, 0);
+            }, buf)) {
+            const auto* tbl = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buf.data());
+            for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+                const auto& row = tbl->table[i];
+                NetworkConnectionInfo c;
+                c.protocol = "TCPv6";
+                c.local_addr = fmt_ipv6(row.ucLocalAddr);
+                c.local_port = net_port(row.dwLocalPort);
+                c.remote_addr = fmt_ipv6(row.ucRemoteAddr);
+                c.remote_port = (row.dwState == MIB_TCP_STATE_LISTEN) ? 0 : net_port(row.dwRemotePort);
+                c.state = tcp_state_name(row.dwState);
+                c.pid = row.dwOwningPid;
+                fill_proc(c);
+                out_connections.push_back(std::move(c));
             }
         }
     }
 
     // 3. UDPv4
     {
-        ULONG sz = 0;
-        if (::GetExtendedUdpTable(nullptr, &sz, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0) == ERROR_INSUFFICIENT_BUFFER && sz > 0) {
-            std::vector<uint8_t> buf(sz);
-            if (::GetExtendedUdpTable(buf.data(), &sz, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0) == NO_ERROR) {
-                const auto* tbl = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(buf.data());
-                for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
-                    const auto& row = tbl->table[i];
-                    NetworkConnectionInfo c;
-                    c.protocol = "UDP";
-                    c.local_addr = fmt_ipv4(row.dwLocalAddr);
-                    c.local_port = net_port(row.dwLocalPort);
-                    c.remote_addr = "*";
-                    c.remote_port = 0;
-                    c.state = "-";
-                    c.pid = row.dwOwningPid;
-                    fill_proc(c);
-                    out_connections.push_back(std::move(c));
-                }
+        std::vector<uint8_t> buf;
+        if (query_table_with_retry([](PVOID p, PULONG s) {
+                return ::GetExtendedUdpTable(p, s, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0);
+            }, buf)) {
+            const auto* tbl = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(buf.data());
+            for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+                const auto& row = tbl->table[i];
+                NetworkConnectionInfo c;
+                c.protocol = "UDP";
+                c.local_addr = fmt_ipv4(row.dwLocalAddr);
+                c.local_port = net_port(row.dwLocalPort);
+                c.remote_addr = "*";
+                c.remote_port = 0;
+                c.state = "-";
+                c.pid = row.dwOwningPid;
+                fill_proc(c);
+                out_connections.push_back(std::move(c));
             }
         }
     }
 
     // 4. UDPv6
     {
-        ULONG sz = 0;
-        if (::GetExtendedUdpTable(nullptr, &sz, FALSE, AF_INET6, UDP_TABLE_OWNER_PID, 0) == ERROR_INSUFFICIENT_BUFFER && sz > 0) {
-            std::vector<uint8_t> buf(sz);
-            if (::GetExtendedUdpTable(buf.data(), &sz, FALSE, AF_INET6, UDP_TABLE_OWNER_PID, 0) == NO_ERROR) {
-                const auto* tbl = reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(buf.data());
-                for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
-                    const auto& row = tbl->table[i];
-                    NetworkConnectionInfo c;
-                    c.protocol = "UDPv6";
-                    c.local_addr = fmt_ipv6(row.ucLocalAddr);
-                    c.local_port = net_port(row.dwLocalPort);
-                    c.remote_addr = "*";
-                    c.remote_port = 0;
-                    c.state = "-";
-                    c.pid = row.dwOwningPid;
-                    fill_proc(c);
-                    out_connections.push_back(std::move(c));
-                }
+        std::vector<uint8_t> buf;
+        if (query_table_with_retry([](PVOID p, PULONG s) {
+                return ::GetExtendedUdpTable(p, s, FALSE, AF_INET6, UDP_TABLE_OWNER_PID, 0);
+            }, buf)) {
+            const auto* tbl = reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(buf.data());
+            for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+                const auto& row = tbl->table[i];
+                NetworkConnectionInfo c;
+                c.protocol = "UDPv6";
+                c.local_addr = fmt_ipv6(row.ucLocalAddr);
+                c.local_port = net_port(row.dwLocalPort);
+                c.remote_addr = "*";
+                c.remote_port = 0;
+                c.state = "-";
+                c.pid = row.dwOwningPid;
+                fill_proc(c);
+                out_connections.push_back(std::move(c));
             }
         }
     }

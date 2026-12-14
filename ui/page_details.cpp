@@ -342,15 +342,28 @@ void update_details_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool all
                 state.detail_col_widths[active_cols[i]] = widths[i];
             }
         }
-        state.detail_sort_col = grid.sorted_column();
+        const int cur_scol = grid.sorted_column();
+        if (cur_scol >= 0 && static_cast<size_t>(cur_scol) < active_cols.size()) {
+            state.detail_sort_col = static_cast<int>(kDetailCols[active_cols[static_cast<size_t>(cur_scol)]].id);
+        } else {
+            state.detail_sort_col = -1;
+        }
         state.detail_sort_dir = static_cast<int>(grid.sort_direction());
     } else {
         grid.set_columns(build_detail_grid_columns(state));
         state.detail_applied_cols_rev = state.detail_cols_rev;
         active_cols = active_detail_col_indices(state);
-        if (state.detail_sort_col >= 0 && static_cast<size_t>(state.detail_sort_col) < active_cols.size() &&
-            state.detail_sort_dir > 0 && state.detail_sort_dir <= 2) {
-            grid.set_sort_state(state.detail_sort_col, static_cast<ktui::DataGridSortDirection>(state.detail_sort_dir));
+        int mapped_vis_col = -1;
+        if (state.detail_sort_col >= 0) {
+            for (size_t i = 0; i < active_cols.size(); ++i) {
+                if (static_cast<int>(kDetailCols[active_cols[i]].id) == state.detail_sort_col) {
+                    mapped_vis_col = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (mapped_vis_col >= 0 && state.detail_sort_dir > 0 && state.detail_sort_dir <= 2) {
+            grid.set_sort_state(mapped_vis_col, static_cast<ktui::DataGridSortDirection>(state.detail_sort_dir));
         }
     }
 
@@ -462,7 +475,14 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
             uint32_t pid = state.selected_detail_pid.get();
-            if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.detail_row_pids.size()) {
+            if (ev.grid && ev.orig_row >= 0 &&
+                static_cast<size_t>(ev.orig_row) < ev.grid->row_visuals().size()) {
+                const std::string& rid = ev.grid->row_visuals()[static_cast<size_t>(ev.orig_row)].row_id;
+                if (rid.rfind("det:", 0) == 0) {
+                    pid = static_cast<uint32_t>(std::strtoul(rid.c_str() + 4, nullptr, 10));
+                    state.selected_detail_pid.set(pid);
+                }
+            } else if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.detail_row_pids.size()) {
                 pid = state.detail_row_pids[static_cast<size_t>(ev.vis_row)];
                 state.selected_detail_pid.set(pid);
             }

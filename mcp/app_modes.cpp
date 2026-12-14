@@ -71,8 +71,10 @@ void print_help() {
 }
 
 int run_mcp_mode() {
-    _setmode(_fileno(stdin), _O_BINARY);
-    _setmode(_fileno(stdout), _O_BINARY);
+    const int fd_in = _fileno(stdin);
+    const int fd_out = _fileno(stdout);
+    if (fd_in >= 0) _setmode(fd_in, _O_BINARY);
+    if (fd_out >= 0) _setmode(fd_out, _O_BINARY);
     ::SetConsoleCP(CP_UTF8);
     ::SetConsoleOutputCP(CP_UTF8);
 
@@ -168,12 +170,27 @@ int run_cli_mode(int argc, char** argv) {
             show_startup = true;
         } else if (std::strcmp(arg, "--connections") == 0) {
             show_connections = true;
-        } else if (std::strcmp(arg, "--find-lock") == 0 && i + 1 < argc) {
+        } else if (std::strcmp(arg, "--find-lock") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "Error: --find-lock requires a file path.\n");
+                return 2;
+            }
             has_find_lock = true;
             find_lock_path = argv[++i];
-        } else if (std::strcmp(arg, "--kill") == 0 && i + 1 < argc) {
+        } else if (std::strcmp(arg, "--kill") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "Error: --kill requires a positive integer PID.\n");
+                return 2;
+            }
+            const char* raw_pid = argv[++i];
+            char* ep = nullptr;
+            unsigned long parsed = (raw_pid[0] != '-') ? std::strtoul(raw_pid, &ep, 10) : 0;
+            if (!ep || *ep != '\0' || parsed == 0) {
+                std::fprintf(stderr, "Error: invalid PID '%s'.\n", raw_pid);
+                return 2;
+            }
             has_kill = true;
-            kill_pid = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            kill_pid = static_cast<uint32_t>(parsed);
         } else if (std::strcmp(arg, "--limit") == 0 && i + 1 < argc) {
             limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
         }
@@ -276,13 +293,14 @@ int run_cli_mode(int argc, char** argv) {
         std::printf("%-7s %-28s %6s %10s %10s %6s\n", "PID", "Name", "CPU%", "Memory", "Disk/s", "GPU%");
         std::size_t shown = 0;
         for (const auto* p : list) {
+            if (shown >= limit) break;
             if (p->pid == 0) continue;
             std::printf("%-7u %-28.28s %5.1f%% %10s %10s %5.1f%%\n",
                         p->pid, p->name.c_str(), p->cpu_percent,
                         format_bytes(p->private_working_set_bytes).c_str(),
                         format_bytes(static_cast<uint64_t>(p->disk_total_bytes_per_sec)).c_str(),
                         p->gpu_percent);
-            if (++shown >= limit) break;
+            ++shown;
         }
     }
 
@@ -309,8 +327,9 @@ int run_cli_mode(int argc, char** argv) {
         std::printf("\n=== Services (first %zu of %zu) ===\n", limit, list.size());
         std::size_t shown = 0;
         for (const auto* s : list) {
+            if (shown >= limit) break;
             std::printf("%-28.28s PID=%-6u %s\n", s->name.c_str(), s->pid, s->display_name.c_str());
-            if (++shown >= limit) break;
+            ++shown;
         }
     }
 
@@ -326,11 +345,12 @@ int run_cli_mode(int argc, char** argv) {
         std::printf("\n=== Connections (first %zu of %zu) ===\n", limit, snap->connections.size());
         std::size_t shown = 0;
         for (const auto& c : snap->connections) {
+            if (shown >= limit) break;
             std::printf("%-5s %-21s:%-5u -> %-21s:%-5u %-11s PID=%u (%s)\n",
                         c.protocol.c_str(), c.local_addr.c_str(), c.local_port,
                         c.remote_addr.c_str(), c.remote_port, c.state.c_str(),
                         c.pid, c.process_name.c_str());
-            if (++shown >= limit) break;
+            ++shown;
         }
     }
 
