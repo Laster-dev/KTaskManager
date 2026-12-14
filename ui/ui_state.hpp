@@ -430,6 +430,32 @@ void draw_win11_waveform(
     int grid_rows,
     float stream_phase = 0.0f);
 
+void show_select_columns_modal(
+    UiAppState& state,
+    const std::string& title,
+    const std::string& description,
+    std::vector<std::string> col_titles,
+    std::vector<bool>& target_visible_cols,
+    uint64_t& cols_rev,
+    std::function<void()> ensure_init,
+    std::function<void()> reset_defaults);
+
+void append_column_header_menu_actions(
+    std::vector<ktui::MenuFlyoutItem>& items,
+    std::function<void()> on_select,
+    std::function<void()> on_restore);
+void append_proc_terminate_items(std::vector<ktui::MenuFlyoutItem>& items, uint32_t pid);
+void append_proc_inspect_items(std::vector<ktui::MenuFlyoutItem>& items, UiAppState& state, uint32_t pid);
+ktui::MenuFlyoutItem make_proc_efficiency_item(uint32_t pid, bool is_eff);
+ktui::MenuFlyoutItem make_proc_open_location_item(const std::string& ppath);
+ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath);
+void append_proc_dump_lock_items(
+    std::vector<ktui::MenuFlyoutItem>& items,
+    UiAppState& state,
+    uint32_t pid,
+    const std::string& pname,
+    const char* dump_label);
+
 void clear_chart_inspect(UiAppState& state);
 void begin_or_update_chart_inspect(
     UiAppState& state,

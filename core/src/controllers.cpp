@@ -84,16 +84,75 @@ const char* wct_object_status_name(WCT_OBJECT_STATUS s) noexcept {
 
 using NtSuspendResumeProcessFn = LONG(NTAPI*)(HANDLE);
 
-NtSuspendResumeProcessFn get_nt_suspend_process() noexcept {
-    static auto fn = reinterpret_cast<NtSuspendResumeProcessFn>(
-        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtSuspendProcess"));
-    return fn;
+Status open_process_handle(uint32_t pid, DWORD access, const char* action, win::UniqueHandle& out) {
+    out.reset(::OpenProcess(access, FALSE, pid));
+    if (!out) {
+        return status_from_last_error(action);
+    }
+    return Status::success();
 }
 
-NtSuspendResumeProcessFn get_nt_resume_process() noexcept {
-    static auto fn = reinterpret_cast<NtSuspendResumeProcessFn>(
+Status suspend_or_resume_process(uint32_t pid, bool suspend) {
+    if (pid == 0 || pid == 4) {
+        return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER,
+                             suspend ? "Cannot suspend system process" : "Cannot resume system process");
+    }
+    static auto fn_suspend = reinterpret_cast<NtSuspendResumeProcessFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtSuspendProcess"));
+    static auto fn_resume = reinterpret_cast<NtSuspendResumeProcessFn>(
         ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtResumeProcess"));
-    return fn;
+    auto fn = suspend ? fn_suspend : fn_resume;
+    if (!fn) {
+        return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED,
+                             suspend ? "NtSuspendProcess unavailable" : "NtResumeProcess unavailable");
+    }
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_SUSPEND_RESUME, "OpenProcess(PROCESS_SUSPEND_RESUME)", h); !st.ok()) {
+        return st;
+    }
+    LONG st = fn(h.get());
+    if (st < 0) {
+        return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(st),
+                             suspend ? "NtSuspendProcess failed" : "NtResumeProcess failed");
+    }
+    return Status::success();
+}
+
+Status resolve_valid_hwnd(uint64_t hwnd_val, HWND& out) {
+    out = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
+    if (!out || !::IsWindow(out)) {
+        return Status::error(ErrorCode::NotFound, ERROR_INVALID_WINDOW_HANDLE, "Invalid window handle");
+    }
+    return Status::success();
+}
+
+Status open_service_handle(const std::string& service_name, DWORD access, win::UniqueServiceHandle& out) {
+    win::UniqueServiceHandle scm(::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+    if (!scm) {
+        return status_from_last_error("OpenSCManagerW");
+    }
+    std::wstring wname = win::utf8_to_wide(service_name);
+    out.reset(::OpenServiceW(scm.get(), wname.c_str(), access));
+    if (!out) {
+        return status_from_last_error("OpenServiceW");
+    }
+    return Status::success();
+}
+
+Status wait_for_service_state(SC_HANDLE svc, DWORD target_state, uint32_t timeout_ms, const char* timeout_msg) {
+    const uint64_t deadline = win::now_monotonic_ms() + timeout_ms;
+    SERVICE_STATUS_PROCESS ssp{};
+    DWORD needed = 0;
+    while (::QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed)) {
+        if (ssp.dwCurrentState == target_state) {
+            return Status::success();
+        }
+        if (win::now_monotonic_ms() >= deadline) {
+            return Status::error(ErrorCode::Timeout, ERROR_TIMEOUT, timeout_msg);
+        }
+        ::Sleep(100);
+    }
+    return status_from_last_error("QueryServiceStatusEx");
 }
 
 } // namespace
@@ -104,9 +163,9 @@ Status ProcessController::terminate_process(uint32_t pid) {
     if (pid == 0 || pid == 4) {
         return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Cannot terminate system process");
     }
-    win::UniqueHandle h(::OpenProcess(PROCESS_TERMINATE, FALSE, pid));
-    if (!h) {
-        return status_from_last_error("OpenProcess(PROCESS_TERMINATE)");
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_TERMINATE, "OpenProcess(PROCESS_TERMINATE)", h); !st.ok()) {
+        return st;
     }
     if (!::TerminateProcess(h.get(), 1)) {
         return status_from_last_error("TerminateProcess");
@@ -180,41 +239,11 @@ Status ProcessController::terminate_process_tree(uint32_t pid) {
 }
 
 Status ProcessController::suspend_process(uint32_t pid) {
-    if (pid == 0 || pid == 4) {
-        return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Cannot suspend system process");
-    }
-    auto fn = get_nt_suspend_process();
-    if (!fn) {
-        return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "NtSuspendProcess unavailable");
-    }
-    win::UniqueHandle h(::OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid));
-    if (!h) {
-        return status_from_last_error("OpenProcess(PROCESS_SUSPEND_RESUME)");
-    }
-    LONG st = fn(h.get());
-    if (st < 0) {
-        return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(st), "NtSuspendProcess failed");
-    }
-    return Status::success();
+    return suspend_or_resume_process(pid, true);
 }
 
 Status ProcessController::resume_process(uint32_t pid) {
-    if (pid == 0 || pid == 4) {
-        return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Cannot resume system process");
-    }
-    auto fn = get_nt_resume_process();
-    if (!fn) {
-        return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "NtResumeProcess unavailable");
-    }
-    win::UniqueHandle h(::OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid));
-    if (!h) {
-        return status_from_last_error("OpenProcess(PROCESS_SUSPEND_RESUME)");
-    }
-    LONG st = fn(h.get());
-    if (st < 0) {
-        return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(st), "NtResumeProcess failed");
-    }
-    return Status::success();
+    return suspend_or_resume_process(pid, false);
 }
 
 Result<uint32_t> ProcessController::restart_process(uint32_t pid) {
@@ -250,10 +279,8 @@ Result<uint32_t> ProcessController::restart_process(uint32_t pid) {
 }
 
 Status ProcessController::switch_to_window(uint64_t hwnd_val) {
-    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
-    if (!hwnd || !::IsWindow(hwnd)) {
-        return Status::error(ErrorCode::NotFound, ERROR_INVALID_WINDOW_HANDLE, "Invalid window handle");
-    }
+    HWND hwnd = nullptr;
+    if (Status st = resolve_valid_hwnd(hwnd_val, hwnd); !st.ok()) return st;
     if (::IsIconic(hwnd)) {
         ::ShowWindow(hwnd, SW_RESTORE);
     }
@@ -262,38 +289,30 @@ Status ProcessController::switch_to_window(uint64_t hwnd_val) {
 }
 
 Status ProcessController::bring_to_front(uint64_t hwnd_val) {
-    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
-    if (!hwnd || !::IsWindow(hwnd)) {
-        return Status::error(ErrorCode::NotFound, ERROR_INVALID_WINDOW_HANDLE, "Invalid window handle");
-    }
+    HWND hwnd = nullptr;
+    if (Status st = resolve_valid_hwnd(hwnd_val, hwnd); !st.ok()) return st;
     ::BringWindowToTop(hwnd);
     ::SetForegroundWindow(hwnd);
     return Status::success();
 }
 
 Status ProcessController::maximize_window(uint64_t hwnd_val) {
-    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
-    if (!hwnd || !::IsWindow(hwnd)) {
-        return Status::error(ErrorCode::NotFound, ERROR_INVALID_WINDOW_HANDLE, "Invalid window handle");
-    }
+    HWND hwnd = nullptr;
+    if (Status st = resolve_valid_hwnd(hwnd_val, hwnd); !st.ok()) return st;
     ::ShowWindowAsync(hwnd, SW_MAXIMIZE);
     return Status::success();
 }
 
 Status ProcessController::minimize_window(uint64_t hwnd_val) {
-    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
-    if (!hwnd || !::IsWindow(hwnd)) {
-        return Status::error(ErrorCode::NotFound, ERROR_INVALID_WINDOW_HANDLE, "Invalid window handle");
-    }
+    HWND hwnd = nullptr;
+    if (Status st = resolve_valid_hwnd(hwnd_val, hwnd); !st.ok()) return st;
     ::ShowWindowAsync(hwnd, SW_MINIMIZE);
     return Status::success();
 }
 
 Status ProcessController::close_window(uint64_t hwnd_val) {
-    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
-    if (!hwnd || !::IsWindow(hwnd)) {
-        return Status::error(ErrorCode::NotFound, ERROR_INVALID_WINDOW_HANDLE, "Invalid window handle");
-    }
+    HWND hwnd = nullptr;
+    if (Status st = resolve_valid_hwnd(hwnd_val, hwnd); !st.ok()) return st;
     if (!::PostMessageW(hwnd, WM_CLOSE, 0, 0)) {
         return status_from_last_error("PostMessageW(WM_CLOSE)");
     }
@@ -304,9 +323,9 @@ Status ProcessController::set_priority(uint32_t pid, ProcessPriority priority) {
     if (priority == ProcessPriority::Unknown) {
         return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Invalid priority");
     }
-    win::UniqueHandle h(::OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid));
-    if (!h) {
-        return status_from_last_error("OpenProcess(PROCESS_SET_INFORMATION)");
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_SET_INFORMATION, "OpenProcess(PROCESS_SET_INFORMATION)", h); !st.ok()) {
+        return st;
     }
     if (!::SetPriorityClass(h.get(), to_win32_priority_class(priority))) {
         return status_from_last_error("SetPriorityClass");
@@ -315,15 +334,13 @@ Status ProcessController::set_priority(uint32_t pid, ProcessPriority priority) {
 }
 
 Result<ProcessPriority> ProcessController::get_priority(uint32_t pid) {
-    win::UniqueHandle h(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    if (!h) {
-        auto st = status_from_last_error("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)");
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION, "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)", h); !st.ok()) {
         return Result<ProcessPriority>{std::move(st), ProcessPriority::Unknown};
     }
     DWORD cls = ::GetPriorityClass(h.get());
     if (cls == 0) {
-        auto st = status_from_last_error("GetPriorityClass");
-        return Result<ProcessPriority>{std::move(st), ProcessPriority::Unknown};
+        return Result<ProcessPriority>{status_from_last_error("GetPriorityClass"), ProcessPriority::Unknown};
     }
     return Result<ProcessPriority>::success(from_win32_priority_class(cls));
 }
@@ -332,9 +349,9 @@ Status ProcessController::set_affinity(uint32_t pid, uint64_t affinity_mask) {
     if (affinity_mask == 0) {
         return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Affinity mask cannot be zero");
     }
-    win::UniqueHandle h(::OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid));
-    if (!h) {
-        return status_from_last_error("OpenProcess(PROCESS_SET_INFORMATION)");
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_SET_INFORMATION, "OpenProcess(PROCESS_SET_INFORMATION)", h); !st.ok()) {
+        return st;
     }
     if (!::SetProcessAffinityMask(h.get(), static_cast<DWORD_PTR>(affinity_mask))) {
         return status_from_last_error("SetProcessAffinityMask");
@@ -343,16 +360,14 @@ Status ProcessController::set_affinity(uint32_t pid, uint64_t affinity_mask) {
 }
 
 Result<AffinityInfo> ProcessController::get_affinity(uint32_t pid) {
-    win::UniqueHandle h(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    if (!h) {
-        auto st = status_from_last_error("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)");
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION, "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)", h); !st.ok()) {
         return Result<AffinityInfo>{std::move(st), {}};
     }
     DWORD_PTR proc_mask = 0;
     DWORD_PTR sys_mask = 0;
     if (!::GetProcessAffinityMask(h.get(), &proc_mask, &sys_mask)) {
-        auto st = status_from_last_error("GetProcessAffinityMask");
-        return Result<AffinityInfo>{std::move(st), {}};
+        return Result<AffinityInfo>{status_from_last_error("GetProcessAffinityMask"), {}};
     }
     return Result<AffinityInfo>::success(AffinityInfo{
         static_cast<uint64_t>(proc_mask),
@@ -360,9 +375,9 @@ Result<AffinityInfo> ProcessController::get_affinity(uint32_t pid) {
 }
 
 Status ProcessController::set_efficiency_mode(uint32_t pid, bool enable) {
-    win::UniqueHandle h(::OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid));
-    if (!h) {
-        return status_from_last_error("OpenProcess(PROCESS_SET_INFORMATION)");
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_SET_INFORMATION, "OpenProcess(PROCESS_SET_INFORMATION)", h); !st.ok()) {
+        return st;
     }
 
     PROCESS_POWER_THROTTLING_STATE state{};
@@ -382,9 +397,9 @@ Status ProcessController::set_efficiency_mode(uint32_t pid, bool enable) {
 }
 
 Status ProcessController::set_uac_virtualization(uint32_t pid, bool enable) {
-    win::UniqueHandle h(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    if (!h) {
-        return status_from_last_error("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)");
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION, "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)", h); !st.ok()) {
+        return st;
     }
     HANDLE raw_token = nullptr;
     if (!::OpenProcessToken(h.get(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &raw_token)) {
@@ -399,16 +414,14 @@ Status ProcessController::set_uac_virtualization(uint32_t pid, bool enable) {
 }
 
 Result<bool> ProcessController::get_efficiency_mode(uint32_t pid) {
-    win::UniqueHandle h(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    if (!h) {
-        auto st = status_from_last_error("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)");
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION, "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)", h); !st.ok()) {
         return Result<bool>{std::move(st), false};
     }
     PROCESS_POWER_THROTTLING_STATE state{};
     state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
     if (!::GetProcessInformation(h.get(), ProcessPowerThrottling, &state, sizeof(state))) {
-        auto st = status_from_last_error("GetProcessInformation(ProcessPowerThrottling)");
-        return Result<bool>{std::move(st), false};
+        return Result<bool>{status_from_last_error("GetProcessInformation(ProcessPowerThrottling)"), false};
     }
     bool enabled = ((state.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0) &&
                    ((state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0);
@@ -538,14 +551,9 @@ Status ProcessController::show_file_properties(const std::string& path) {
 // ==================== ServiceController ====================
 
 Status ServiceController::start_service(const std::string& service_name, uint32_t timeout_ms) {
-    win::UniqueServiceHandle scm(::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
-    if (!scm) {
-        return status_from_last_error("OpenSCManagerW");
-    }
-    std::wstring wname = win::utf8_to_wide(service_name);
-    win::UniqueServiceHandle svc(::OpenServiceW(scm.get(), wname.c_str(), SERVICE_START | SERVICE_QUERY_STATUS));
-    if (!svc) {
-        return status_from_last_error("OpenServiceW");
+    win::UniqueServiceHandle svc;
+    if (Status st = open_service_handle(service_name, SERVICE_START | SERVICE_QUERY_STATUS, svc); !st.ok()) {
+        return st;
     }
     if (!::StartServiceW(svc.get(), 0, nullptr)) {
         DWORD err = ::GetLastError();
@@ -554,31 +562,13 @@ Status ServiceController::start_service(const std::string& service_name, uint32_
         }
         return Status::error(win::map_win32_error(err), err, "StartServiceW: " + win::format_win32_error(err));
     }
-
-    const uint64_t deadline = win::now_monotonic_ms() + timeout_ms;
-    SERVICE_STATUS_PROCESS ssp{};
-    DWORD needed = 0;
-    while (::QueryServiceStatusEx(svc.get(), SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed)) {
-        if (ssp.dwCurrentState == SERVICE_RUNNING) {
-            return Status::success();
-        }
-        if (win::now_monotonic_ms() >= deadline) {
-            return Status::error(ErrorCode::Timeout, ERROR_TIMEOUT, "Timed out waiting for service to start");
-        }
-        ::Sleep(100);
-    }
-    return status_from_last_error("QueryServiceStatusEx");
+    return wait_for_service_state(svc.get(), SERVICE_RUNNING, timeout_ms, "Timed out waiting for service to start");
 }
 
 Status ServiceController::stop_service(const std::string& service_name, uint32_t timeout_ms) {
-    win::UniqueServiceHandle scm(::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
-    if (!scm) {
-        return status_from_last_error("OpenSCManagerW");
-    }
-    std::wstring wname = win::utf8_to_wide(service_name);
-    win::UniqueServiceHandle svc(::OpenServiceW(scm.get(), wname.c_str(), SERVICE_STOP | SERVICE_QUERY_STATUS));
-    if (!svc) {
-        return status_from_last_error("OpenServiceW");
+    win::UniqueServiceHandle svc;
+    if (Status st = open_service_handle(service_name, SERVICE_STOP | SERVICE_QUERY_STATUS, svc); !st.ok()) {
+        return st;
     }
     SERVICE_STATUS ss{};
     if (!::ControlService(svc.get(), SERVICE_CONTROL_STOP, &ss)) {
@@ -588,20 +578,7 @@ Status ServiceController::stop_service(const std::string& service_name, uint32_t
         }
         return Status::error(win::map_win32_error(err), err, "ControlService(STOP): " + win::format_win32_error(err));
     }
-
-    const uint64_t deadline = win::now_monotonic_ms() + timeout_ms;
-    SERVICE_STATUS_PROCESS ssp{};
-    DWORD needed = 0;
-    while (::QueryServiceStatusEx(svc.get(), SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed)) {
-        if (ssp.dwCurrentState == SERVICE_STOPPED) {
-            return Status::success();
-        }
-        if (win::now_monotonic_ms() >= deadline) {
-            return Status::error(ErrorCode::Timeout, ERROR_TIMEOUT, "Timed out waiting for service to stop");
-        }
-        ::Sleep(100);
-    }
-    return status_from_last_error("QueryServiceStatusEx");
+    return wait_for_service_state(svc.get(), SERVICE_STOPPED, timeout_ms, "Timed out waiting for service to stop");
 }
 
 Status ServiceController::restart_service(const std::string& service_name, uint32_t timeout_ms) {
@@ -613,14 +590,9 @@ Status ServiceController::restart_service(const std::string& service_name, uint3
 }
 
 Status ServiceController::set_startup_type(const std::string& service_name, ServiceStartupType type) {
-    win::UniqueServiceHandle scm(::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
-    if (!scm) {
-        return status_from_last_error("OpenSCManagerW");
-    }
-    std::wstring wname = win::utf8_to_wide(service_name);
-    win::UniqueServiceHandle svc(::OpenServiceW(scm.get(), wname.c_str(), SERVICE_CHANGE_CONFIG));
-    if (!svc) {
-        return status_from_last_error("OpenServiceW");
+    win::UniqueServiceHandle svc;
+    if (Status st = open_service_handle(service_name, SERVICE_CHANGE_CONFIG, svc); !st.ok()) {
+        return st;
     }
     DWORD start_type = SERVICE_DEMAND_START;
     BOOL delayed = FALSE;

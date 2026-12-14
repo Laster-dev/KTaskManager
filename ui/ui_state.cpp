@@ -1,4 +1,5 @@
 #include "ui_state.hpp"
+#include "context_menu_kit.hpp"
 #include "win32_tray.hpp"
 #include "ktm/config.hpp"
 #include "ktm/win_utils.hpp"
@@ -1842,6 +1843,82 @@ void show_select_columns_modal(
             }
         })
         .show();
+}
+
+void append_column_header_menu_actions(
+    std::vector<ktui::MenuFlyoutItem>& items,
+    std::function<void()> on_select,
+    std::function<void()> on_restore) {
+    items.push_back(ktui::MenuFlyoutItem(KTMT("Select columns..."))
+        .svg(menu_icons::kColumns)
+        .on_click(std::move(on_select)));
+    items.push_back(ktui::MenuFlyoutItem(KTMT("Restore default columns"))
+        .svg(menu_icons::kRestart)
+        .on_click(std::move(on_restore)));
+}
+
+void append_proc_terminate_items(std::vector<ktui::MenuFlyoutItem>& items, uint32_t pid) {
+    items.push_back(ktui::MenuFlyoutItem(KTMT("End task"))
+        .svg(menu_icons::kEndTask)
+        .on_click([pid]() {
+            notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
+        }));
+    items.push_back(ktui::MenuFlyoutItem(KTMT("End process tree"))
+        .svg(menu_icons::kProcessTree)
+        .on_click([pid]() {
+            notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid));
+        }));
+}
+
+void append_proc_inspect_items(std::vector<ktui::MenuFlyoutItem>& items, UiAppState& state, uint32_t pid) {
+    items.push_back(ktui::MenuFlyoutItem(
+            is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
+        .svg(menu_icons::kChart)
+        .on_click([&state, pid]() { start_monitoring_process(state, pid); }));
+    items.push_back(ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
+        .svg(menu_icons::kInspector)
+        .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));
+}
+
+ktui::MenuFlyoutItem make_proc_efficiency_item(uint32_t pid, bool is_eff) {
+    return ktui::MenuFlyoutItem(KTMT("Efficiency mode"))
+        .is_checkable(true)
+        .checked(is_eff)
+        .on_click([pid, is_eff]() {
+            notify_status(KTMT("Efficiency mode"), ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
+        });
+}
+
+ktui::MenuFlyoutItem make_proc_open_location_item(const std::string& ppath) {
+    return ktui::MenuFlyoutItem(KTMT("Open file location"))
+        .svg(menu_icons::kFolderOpen)
+        .disabled(ppath.empty())
+        .on_click([ppath]() {
+            notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
+        });
+}
+
+ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath) {
+    return ktui::MenuFlyoutItem(KTMT("Properties"))
+        .svg(menu_icons::kInfo)
+        .disabled(ppath.empty())
+        .on_click([ppath]() {
+            notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
+        });
+}
+
+void append_proc_dump_lock_items(
+    std::vector<ktui::MenuFlyoutItem>& items,
+    UiAppState& state,
+    uint32_t pid,
+    const std::string& pname,
+    const char* dump_label) {
+    items.push_back(ktui::MenuFlyoutItem(dump_label)
+        .svg(menu_icons::kDump)
+        .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }));
+    items.push_back(ktui::MenuFlyoutItem(KTMT("File lock inspector..."))
+        .svg(menu_icons::kLock)
+        .on_click([&state]() { show_file_lock_inspector_flow(state); }));
 }
 
 } // namespace ktm::ui

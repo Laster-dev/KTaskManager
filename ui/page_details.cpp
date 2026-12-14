@@ -429,21 +429,19 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
             }
         })
         .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent&) -> std::vector<ktui::MenuFlyoutItem> {
-            return {
-                ktui::MenuFlyoutItem(KTMT("Select columns..."))
-                    .svg(menu_icons::kColumns)
-                    .on_click([&state]() { show_select_columns_dialog(state); }),
-                ktui::MenuFlyoutItem(KTMT("Restore default columns"))
-                    .svg(menu_icons::kRestart)
-                    .on_click([&state]() {
-                        state.detail_visible_cols.clear();
-                        state.detail_col_widths.clear();
-                        ensure_detail_cols_init(state);
-                        ++state.detail_cols_rev;
-                        state.rev.set(state.rev.get() + 1);
-                        save_ui_config(state);
-                    })
-            };
+            std::vector<ktui::MenuFlyoutItem> items;
+            append_column_header_menu_actions(
+                items,
+                [&state]() { show_select_columns_dialog(state); },
+                [&state]() {
+                    state.detail_visible_cols.clear();
+                    state.detail_col_widths.clear();
+                    ensure_detail_cols_init(state);
+                    ++state.detail_cols_rev;
+                    state.rev.set(state.rev.get() + 1);
+                    save_ui_config(state);
+                });
+            return items;
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
             uint32_t pid = state.selected_detail_pid.get();
@@ -478,86 +476,55 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                     });
             };
 
-            return {
-                ktui::MenuFlyoutItem(KTMT("End task"))
-                    .svg(menu_icons::kEndTask)
-                    .on_click([pid]() {
-                        notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
-                    }),
-                ktui::MenuFlyoutItem(KTMT("End process tree"))
-                    .svg(menu_icons::kProcessTree)
-                    .on_click([pid]() { notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid)); }),
-                ktui::MenuFlyoutItem(KTMT("Suspend"))
-                    .svg(menu_icons::kPause)
-                    .on_click([pid]() {
-                        notify_status(KTMT("Suspend process"), ktm::ProcessController::suspend_process(pid));
-                    }),
-                ktui::MenuFlyoutItem(KTMT("Resume"))
-                    .svg(menu_icons::kPlay)
-                    .on_click([pid]() {
-                        notify_status(KTMT("Resume process"), ktm::ProcessController::resume_process(pid));
-                    }),
-                ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem(
-                        is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
-                    .svg(menu_icons::kChart)
-                    .on_click([&state, pid]() { start_monitoring_process(state, pid); }),
-                ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
-                    .svg(menu_icons::kInspector)
-                    .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }),
-                ktui::MenuFlyoutItem(KTMT("Open file location"))
-                    .svg(menu_icons::kFolderOpen)
-                    .disabled(ppath.empty())
-                    .on_click([ppath]() { notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath)); }),
-                ktui::MenuFlyoutItem(KTMT("Go to service"))
-                    .svg(menu_icons::kGoTo)
-                    .on_click([&state, pid]() {
-                        state.pending_select_service_pid = pid;
-                        state.nav_selected.set("services");
-                    }),
-                ktui::MenuFlyoutItem(KTMT("Properties"))
-                    .svg(menu_icons::kInfo)
-                    .disabled(ppath.empty())
-                    .on_click([ppath]() {
-                        notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
-                    }),
-                ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem(KTMT("Set priority"))
-                    .svg(menu_icons::kPriority)
-                    .sub_items({
-                        make_prio_item(KTMT("Realtime"), ktm::ProcessPriority::Realtime),
-                        make_prio_item(KTMT("High"), ktm::ProcessPriority::High),
-                        make_prio_item(KTMT("Above normal"), ktm::ProcessPriority::AboveNormal),
-                        make_prio_item(KTMT("Normal"), ktm::ProcessPriority::Normal),
-                        make_prio_item(KTMT("Below normal"), ktm::ProcessPriority::BelowNormal),
-                        make_prio_item(KTMT("Low"), ktm::ProcessPriority::Idle)
-                    }),
-                ktui::MenuFlyoutItem(KTMT("Set affinity"))
-                    .svg(menu_icons::kChip)
-                    .on_click([&state, pid, pname]() { show_set_affinity_dialog(state, pid, pname); }),
-                ktui::MenuFlyoutItem(KTMT("Efficiency mode"))
-                    .is_checkable(true)
-                    .checked(is_eff)
-                    .on_click([pid, is_eff]() {
-                        notify_status(KTMT("Efficiency mode"), ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
-                    }),
-                ktui::MenuFlyoutItem(KTMT("UAC virtualization"))
-                    .is_checkable(true)
-                    .checked(is_uac)
-                    .on_click([pid, is_uac]() {
-                        notify_status(KTMT("UAC virtualization"), ktm::ProcessController::set_uac_virtualization(pid, !is_uac));
-                    }),
-                ktui::MenuFlyoutItem::separator(),
-                ktui::MenuFlyoutItem(KTMT("Analyze wait chain"))
-                    .svg(menu_icons::kWaitChain)
-                    .on_click([pid, pname]() { show_wait_chain_dialog(pid, pname); }),
-                ktui::MenuFlyoutItem(KTMT("Create dump file"))
-                    .svg(menu_icons::kDump)
-                    .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }),
-                ktui::MenuFlyoutItem(KTMT("File lock inspector..."))
-                    .svg(menu_icons::kLock)
-                    .on_click([&state]() { show_file_lock_inspector_flow(state); })
-            };
+            std::vector<ktui::MenuFlyoutItem> items;
+            append_proc_terminate_items(items, pid);
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Suspend"))
+                .svg(menu_icons::kPause)
+                .on_click([pid]() {
+                    notify_status(KTMT("Suspend process"), ktm::ProcessController::suspend_process(pid));
+                }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Resume"))
+                .svg(menu_icons::kPlay)
+                .on_click([pid]() {
+                    notify_status(KTMT("Resume process"), ktm::ProcessController::resume_process(pid));
+                }));
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            append_proc_inspect_items(items, state, pid);
+            items.push_back(make_proc_open_location_item(ppath));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Go to service"))
+                .svg(menu_icons::kGoTo)
+                .on_click([&state, pid]() {
+                    state.pending_select_service_pid = pid;
+                    state.nav_selected.set("services");
+                }));
+            items.push_back(make_proc_properties_item(ppath));
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Set priority"))
+                .svg(menu_icons::kPriority)
+                .sub_items({
+                    make_prio_item(KTMT("Realtime"), ktm::ProcessPriority::Realtime),
+                    make_prio_item(KTMT("High"), ktm::ProcessPriority::High),
+                    make_prio_item(KTMT("Above normal"), ktm::ProcessPriority::AboveNormal),
+                    make_prio_item(KTMT("Normal"), ktm::ProcessPriority::Normal),
+                    make_prio_item(KTMT("Below normal"), ktm::ProcessPriority::BelowNormal),
+                    make_prio_item(KTMT("Low"), ktm::ProcessPriority::Idle)
+                }));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Set affinity"))
+                .svg(menu_icons::kChip)
+                .on_click([&state, pid, pname]() { show_set_affinity_dialog(state, pid, pname); }));
+            items.push_back(make_proc_efficiency_item(pid, is_eff));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("UAC virtualization"))
+                .is_checkable(true)
+                .checked(is_uac)
+                .on_click([pid, is_uac]() {
+                    notify_status(KTMT("UAC virtualization"), ktm::ProcessController::set_uac_virtualization(pid, !is_uac));
+                }));
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Analyze wait chain"))
+                .svg(menu_icons::kWaitChain)
+                .on_click([pid, pname]() { show_wait_chain_dialog(pid, pname); }));
+            append_proc_dump_lock_items(items, state, pid, pname, KTMT("Create dump file"));
+            return items;
         })
         .bind(state.rev, [&state](ktui::RenderDataGrid& n, uint64_t) {
             update_details_grid(state, n, true);

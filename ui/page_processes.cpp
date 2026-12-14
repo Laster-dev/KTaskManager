@@ -1203,19 +1203,17 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                         }));
             }
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Select columns..."))
-                .svg(menu_icons::kColumns)
-                .on_click([&state]() { show_select_proc_columns_dialog(state); }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Restore default columns"))
-                .svg(menu_icons::kRestart)
-                .on_click([&state]() {
+            append_column_header_menu_actions(
+                items,
+                [&state]() { show_select_proc_columns_dialog(state); },
+                [&state]() {
                     state.proc_visible_cols.clear();
                     state.proc_col_widths.clear();
                     ensure_proc_cols_init(state);
                     ++state.proc_cols_rev;
                     state.rev.set(state.rev.get() + 1);
                     save_ui_config(state);
-                }));
+                });
             return items;
         })
         .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
@@ -1265,16 +1263,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             uint64_t hwnd = (proc && !proc->windows.empty()) ? proc->windows.front().hwnd : 0;
 
             std::vector<ktui::MenuFlyoutItem> items;
-            items.push_back(ktui::MenuFlyoutItem(KTMT("End task"))
-                .svg(menu_icons::kEndTask)
-                .on_click([pid]() {
-                    notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
-                }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("End process tree"))
-                .svg(menu_icons::kProcessTree)
-                .on_click([pid]() {
-                    notify_status(KTMT("End process tree"), ktm::ProcessController::terminate_process_tree(pid));
-                }));
+            append_proc_terminate_items(items, pid);
             items.push_back(ktui::MenuFlyoutItem(KTMT("Restart"))
                 .svg(menu_icons::kRestart)
                 .on_click([pid]() {
@@ -1283,48 +1272,28 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                 }));
 
             if (hwnd != 0) {
+                auto win_item = [hwnd](const char* label, const char* icon, const char* status_title,
+                                       ktm::Status (*fn)(uint64_t)) {
+                    return ktui::MenuFlyoutItem(label).svg(icon).on_click([hwnd, status_title, fn]() {
+                        notify_status(status_title, fn(hwnd));
+                    });
+                };
                 items.push_back(ktui::MenuFlyoutItem::separator());
                 items.push_back(ktui::MenuFlyoutItem(KTMT("Switch to"))
                     .svg(menu_icons::kWindowSwitch)
                     .sub_items({
-                        ktui::MenuFlyoutItem(KTMT("Switch to"))
-                            .svg(menu_icons::kWindowSwitch)
-                            .on_click([hwnd]() {
-                                notify_status(KTMT("Switch to window"), ktm::ProcessController::switch_to_window(hwnd));
-                            }),
-                        ktui::MenuFlyoutItem(KTMT("Bring to front"))
-                            .svg(menu_icons::kBringFront)
-                            .on_click([hwnd]() {
-                                notify_status(KTMT("Bring to front"), ktm::ProcessController::bring_to_front(hwnd));
-                            }),
+                        win_item(KTMT("Switch to"), menu_icons::kWindowSwitch, KTMT("Switch to window"), ktm::ProcessController::switch_to_window),
+                        win_item(KTMT("Bring to front"), menu_icons::kBringFront, KTMT("Bring to front"), ktm::ProcessController::bring_to_front),
                         ktui::MenuFlyoutItem::separator(),
-                        ktui::MenuFlyoutItem(KTMT("Minimize"))
-                            .svg(menu_icons::kMinimize)
-                            .on_click([hwnd]() {
-                                notify_status(KTMT("Minimize window"), ktm::ProcessController::minimize_window(hwnd));
-                            }),
-                        ktui::MenuFlyoutItem(KTMT("Maximize"))
-                            .svg(menu_icons::kMaximize)
-                            .on_click([hwnd]() {
-                                notify_status(KTMT("Maximize window"), ktm::ProcessController::maximize_window(hwnd));
-                            }),
+                        win_item(KTMT("Minimize"), menu_icons::kMinimize, KTMT("Minimize window"), ktm::ProcessController::minimize_window),
+                        win_item(KTMT("Maximize"), menu_icons::kMaximize, KTMT("Maximize window"), ktm::ProcessController::maximize_window),
                         ktui::MenuFlyoutItem::separator(),
-                        ktui::MenuFlyoutItem(KTMT("Close"))
-                            .svg(menu_icons::kClose)
-                            .on_click([hwnd]() {
-                                notify_status(KTMT("Close window"), ktm::ProcessController::close_window(hwnd));
-                            })
+                        win_item(KTMT("Close"), menu_icons::kClose, KTMT("Close window"), ktm::ProcessController::close_window)
                     }));
             }
 
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(ktui::MenuFlyoutItem(
-                    is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
-                .svg(menu_icons::kChart)
-                .on_click([&state, pid]() { start_monitoring_process(state, pid); }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
-                .svg(menu_icons::kInspector)
-                .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));
+            append_proc_inspect_items(items, state, pid);
             items.push_back(ktui::MenuFlyoutItem(KTMT("Go to details"))
                 .svg(menu_icons::kGoTo)
                 .on_click([&state, pid]() {
@@ -1332,37 +1301,17 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                     state.pending_select_detail_pid = pid;
                     state.nav_selected.set("details");
                 }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Efficiency mode"))
-                .is_checkable(true)
-                .checked(is_eff)
-                .on_click([pid, is_eff]() {
-                    notify_status(KTMT("Efficiency mode"), ktm::ProcessController::set_efficiency_mode(pid, !is_eff));
-                }));
+            items.push_back(make_proc_efficiency_item(pid, is_eff));
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Open file location"))
-                .svg(menu_icons::kFolderOpen)
-                .disabled(ppath.empty())
-                .on_click([ppath]() {
-                    notify_status(KTMT("Open file location"), ktm::ProcessController::open_file_location(ppath));
-                }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Properties"))
-                .svg(menu_icons::kInfo)
-                .disabled(ppath.empty())
-                .on_click([ppath]() {
-                    notify_status(KTMT("Properties"), ktm::ProcessController::show_file_properties(ppath));
-                }));
+            items.push_back(make_proc_open_location_item(ppath));
+            items.push_back(make_proc_properties_item(ppath));
             items.push_back(ktui::MenuFlyoutItem(KTMT("Search online"))
                 .svg(menu_icons::kSearch)
                 .on_click([pname]() {
                     ktm::SystemController::search_online(pname);
                 }));
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Create memory dump"))
-                .svg(menu_icons::kDump)
-                .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("File lock inspector..."))
-                .svg(menu_icons::kLock)
-                .on_click([&state]() { show_file_lock_inspector_flow(state); }));
+            append_proc_dump_lock_items(items, state, pid, pname, KTMT("Create memory dump"));
             {
                 std::string lp = pname;
                 for (char& ch : lp) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
