@@ -367,6 +367,15 @@ void show_create_dump_flow(uint32_t pid, const std::string& proc_name);
 void show_process_inspector_dialog(UiAppState& state, uint32_t pid);
 void show_quick_search_overlay(UiAppState& state);
 void show_file_lock_inspector_flow(UiAppState& state);
+void show_select_columns_modal(
+    UiAppState& state,
+    const std::string& title,
+    const std::string& description,
+    std::vector<std::string> col_titles,
+    std::vector<bool>& target_visible_cols,
+    uint64_t& cols_rev,
+    std::function<void()> ensure_init,
+    std::function<void()> reset_defaults);
 void run_file_lock_check(UiAppState& state, const std::string& path);
 void notify_status(const std::string& title, const ktm::Status& st);
 void relaunch_self(UiAppState& state);

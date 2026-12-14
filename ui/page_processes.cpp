@@ -1021,51 +1021,24 @@ std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
 }
 
 void show_select_proc_columns_dialog(UiAppState& state) {
-    if (!state.window) return;
     ensure_proc_cols_init(state);
-
-    auto draft = std::make_shared<std::vector<bool>>(state.proc_visible_cols);
-    std::vector<ktui::WidgetPtr> checks;
-    checks.reserve(kProcColCount - 1);
-    for (size_t i = 1; i < kProcColCount; ++i) {
-        checks.push_back(
-            ktui::Checkbox(KTMT(kProcCols[i].title))
-                .checked((*draft)[i])
-                .on_change([draft, i](bool on) {
-                    (*draft)[i] = on;
-                })
-        );
+    std::vector<std::string> titles;
+    titles.reserve(kProcColCount);
+    for (size_t i = 0; i < kProcColCount; ++i) {
+        titles.push_back(KTMT(kProcCols[i].title));
     }
-
-    ktui::WidgetPtr body = ktui::ScrollView {
-        ktui::VStack(std::move(checks))
-            .align_items(ktui::AlignItems::Stretch)
-            .spacing(8.0f)
-    }.max_height(320.0f).reserve_scrollbar_space(true);
-
-    ktui::ContentDialog(KTMT("Select columns (Processes)"))
-        .content(KTMT("Choose the columns to show on the Processes page."))
-        .content_widget(std::move(body))
-        .primary_button(KTMT("OK"))
-        .secondary_button(KTMT("Restore defaults"))
-        .close_button(KTMT("Cancel"))
-        .width(360.0f)
-        .on_result([&state, draft](ktui::ContentDialogResult res) {
-            if (res == ktui::ContentDialogResult::Primary) {
-                state.proc_visible_cols = *draft;
-                state.proc_visible_cols[0] = true;
-                ++state.proc_cols_rev;
-                state.rev.set(state.rev.get() + 1);
-                save_ui_config(state);
-            } else if (res == ktui::ContentDialogResult::Secondary) {
-                state.proc_visible_cols.clear();
-                ensure_proc_cols_init(state);
-                ++state.proc_cols_rev;
-                state.rev.set(state.rev.get() + 1);
-                save_ui_config(state);
-            }
-        })
-        .show();
+    show_select_columns_modal(
+        state,
+        KTMT("Select columns (Processes)"),
+        KTMT("Choose the columns to show on the Processes page."),
+        std::move(titles),
+        state.proc_visible_cols,
+        state.proc_cols_rev,
+        [&state]() { ensure_proc_cols_init(state); },
+        [&state]() {
+            state.proc_visible_cols.clear();
+            ensure_proc_cols_init(state);
+        });
 }
 
 void sync_proc_layout_from_grid(UiAppState& state, ktui::RenderDataGrid& grid, const std::vector<size_t>& active_cols) {

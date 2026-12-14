@@ -119,8 +119,21 @@ set_source_files_properties(
     PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS};${KTM_I18N_TABLES}"
 )
 
-target_include_directories(ktm_core PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/core/include
+# Generate wsl_agent_bin.hpp at configure time from tools/wsl_agent/ktm_wsl_agent.gz
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tools/wsl_agent/ktm_wsl_agent.gz" _KTM_WSL_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _KTM_WSL_BYTES "${_KTM_WSL_HEX}")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/wsl_agent_bin.hpp"
+    "#pragma once\n#include <cstddef>\n#include <cstdint>\nnamespace ktm {\n"
+    "inline constexpr int kWslAgentProtoVersion = 2;\n"
+    "inline constexpr const char* kWslAgentTag = \"v2_653d87f7\";\n"
+    "alignas(8) inline constexpr uint8_t kWslAgentElfGz[] = {\n${_KTM_WSL_BYTES}\n};\n"
+    "inline constexpr size_t kWslAgentElfGzSize = sizeof(kWslAgentElfGz);\n}\n"
+)
+
+target_include_directories(ktm_core
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core/include
+    PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
 
 target_compile_definitions(ktm_core PUBLIC

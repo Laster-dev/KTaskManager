@@ -136,16 +136,13 @@ std::unordered_map<std::string, GpuRegistryInfo> query_gpu_driver_info() {
         std::swprintf(sub, 16, L"%04u", i);
         win::UniqueRegKey k;
         if (::RegOpenKeyExW(root.get(), sub, 0, KEY_READ, k.put()) != ERROR_SUCCESS) continue;
-        wchar_t desc[256]{};
-        DWORD dsz = sizeof(desc);
-        DWORD type = 0;
-        if (::RegQueryValueExW(k.get(), L"DriverDesc", nullptr, &type, reinterpret_cast<LPBYTE>(desc), &dsz) != ERROR_SUCCESS) {
+        std::wstring desc;
+        if (!win::query_reg_wstring(k.get(), L"DriverDesc", desc)) {
             continue;
         }
         GpuRegistryInfo info;
-        wchar_t dt[64]{};
-        DWORD dtsz = sizeof(dt);
-        if (::RegQueryValueExW(k.get(), L"DriverDate", nullptr, &type, reinterpret_cast<LPBYTE>(dt), &dtsz) == ERROR_SUCCESS) {
+        std::wstring dt;
+        if (win::query_reg_wstring(k.get(), L"DriverDate", dt)) {
             std::string ds = win::wide_to_utf8(dt);
             int mm = 0, dd = 0, yyyy = 0;
             if (std::sscanf(ds.c_str(), "%d-%d-%d", &mm, &dd, &yyyy) == 3 && yyyy > 1990) {
@@ -155,9 +152,8 @@ std::unordered_map<std::string, GpuRegistryInfo> query_gpu_driver_info() {
             }
             info.driver_date = std::move(ds);
         }
-        wchar_t dv[64]{};
-        DWORD dvsz = sizeof(dv);
-        if (::RegQueryValueExW(k.get(), L"DriverVersion", nullptr, &type, reinterpret_cast<LPBYTE>(dv), &dvsz) == ERROR_SUCCESS) {
+        std::wstring dv;
+        if (win::query_reg_wstring(k.get(), L"DriverVersion", dv)) {
             info.driver_version = win::wide_to_utf8(dv);
         }
         out[win::to_lower_ascii(win::wide_to_utf8(desc))] = std::move(info);
@@ -591,19 +587,9 @@ std::unordered_set<char> query_pagefile_drives() {
             0, KEY_READ, key.put()) != ERROR_SUCCESS) {
         return drives;
     }
-    wchar_t buf[1024]{};
-    DWORD bytes = sizeof(buf) - 2 * sizeof(wchar_t);
-    DWORD type = 0;
-    if (::RegQueryValueExW(key.get(), L"ExistingPageFiles", nullptr, &type,
-                           reinterpret_cast<LPBYTE>(buf), &bytes) == ERROR_SUCCESS &&
-        type == REG_MULTI_SZ) {
-        const std::size_t wlen = bytes / sizeof(wchar_t);
-        buf[wlen] = L'\0';
-        buf[wlen + 1] = L'\0';
-        const wchar_t* p = buf;
-        const wchar_t* end = buf + wlen;
-        while (p < end && *p != L'\0') {
-            std::wstring s(p);
+    std::vector<std::wstring> entries;
+    if (win::query_reg_multi_sz(key.get(), L"ExistingPageFiles", entries)) {
+        for (const auto& s : entries) {
             auto colon = s.find(L':');
             if (colon != std::wstring::npos && colon > 0) {
                 wchar_t letter = s[colon - 1];
@@ -612,7 +598,6 @@ std::unordered_set<char> query_pagefile_drives() {
                     drives.insert(static_cast<char>(letter));
                 }
             }
-            p += s.size() + 1;
         }
     }
     return drives;

@@ -1787,4 +1787,61 @@ void start_check_for_updates(const std::shared_ptr<UiAppState>& state, bool manu
     }).detach();
 }
 
+void show_select_columns_modal(
+    UiAppState& state,
+    const std::string& title,
+    const std::string& description,
+    std::vector<std::string> col_titles,
+    std::vector<bool>& target_visible_cols,
+    uint64_t& cols_rev,
+    std::function<void()> ensure_init,
+    std::function<void()> reset_defaults) {
+    if (!state.window) return;
+    ensure_init();
+
+    auto draft = std::make_shared<std::vector<bool>>(target_visible_cols);
+    std::vector<ktui::WidgetPtr> checks;
+    if (col_titles.size() > 1) {
+        checks.reserve(col_titles.size() - 1);
+    }
+    for (size_t i = 1; i < col_titles.size() && i < draft->size(); ++i) {
+        checks.push_back(
+            ktui::Checkbox(col_titles[i])
+                .checked((*draft)[i])
+                .on_change([draft, i](bool on) {
+                    (*draft)[i] = on;
+                })
+        );
+    }
+
+    ktui::WidgetPtr body = ktui::ScrollView {
+        ktui::VStack(std::move(checks))
+            .align_items(ktui::AlignItems::Stretch)
+            .spacing(8.0f)
+    }.max_height(320.0f).reserve_scrollbar_space(true);
+
+    ktui::ContentDialog(title)
+        .content(description)
+        .content_widget(std::move(body))
+        .primary_button(KTMT("OK"))
+        .secondary_button(KTMT("Restore defaults"))
+        .close_button(KTMT("Cancel"))
+        .width(360.0f)
+        .on_result([&state, draft, &target_visible_cols, &cols_rev, reset_defaults](ktui::ContentDialogResult res) {
+            if (res == ktui::ContentDialogResult::Primary) {
+                target_visible_cols = *draft;
+                if (!target_visible_cols.empty()) target_visible_cols[0] = true;
+                ++cols_rev;
+                state.rev.set(state.rev.get() + 1);
+                save_ui_config(state);
+            } else if (res == ktui::ContentDialogResult::Secondary) {
+                reset_defaults();
+                ++cols_rev;
+                state.rev.set(state.rev.get() + 1);
+                save_ui_config(state);
+            }
+        })
+        .show();
+}
+
 } // namespace ktm::ui

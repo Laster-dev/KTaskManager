@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -148,5 +149,12 @@ struct FileVersionStrings {
 
 FileVersionStrings query_file_version_strings(const std::wstring& path);
 std::string extract_filename(const std::string& path);
+
+bool query_reg_wstring(HKEY key, const wchar_t* value_name, std::wstring& out, bool expand_env = false);
+bool read_reg_wstring(HKEY root, const wchar_t* subkey, const wchar_t* value_name,
+                      std::wstring& out, bool expand_env = false);
+bool query_reg_multi_sz(HKEY key, const wchar_t* value_name, std::vector<std::wstring>& out);
+bool query_reg_dword(HKEY key, const wchar_t* value_name, DWORD& out) noexcept;
+bool read_reg_dword(HKEY root, const wchar_t* subkey, const wchar_t* value_name, DWORD& out) noexcept;
 
 } // namespace ktm::win

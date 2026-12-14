@@ -442,29 +442,18 @@ void scan_installed_packages_into(std::unordered_map<std::string, AppHistoryEntr
             continue;
         }
 
-        wchar_t val[512]{};
-        DWORD val_bytes = sizeof(val) - sizeof(wchar_t);
-        DWORD type = 0;
         std::wstring root_dir;
-        if (::RegQueryValueExW(pkg_key.get(), L"PackageRootFolder", nullptr, &type,
-                               reinterpret_cast<LPBYTE>(val), &val_bytes) == ERROR_SUCCESS &&
-            type == REG_SZ) {
-            val[val_bytes / sizeof(wchar_t)] = L'\0';
-            root_dir = val;
-        }
+        win::query_reg_wstring(pkg_key.get(), L"PackageRootFolder", root_dir);
 
         // Check registry DisplayName first so manifest parsing can skip SHLoadIndirectString when already resolved
         std::string reg_disp_name;
-        val_bytes = sizeof(val) - sizeof(wchar_t);
-        if (::RegQueryValueExW(pkg_key.get(), L"DisplayName", nullptr, &type,
-                               reinterpret_cast<LPBYTE>(val), &val_bytes) == ERROR_SUCCESS &&
-            type == REG_SZ) {
-            val[val_bytes / sizeof(wchar_t)] = L'\0';
-            std::string resolved = resolve_indirect_string(val);
+        std::wstring wdisp;
+        if (win::query_reg_wstring(pkg_key.get(), L"DisplayName", wdisp)) {
+            std::string resolved = resolve_indirect_string(wdisp.c_str());
             if (!resolved.empty()) {
                 reg_disp_name = std::move(resolved);
             } else {
-                std::string disp = win::wide_to_utf8(val);
+                std::string disp = win::wide_to_utf8(wdisp);
                 if (!disp.empty() && disp[0] != '@' && disp.rfind("ms-resource:", 0) != 0) {
                     reg_disp_name = std::move(disp);
                 }

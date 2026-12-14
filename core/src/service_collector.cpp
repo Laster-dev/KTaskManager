@@ -22,21 +22,12 @@ ServiceState map_service_state(DWORD state) noexcept {
 }
 
 std::string query_svchost_group(const std::wstring& service_name) {
-    std::wstring subkey = L"SYSTEM\\CurrentControlSet\\Services\\" + service_name;
-    win::UniqueRegKey key;
-    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
+    std::wstring wimg;
+    if (!win::read_reg_wstring(HKEY_LOCAL_MACHINE, (L"SYSTEM\\CurrentControlSet\\Services\\" + service_name).c_str(),
+                               L"ImagePath", wimg)) {
         return {};
     }
-    wchar_t buf[512]{};
-    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
-    DWORD type = 0;
-    if (::RegQueryValueExW(key.get(), L"ImagePath", nullptr, &type,
-                           reinterpret_cast<LPBYTE>(buf), &bytes) != ERROR_SUCCESS ||
-        (type != REG_SZ && type != REG_EXPAND_SZ)) {
-        return {};
-    }
-    buf[bytes / sizeof(wchar_t)] = L'\0';
-    std::string img = win::wide_to_utf8(buf);
+    std::string img = win::wide_to_utf8(wimg);
     std::string lower = win::to_lower_ascii(img);
     if (lower.find("svchost.exe") == std::string::npos) {
         return {};

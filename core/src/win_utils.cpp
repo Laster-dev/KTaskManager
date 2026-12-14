@@ -316,4 +316,128 @@ int compare_strings_native(const std::string& a, const std::string& b) noexcept 
     return (la < lb) ? -1 : ((la > lb) ? 1 : 0);
 }
 
+bool query_reg_wstring(HKEY key, const wchar_t* value_name, std::wstring& out, bool expand_env) {
+    out.clear();
+    if (!key) return false;
+    wchar_t stack_buf[1024]{};
+    DWORD bytes = sizeof(stack_buf) - sizeof(wchar_t);
+    DWORD type = 0;
+    LONG rc = ::RegQueryValueExW(key, value_name, nullptr, &type,
+                                 reinterpret_cast<LPBYTE>(stack_buf), &bytes);
+    if (rc == ERROR_MORE_DATA && bytes > 0 && bytes <= 1024 * 1024) {
+        std::wstring heap_buf(bytes / sizeof(wchar_t) + 2, L'\0');
+        DWORD hbytes = static_cast<DWORD>(heap_buf.size() * sizeof(wchar_t) - sizeof(wchar_t));
+        rc = ::RegQueryValueExW(key, value_name, nullptr, &type,
+                                reinterpret_cast<LPBYTE>(heap_buf.data()), &hbytes);
+        if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
+            return false;
+        }
+        const size_t wlen = hbytes / sizeof(wchar_t);
+        size_t actual = 0;
+        while (actual < wlen && heap_buf[actual] != L'\0') ++actual;
+        heap_buf.resize(actual);
+        if (expand_env && type == REG_EXPAND_SZ && !heap_buf.empty()) {
+            DWORD need = ::ExpandEnvironmentStringsW(heap_buf.c_str(), nullptr, 0);
+            if (need > 0 && need <= 32768) {
+                std::wstring exp(need, L'\0');
+                DWORD written = ::ExpandEnvironmentStringsW(heap_buf.c_str(), exp.data(), need);
+                if (written > 0 && written <= need) {
+                    while (!exp.empty() && exp.back() == L'\0') exp.pop_back();
+                    out = std::move(exp);
+                    return true;
+                }
+            }
+        }
+        out = std::move(heap_buf);
+        return true;
+    }
+    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
+        return false;
+    }
+    const size_t wlen = bytes / sizeof(wchar_t);
+    size_t actual = 0;
+    while (actual < wlen && stack_buf[actual] != L'\0') ++actual;
+    stack_buf[actual] = L'\0';
+    if (expand_env && type == REG_EXPAND_SZ && actual > 0) {
+        wchar_t exp_buf[1024]{};
+        DWORD need = ::ExpandEnvironmentStringsW(stack_buf, exp_buf, 1024);
+        if (need > 0 && need <= 1024) {
+            out.assign(exp_buf);
+            return true;
+        }
+        if (need > 1024 && need <= 32768) {
+            std::wstring exp(need, L'\0');
+            DWORD written = ::ExpandEnvironmentStringsW(stack_buf, exp.data(), need);
+            if (written > 0 && written <= need) {
+                while (!exp.empty() && exp.back() == L'\0') exp.pop_back();
+                out = std::move(exp);
+                return true;
+            }
+        }
+    }
+    out.assign(stack_buf, actual);
+    return true;
+}
+
+bool read_reg_wstring(HKEY root, const wchar_t* subkey, const wchar_t* value_name,
+                      std::wstring& out, bool expand_env) {
+    out.clear();
+    UniqueRegKey key;
+    if (::RegOpenKeyExW(root, subkey, 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
+        return false;
+    }
+    return query_reg_wstring(key.get(), value_name, out, expand_env);
+}
+
+bool query_reg_multi_sz(HKEY key, const wchar_t* value_name, std::vector<std::wstring>& out) {
+    out.clear();
+    if (!key) return false;
+    DWORD bytes = 0;
+    DWORD type = 0;
+    if (::RegQueryValueExW(key, value_name, nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS ||
+        type != REG_MULTI_SZ || bytes < sizeof(wchar_t) || bytes > 1024 * 1024) {
+        return false;
+    }
+    std::vector<wchar_t> buf(bytes / sizeof(wchar_t) + 2, L'\0');
+    DWORD rd = bytes;
+    if (::RegQueryValueExW(key, value_name, nullptr, &type,
+                           reinterpret_cast<LPBYTE>(buf.data()), &rd) != ERROR_SUCCESS ||
+        type != REG_MULTI_SZ) {
+        return false;
+    }
+    const size_t wlen = rd / sizeof(wchar_t);
+    buf[wlen] = L'\0';
+    buf[wlen + 1] = L'\0';
+    const wchar_t* cur = buf.data();
+    const wchar_t* end = buf.data() + wlen;
+    while (cur < end && *cur != L'\0') {
+        std::wstring item(cur);
+        cur += item.size() + 1;
+        out.push_back(std::move(item));
+    }
+    return true;
+}
+
+bool query_reg_dword(HKEY key, const wchar_t* value_name, DWORD& out) noexcept {
+    if (!key) return false;
+    DWORD val = 0;
+    DWORD bytes = sizeof(val);
+    DWORD type = 0;
+    if (::RegQueryValueExW(key, value_name, nullptr, &type,
+                           reinterpret_cast<LPBYTE>(&val), &bytes) != ERROR_SUCCESS ||
+        type != REG_DWORD || bytes != sizeof(DWORD)) {
+        return false;
+    }
+    out = val;
+    return true;
+}
+
+bool read_reg_dword(HKEY root, const wchar_t* subkey, const wchar_t* value_name, DWORD& out) noexcept {
+    UniqueRegKey key;
+    if (::RegOpenKeyExW(root, subkey, 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
+        return false;
+    }
+    return query_reg_dword(key.get(), value_name, out);
+}
+
 } // namespace ktm::win

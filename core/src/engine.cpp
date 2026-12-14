@@ -69,21 +69,13 @@ struct TaskManagerEngine::Impl {
     uint64_t sru_creation_ft = 0;
 
     static uint32_t query_last_bios_time_ms() noexcept {
-        win::UniqueRegKey key;
-        if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                            L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
-                            0, KEY_READ, key.put()) != ERROR_SUCCESS) {
-            return 0;
-        }
         DWORD val = 0;
-        DWORD sz = sizeof(val);
-        DWORD type = 0;
-        if (::RegQueryValueExW(key.get(), L"FwPOSTTime", nullptr, &type,
-                               reinterpret_cast<LPBYTE>(&val), &sz) == ERROR_SUCCESS &&
-            type == REG_DWORD) {
-            return static_cast<uint32_t>(val);
-        }
-        return 0;
+        return win::read_reg_dword(
+                   HKEY_LOCAL_MACHINE,
+                   L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
+                   L"FwPOSTTime", val)
+                   ? static_cast<uint32_t>(val)
+                   : 0;
     }
 
     static uint64_t query_srudb_creation_ft() noexcept {

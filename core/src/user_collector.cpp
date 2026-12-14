@@ -77,26 +77,12 @@ const wchar_t* const kAccountPictureKey =
 std::string query_account_picture(const std::string& sid, const wchar_t* value_name) {
     if (sid.empty()) return {};
     const std::wstring subkey = std::wstring(kAccountPictureKey) + L"\\" + win::utf8_to_wide(sid);
-    HKEY key = nullptr;
-    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS || !key) {
-        return {};
+    std::wstring path;
+    if (win::read_reg_wstring(HKEY_LOCAL_MACHINE, subkey.c_str(), value_name, path, true) &&
+        !path.empty() && ::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return win::wide_to_utf8(path);
     }
-    wchar_t buf[1024]{};
-    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
-    DWORD type = 0;
-    std::string out;
-    if (::RegQueryValueExW(key, value_name, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &bytes) == ERROR_SUCCESS &&
-        (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
-        buf[bytes / sizeof(wchar_t)] = L'\0';
-        wchar_t expanded[1024]{};
-        DWORD n = ::ExpandEnvironmentStringsW(buf, expanded, 1024);
-        const wchar_t* path = (n > 0 && n <= 1024) ? expanded : buf;
-        if (::GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
-            out = win::wide_to_utf8(path);
-        }
-    }
-    ::RegCloseKey(key);
-    return out;
+    return {};
 }
 
 std::string resolve_avatar_path(const std::string& sid) {
