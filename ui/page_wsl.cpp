@@ -528,12 +528,23 @@ ktui::WidgetPtr build_wsl_page(UiAppState& state, const std::string& distro_name
             if (pid == 0) return;
             if (expanded) state.wsl_collapsed_pids.erase(pid);
             else state.wsl_collapsed_pids.insert(pid);
-            state.wsl_rev.set(state.wsl_rev.get() + 1);
         })
         .context_menu_builder([&state, distro_name](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {
             uint32_t pid = 0;
-            if (ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.wsl_visible_pids.size()) {
+            bool resolved = false;
+            if (ev.grid && ev.orig_row >= 0 &&
+                static_cast<size_t>(ev.orig_row) < ev.grid->row_visuals().size()) {
+                const std::string& rid = ev.grid->row_visuals()[static_cast<size_t>(ev.orig_row)].row_id;
+                if (rid.rfind("wsl:", 0) == 0) {
+                    pid = static_cast<uint32_t>(std::strtoul(rid.c_str() + 4, nullptr, 10));
+                    resolved = true;
+                }
+            }
+            if (!resolved && ev.vis_row >= 0 && static_cast<size_t>(ev.vis_row) < state.wsl_visible_pids.size()) {
                 pid = state.wsl_visible_pids[static_cast<size_t>(ev.vis_row)];
+                resolved = true;
+            }
+            if (resolved) {
                 state.selected_wsl_pid.set(pid);
             } else {
                 pid = state.selected_wsl_pid.get();

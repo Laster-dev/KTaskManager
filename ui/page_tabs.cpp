@@ -757,7 +757,6 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                     uint32_t sid = static_cast<uint32_t>(std::strtoul(row_id.c_str() + 4, nullptr, 10));
                     if (expanded) state.collapsed_users.erase(sid);
                     else state.collapsed_users.insert(sid);
-                    state.rev.set(state.rev.get() + 1);
                 }
             })
             .context_menu_builder([&state](const ktui::DataGridContextMenuEvent& ev) -> std::vector<ktui::MenuFlyoutItem> {

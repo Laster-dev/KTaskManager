@@ -1161,6 +1161,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
     ensure_proc_cols_init(state);
     state.proc_applied_cols_rev = state.proc_cols_rev;
 
+    auto grid_ptr = std::make_shared<ktui::RenderDataGrid*>(nullptr);
     auto grid = ktui::DataGrid()
         .multi_select(false)
         .reserve_scrollbar_space(true)
@@ -1169,7 +1170,31 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
         .tabular_nums(true)
         .show_border(false)
         .style(RealIconDataGridStyle(state.proc_row_icons))
-        .on_row_selected([&state](size_t idx) {
+        .on_row_selected([&state, grid_ptr](size_t idx) {
+            if (auto* g = *grid_ptr; g && idx < g->row_visuals().size()) {
+                const std::string& rid = g->row_visuals()[idx].row_id;
+                if (rid.rfind("cat:", 0) == 0) {
+                    state.selected_proc_pid.set(0);
+                    return;
+                }
+                if (rid.rfind("pid:", 0) == 0 || rid.rfind("win:", 0) == 0 || rid.rfind("svc:", 0) == 0) {
+                    state.selected_proc_pid.set(static_cast<uint32_t>(std::strtoul(rid.c_str() + 4, nullptr, 10)));
+                    return;
+                }
+                if (rid.rfind("tree:", 0) == 0) {
+                    state.selected_proc_pid.set(static_cast<uint32_t>(std::strtoul(rid.c_str() + 5, nullptr, 10)));
+                    return;
+                }
+                if (rid.rfind("grp:", 0) == 0 && state.snapshot) {
+                    const std::string gkey = rid.substr(4);
+                    for (const auto& grp : state.snapshot->process_groups) {
+                        if (grp.group_key == gkey) {
+                            state.selected_proc_pid.set(grp.primary_pid);
+                            return;
+                        }
+                    }
+                }
+            }
             if (idx < state.proc_row_pids.size()) {
                 state.selected_proc_pid.set(state.proc_row_pids[idx]);
             }
@@ -1187,8 +1212,6 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                 if (expanded) state.collapsed_tree_pids.erase(tpid);
                 else state.collapsed_tree_pids.insert(tpid);
             }
-            // Rebuild visible row -> PID mapping immediately so clicks/menus stay aligned even when paused.
-            state.rev.set(state.rev.get() + 1);
         })
         .header_context_menu_builder([&state](const ktui::DataGridHeaderContextMenuEvent&) -> std::vector<ktui::MenuFlyoutItem> {
             ensure_proc_cols_init(state);
@@ -1408,13 +1431,16 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                 }));
             return items;
         })
-        .bind(state.rev, [&state](ktui::RenderDataGrid& n, uint64_t) {
+        .bind(state.rev, [&state, grid_ptr](ktui::RenderDataGrid& n, uint64_t) {
+            *grid_ptr = &n;
             update_processes_grid(state, n, true);
         })
-        .bind(state.proc_view_mode, [&state](ktui::RenderDataGrid& n, int) {
+        .bind(state.proc_view_mode, [&state, grid_ptr](ktui::RenderDataGrid& n, int) {
+            *grid_ptr = &n;
             update_processes_grid(state, n, false);
         })
-        .bind(state.search_query, [&state](ktui::RenderDataGrid& n, const std::string&) {
+        .bind(state.search_query, [&state, grid_ptr](ktui::RenderDataGrid& n, const std::string&) {
+            *grid_ptr = &n;
             update_processes_grid(state, n, false);
         });
 
