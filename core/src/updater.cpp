@@ -44,20 +44,8 @@ struct UniqueWinHttp {
     HINTERNET get() const noexcept { return h; }
 };
 
-std::string trim_ascii(const std::string& s) {
-    size_t b = 0;
-    while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
-    size_t e = s.size();
-    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
-    return s.substr(b, e - b);
-}
-
-std::string to_lower_ascii(std::string s) {
-    for (char& c : s) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return s;
-}
+using win::trim_ascii;
+using win::to_lower_ascii;
 
 bool is_hex64(const std::string& s) noexcept {
     if (s.size() != 64) return false;

@@ -305,14 +305,7 @@ bool run_wsl_command(const std::wstring& args,
     return wait_rc != WAIT_TIMEOUT;
 }
 
-std::string trim_ascii(std::string s) {
-    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) {
-        s.pop_back();
-    }
-    size_t i = 0;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-    return s.substr(i);
-}
+using win::trim_ascii;
 
 std::string match_distro_prefix(const std::string& hint, const std::vector<WslDistroInfo>& known) {
     if (hint.empty()) return {};

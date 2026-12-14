@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -132,6 +133,7 @@ std::string wide_to_utf8(const std::wstring& wstr);
 std::wstring utf8_to_wide(const std::string& str);
 
 std::string to_lower_ascii(std::string s);
+std::string trim_ascii(std::string_view s);
 int compare_strings_native(const std::string& a, const std::string& b) noexcept;
 std::string format_win32_error(DWORD err);
 ErrorCode map_win32_error(DWORD err) noexcept;

@@ -735,48 +735,6 @@ std::string format_adapter_ip(const SOCKET_ADDRESS& addr) {
     return {};
 }
 
-bool parse_gpu_pid_luid(const std::string& inst, uint32_t& pid, uint64_t& luid) {
-    pid = 0;
-    luid = 0;
-    auto pid_pos = inst.find("pid_");
-    if (pid_pos != std::string::npos) {
-        pid = static_cast<uint32_t>(std::strtoul(inst.c_str() + pid_pos + 4, nullptr, 10));
-    }
-    auto luid_pos = inst.find("luid_0x");
-    if (luid_pos != std::string::npos) {
-        const char* p = inst.c_str() + luid_pos + 7;
-        char* end1 = nullptr;
-        uint32_t high = static_cast<uint32_t>(std::strtoul(p, &end1, 16));
-        if (end1 && std::strncmp(end1, "_0x", 3) == 0) {
-            uint32_t low = static_cast<uint32_t>(std::strtoul(end1 + 3, nullptr, 16));
-            luid = (static_cast<uint64_t>(high) << 32) | static_cast<uint64_t>(low);
-        }
-    }
-    return pid > 0 || luid > 0;
-}
-
-bool parse_gpu_engine_instance(const std::string& inst, uint32_t& pid, uint64_t& luid, std::string& eng_type) {
-    eng_type.clear();
-    parse_gpu_pid_luid(inst, pid, luid);
-    auto eng_pos = inst.find("engtype_");
-    if (eng_pos != std::string::npos) {
-        eng_type = inst.substr(eng_pos + 8);
-        std::string low = win::to_lower_ascii(eng_type);
-        if (low == "3d") eng_type = "3D";
-        else if (low == "copy") eng_type = "Copy";
-        else if (low == "videodecode") eng_type = "Video Decode";
-        else if (low == "videoencode") eng_type = "Video Encode";
-        else if (low == "videoprocessing") eng_type = "Video Processing";
-        else if (low == "videocodec") eng_type = "Video Codec";
-        else if (low == "compute") eng_type = "Compute";
-        else if (low == "security") eng_type = "Security";
-        else if (low == "overlay") eng_type = "Overlay";
-        else if (low == "sceneassembly") eng_type = "Scene Assembly";
-        else if (low == "highpriority3d") eng_type = "High Priority 3D";
-    }
-    return !eng_type.empty();
-}
-
 struct WlanApiLoader {
     using OpenHandleFn = DWORD(WINAPI*)(DWORD, PVOID, PDWORD, PHANDLE);
     using CloseHandleFn = DWORD(WINAPI*)(HANDLE, PVOID);

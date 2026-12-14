@@ -22,13 +22,7 @@ namespace ktm {
 
 namespace {
 
-std::string trim_copy(const std::string& s) {
-    size_t b = 0;
-    while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
-    size_t e = s.size();
-    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
-    return s.substr(b, e - b);
-}
+inline std::string trim_copy(std::string_view s) { return win::trim_ascii(s); }
 
 std::string serialize_ints(const std::vector<int>& v) {
     std::string out;

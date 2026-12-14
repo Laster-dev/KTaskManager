@@ -11,15 +11,7 @@ namespace ktm {
 
 namespace {
 
-std::string to_lower_copy(const std::string& s) {
-    std::string out = s;
-    for (char& ch : out) {
-        if (ch >= 'A' && ch <= 'Z') {
-            ch = static_cast<char>(ch - 'A' + 'a');
-        }
-    }
-    return out;
-}
+inline std::string to_lower_copy(const std::string& s) { return win::to_lower_ascii(s); }
 
 bool contains_ci(const std::string& haystack, const std::string& needle_lower) {
     if (needle_lower.empty()) {

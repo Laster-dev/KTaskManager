@@ -2,6 +2,7 @@
 
 #include "ktm/controllers.hpp"
 #include "ktm/query.hpp"
+#include "ktm/win_utils.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -17,13 +18,8 @@ namespace ktm::mcp {
 
 namespace {
 
-std::string to_lower_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) {
-        out.push_back(static_cast<char>(std::tolower(c)));
-    }
-    return out;
+inline std::string to_lower_ascii(std::string_view s) {
+    return win::to_lower_ascii(std::string(s));
 }
 
 const char* error_code_str(ErrorCode c) noexcept {

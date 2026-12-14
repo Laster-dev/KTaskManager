@@ -423,15 +423,6 @@ ktui::MenuFlyoutItem make_update_speed_submenu(UiAppState& state) {
         });
 }
 
-float compute_stream_phase(const UiAppState& state) noexcept {
-    const int sp = state.update_speed_idx.get();
-    if (sp == 3) return 0.0f; // Paused
-    const float interval = (sp == 0) ? 0.5f : ((sp == 2) ? 2.0f : 1.0f);
-    const auto now = std::chrono::steady_clock::now();
-    const float elapsed = std::chrono::duration<float>(now - state.last_sample_time).count();
-    return std::clamp(elapsed / interval, 0.0f, 0.999f);
-}
-
 std::vector<float> pad_history_60(const ktm::RingBuffer<float, 60>& rb) {
     auto vals = rb.to_vector();
     for (float& v : vals) {
@@ -503,92 +494,6 @@ ktui::WidgetPtr make_time_axis_row() {
         ktui::Spacer(),
         ktui::Text("0").font_size(11.0f).color(muted).tabular_nums(true)
     }.align_items(ktui::AlignItems::Center);
-}
-
-// Sharp 0px-radius waveform box (used for sidebar 56x40 mini-graphs and CPU logical-processor grid)
-void draw_sharp_waveform(
-    ktui::PaintContext& ctx,
-    ktui::Rect box,
-    const std::vector<float>& vals,
-    float max_val,
-    uint32_t accent_rgb,
-    bool is_dark,
-    bool draw_grid,
-    const std::vector<float>* kernel_vals = nullptr) {
-    if (box.width() < 8.0f || box.height() < 8.0f) return;
-    if (max_val <= 0.0001f) max_val = 100.0f;
-
-    const ktui::Color bg = is_dark ? ktui::Color{0.085f, 0.09f, 0.10f, 0.90f}
-                                   : ktui::Color{1.0f, 1.0f, 1.0f, 0.95f};
-    const ktui::Color grid_c = is_dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.055f}
-                                       : ktui::Color{0.0f, 0.0f, 0.0f, 0.06f};
-    const ktui::Color border_c = color_hex(accent_rgb, is_dark ? 0.65f : 0.75f);
-    const ktui::Color fill_c = color_hex(accent_rgb, is_dark ? 0.22f : 0.16f);
-    const ktui::Color line_c = color_hex(accent_rgb, 0.95f);
-
-    ctx.draw_rect(box, bg, 0.0f, 0.0f);
-
-    if (draw_grid) {
-        constexpr int kCols = 6;
-        constexpr int kRows = 5;
-        for (int i = 1; i < kCols; ++i) {
-            float gx = box.min_x + box.width() * (static_cast<float>(i) / static_cast<float>(kCols));
-            ctx.draw_line(ktui::PointF{gx, box.min_y}, ktui::PointF{gx, box.max_y}, grid_c, 1.0f);
-        }
-        for (int j = 1; j < kRows; ++j) {
-            float gy = box.min_y + box.height() * (static_cast<float>(j) / static_cast<float>(kRows));
-            ctx.draw_line(ktui::PointF{box.min_x, gy}, ktui::PointF{box.max_x, gy}, grid_c, 1.0f);
-        }
-    }
-
-    const size_t n = vals.size();
-    if (n >= 2) {
-        const float dx = box.width() / static_cast<float>(n - 1);
-        auto pt_at = [&](size_t i) -> ktui::PointF {
-            float v = std::clamp(vals[i] / max_val, 0.0f, 1.0f);
-            return ktui::PointF{
-                box.min_x + static_cast<float>(i) * dx,
-                box.max_y - v * (box.height() - 2.0f) - 1.0f
-            };
-        };
-        for (size_t i = 0; i + 1 < n; ++i) {
-            ktui::PointF p0 = pt_at(i);
-            ktui::PointF p1 = pt_at(i + 1);
-            float mid_y = (p0.y + p1.y) * 0.5f;
-            float fh = std::max(0.0f, box.max_y - mid_y);
-            if (fh > 0.5f) {
-                ctx.draw_rect(ktui::Rect::from_xywh(p0.x, mid_y, std::max(1.0f, dx + 0.5f), fh), fill_c, 0.0f, 0.0f);
-            }
-        }
-        for (size_t i = 0; i + 1 < n; ++i) {
-            ctx.draw_line(pt_at(i), pt_at(i + 1), line_c, 1.15f);
-        }
-    }
-
-    if (kernel_vals && kernel_vals->size() >= 2) {
-        const size_t kn = kernel_vals->size();
-        const float kdx = box.width() / static_cast<float>(kn - 1);
-        const ktui::Color k_fill = color_hex(0xD83B01, is_dark ? 0.24f : 0.18f);
-        const ktui::Color k_line = color_hex(0xD83B01, 0.90f);
-        auto kpt = [&](size_t i) -> ktui::PointF {
-            float v = std::clamp((*kernel_vals)[i] / max_val, 0.0f, 1.0f);
-            return ktui::PointF{
-                box.min_x + static_cast<float>(i) * kdx,
-                box.max_y - v * (box.height() - 2.0f) - 1.0f
-            };
-        };
-        for (size_t i = 0; i + 1 < kn; ++i) {
-            ktui::PointF p0 = kpt(i), p1 = kpt(i + 1);
-            float mid_y = (p0.y + p1.y) * 0.5f;
-            float fh = std::max(0.0f, box.max_y - mid_y);
-            if (fh > 0.5f) {
-                ctx.draw_rect(ktui::Rect::from_xywh(p0.x, mid_y, std::max(1.0f, kdx + 0.5f), fh), k_fill, 0.0f, 0.0f);
-            }
-            ctx.draw_line(p0, p1, k_line, 1.0f);
-        }
-    }
-
-    ctx.draw_rect(box, border_c, 0.0f, 1.0f);
 }
 
 const ktm::GpuPerformance* current_gpu(const UiAppState& state) {

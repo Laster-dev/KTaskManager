@@ -55,13 +55,7 @@ constexpr ProcColMeta kProcCols[] = {
 
 constexpr size_t kProcColCount = sizeof(kProcCols) / sizeof(kProcCols[0]);
 
-std::string lower_copy(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
-}
+inline std::string lower_copy(const std::string& s) { return ktm::win::to_lower_ascii(s); }
 
 const char* category_label(ktm::ProcessCategory cat) noexcept {
     switch (cat) {
@@ -169,27 +163,6 @@ std::string extract_cmdline_flag(const std::string& cmdline, const char* flag_pr
         ++end;
     }
     return cmdline.substr(start, end - start);
-}
-
-std::string prettify_mojom_service(const std::string& raw_sub) {
-    if (raw_sub.empty()) return {};
-    const size_t dot = raw_sub.rfind('.');
-    const std::string tail = (dot != std::string::npos) ? raw_sub.substr(dot + 1) : raw_sub;
-    if (tail.empty()) return {};
-    std::string out;
-    out.reserve(tail.size() + 6);
-    for (size_t i = 0; i < tail.size(); ++i) {
-        const char ch = tail[i];
-        if (ch == '_') {
-            out.push_back(' ');
-            continue;
-        }
-        if (i > 0 && ch >= 'A' && ch <= 'Z' && tail[i - 1] >= 'a' && tail[i - 1] <= 'z') {
-            out.push_back(' ');
-        }
-        out.push_back(ch);
-    }
-    return out;
 }
 
 std::string format_child_process_name(
