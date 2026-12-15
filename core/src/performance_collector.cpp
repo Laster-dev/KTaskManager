@@ -279,12 +279,14 @@ void sample_battery_state(BatteryPerformance& bat, const std::wstring& cached_de
 // Dynamic WDDM D3DKMT API loader from gdi32.dll (zero DXGI, zero PDH, zero NVML!)
 struct D3dkmtApi {
     using EnumAdapters2Fn = NTSTATUS(APIENTRY*)(D3DKMT_ENUMADAPTERS2*);
+    using EnumAdapters3Fn = NTSTATUS(APIENTRY*)(D3DKMT_ENUMADAPTERS3*);
     using QueryStatsFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*);
     using OpenLuidFn = NTSTATUS(APIENTRY*)(D3DKMT_OPENADAPTERFROMLUID*);
     using QueryInfoFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYADAPTERINFO*);
     using CloseAdapterFn = NTSTATUS(APIENTRY*)(const D3DKMT_CLOSEADAPTER*);
 
     EnumAdapters2Fn enum_adapters2 = nullptr;
+    EnumAdapters3Fn enum_adapters3 = nullptr;
     QueryStatsFn query_stats = nullptr;
     OpenLuidFn open_luid = nullptr;
     QueryInfoFn query_info = nullptr;
@@ -295,13 +297,14 @@ struct D3dkmtApi {
         if (!gdi) gdi = ::LoadLibraryW(L"gdi32.dll");
         if (!gdi) return;
         enum_adapters2 = reinterpret_cast<EnumAdapters2Fn>(::GetProcAddress(gdi, "D3DKMTEnumAdapters2"));
+        enum_adapters3 = reinterpret_cast<EnumAdapters3Fn>(::GetProcAddress(gdi, "D3DKMTEnumAdapters3"));
         query_stats = reinterpret_cast<QueryStatsFn>(::GetProcAddress(gdi, "D3DKMTQueryStatistics"));
         open_luid = reinterpret_cast<OpenLuidFn>(::GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
         query_info = reinterpret_cast<QueryInfoFn>(::GetProcAddress(gdi, "D3DKMTQueryAdapterInfo"));
         close_adapter = reinterpret_cast<CloseAdapterFn>(::GetProcAddress(gdi, "D3DKMTCloseAdapter"));
     }
 
-    bool ready() const noexcept { return enum_adapters2 != nullptr && query_stats != nullptr && query_info != nullptr && close_adapter != nullptr; }
+    bool ready() const noexcept { return (enum_adapters3 != nullptr || enum_adapters2 != nullptr) && query_stats != nullptr && query_info != nullptr && close_adapter != nullptr; }
 };
 
 std::string map_dxgk_engine_name(DXGK_ENGINE_TYPE type, const wchar_t* friendly_name) {
@@ -1386,13 +1389,34 @@ struct PerformanceCollector::Impl {
             return;
         }
 
-        D3DKMT_ENUMADAPTERS2 ea{};
-        if (d3dkmt.enum_adapters2(&ea) != 0 || ea.NumAdapters == 0) {
-            return;
+        std::vector<D3DKMT_ADAPTERINFO> raw_adapters;
+        bool enumerated = false;
+        if (d3dkmt.enum_adapters3) {
+            D3DKMT_ENUMADAPTERS3 ea3{};
+            ea3.Filter.IncludeComputeOnly = 1;
+            if (d3dkmt.enum_adapters3(&ea3) == 0 && ea3.NumAdapters > 0) {
+                raw_adapters.resize(ea3.NumAdapters);
+                ea3.pAdapters = raw_adapters.data();
+                if (d3dkmt.enum_adapters3(&ea3) == 0) {
+                    raw_adapters.resize(ea3.NumAdapters);
+                    enumerated = true;
+                }
+            }
         }
-        std::vector<D3DKMT_ADAPTERINFO> raw_adapters(ea.NumAdapters);
-        ea.pAdapters = raw_adapters.data();
-        if (d3dkmt.enum_adapters2(&ea) != 0) {
+        if (!enumerated && d3dkmt.enum_adapters2) {
+            D3DKMT_ENUMADAPTERS2 ea{};
+            if (d3dkmt.enum_adapters2(&ea) != 0 || ea.NumAdapters == 0) {
+                return;
+            }
+            raw_adapters.resize(ea.NumAdapters);
+            ea.pAdapters = raw_adapters.data();
+            if (d3dkmt.enum_adapters2(&ea) != 0) {
+                return;
+            }
+            raw_adapters.resize(ea.NumAdapters);
+            enumerated = true;
+        }
+        if (!enumerated || raw_adapters.empty()) {
             return;
         }
 
@@ -1401,8 +1425,10 @@ struct PerformanceCollector::Impl {
 
         std::unordered_set<uint64_t> seen_luids;
         std::unordered_set<std::string> seen_names;
+        uint32_t gpu_idx_counter = 0;
+        uint32_t npu_idx_counter = 0;
 
-        for (ULONG i = 0; i < ea.NumAdapters; ++i) {
+        for (size_t i = 0; i < raw_adapters.size(); ++i) {
             const auto& a = raw_adapters[i];
             auto close_handle = [&]() {
                 if (a.hAdapter != 0) {
@@ -1417,9 +1443,17 @@ struct PerformanceCollector::Impl {
             qai.Type = KMTQAITYPE_ADAPTERTYPE;
             qai.pPrivateDriverData = &at;
             qai.PrivateDriverDataSize = sizeof(at);
-            if (d3dkmt.query_info(&qai) == 0 && (at.SoftwareDevice || !at.RenderSupported)) {
-                close_handle();
-                continue;
+            bool is_npu = false;
+            if (d3dkmt.query_info(&qai) == 0) {
+                if (at.SoftwareDevice) {
+                    close_handle();
+                    continue;
+                }
+                is_npu = (at.ComputeOnly != 0 && at.RenderSupported == 0);
+                if (!at.RenderSupported && !is_npu) {
+                    close_handle();
+                    continue;
+                }
             }
 
             D3DKMT_ADAPTERREGISTRYINFO reg{};
@@ -1449,15 +1483,16 @@ struct PerformanceCollector::Impl {
             CachedGpuAdapter entry;
             entry.raw_luid = a.AdapterLuid;
             entry.h_adapter = a.hAdapter;
-            entry.is_amd = (name_low.find("amd") != std::string::npos ||
-                            name_low.find("radeon") != std::string::npos ||
-                            name_low.find("ati ") != std::string::npos);
-            entry.is_intel_igpu = (name_low.find("intel") != std::string::npos &&
-                                   name_low.find("arc") == std::string::npos);
-            entry.state.index = static_cast<uint32_t>(gpu_adapters.size());
+            entry.is_amd = !is_npu && (name_low.find("amd") != std::string::npos ||
+                                       name_low.find("radeon") != std::string::npos ||
+                                       name_low.find("ati ") != std::string::npos);
+            entry.is_intel_igpu = !is_npu && (name_low.find("intel") != std::string::npos &&
+                                              name_low.find("arc") == std::string::npos);
+            entry.state.is_npu = is_npu;
+            entry.state.index = is_npu ? npu_idx_counter++ : gpu_idx_counter++;
             entry.state.luid = luid;
             entry.state.name = std::move(adapter_name);
-            entry.state.directx_version = "DirectX 12";
+            entry.state.directx_version = is_npu ? "MCDM / DirectML" : "DirectX 12";
 
             D3DKMT_SEGMENTSIZEINFO ssi{};
             qai = {};
@@ -2416,9 +2451,13 @@ void PerformanceCollector::collect(
     impl_->export_networks(out_perf.networks);
 
     out_perf.gpus.clear();
-    out_perf.gpus.reserve(impl_->gpu_adapters.size());
+    out_perf.npus.clear();
     for (const auto& g : impl_->gpu_adapters) {
-        out_perf.gpus.push_back(g.state);
+        if (g.state.is_npu) {
+            out_perf.npus.push_back(g.state);
+        } else {
+            out_perf.gpus.push_back(g.state);
+        }
     }
 }
 

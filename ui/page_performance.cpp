@@ -26,7 +26,8 @@ constexpr uint32_t kCpuColor     = 0x117DBB;
 constexpr uint32_t kMemColor     = 0x8B12AE;
 constexpr uint32_t kDiskColor    = 0x4D9A06;
 constexpr uint32_t kNetColor     = 0xA74F01;
-constexpr uint32_t kGpuColor     = 0x9B4DCA;
+constexpr uint32_t kGpuColor       = 0x9B4DCA;
+constexpr uint32_t kNpuColor       = 0x008575;
 constexpr uint32_t kBatteryColor   = 0x52B748;
 constexpr uint32_t kBluetoothColor = 0x0082FC;
 
@@ -498,13 +499,24 @@ ktui::WidgetPtr make_time_axis_row() {
     }.align_items(ktui::AlignItems::Center);
 }
 
+bool is_gpu_or_npu_sel(const std::string& sel) {
+    return sel.rfind("gpu:", 0) == 0 || sel.rfind("npu:", 0) == 0;
+}
+
 const ktm::GpuPerformance* current_gpu(const UiAppState& state) {
     if (!state.snapshot) return nullptr;
     const std::string sel = state.perf_selected.get();
-    if (sel.rfind("gpu:", 0) != 0) return nullptr;
-    size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
-    const auto& gpus = state.snapshot->performance.gpus;
-    return (idx < gpus.size()) ? &gpus[idx] : nullptr;
+    if (sel.rfind("gpu:", 0) == 0) {
+        size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
+        const auto& gpus = state.snapshot->performance.gpus;
+        return (idx < gpus.size()) ? &gpus[idx] : nullptr;
+    }
+    if (sel.rfind("npu:", 0) == 0) {
+        size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
+        const auto& npus = state.snapshot->performance.npus;
+        return (idx < npus.size()) ? &npus[idx] : nullptr;
+    }
+    return nullptr;
 }
 
 std::string format_disk_title(const ktm::DiskPerformance& d) {
@@ -535,6 +547,10 @@ std::string build_perf_header_title(const UiAppState& state) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
         if (idx < perf.gpus.size()) return "GPU " + std::to_string(perf.gpus[idx].index);
     }
+    if (sel.rfind("npu:", 0) == 0) {
+        size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
+        if (idx < perf.npus.size()) return "NPU " + std::to_string(perf.npus[idx].index);
+    }
     return KTMT("Performance");
 }
 
@@ -563,6 +579,10 @@ std::string build_perf_header_model(const UiAppState& state) {
     if (sel.rfind("gpu:", 0) == 0) {
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
         if (idx < perf.gpus.size()) return perf.gpus[idx].name;
+    }
+    if (sel.rfind("npu:", 0) == 0) {
+        size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
+        if (idx < perf.npus.size()) return perf.npus[idx].name;
     }
     return "";
 }
@@ -1056,101 +1076,6 @@ void paint_memory_composition_bar(UiAppState& state, ktui::PaintContext& ctx, kt
     ctx.draw_rect(bar, color_hex(kMemColor, 0.70f), 0.0f, 1.0f);
 }
 
-void paint_bluetooth_devices_panel(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
-    const auto& theme = ktui::ThemeContext::current();
-    const ktui::Color primary = theme.colors.text_primary;
-    const ktui::Color muted = theme.colors.text_secondary;
-    const ktui::Color accent = color_hex(kBluetoothColor);
-    const ktui::Color border_col = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.14f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.14f};
-    const ktui::Color row_div = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.07f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.07f};
-    const ktui::Color bg_col = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.025f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.018f};
-    const ktui::Color badge_bg = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.06f};
-
-    ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), bg_col, 4.0f, 0.0f);
-    ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), border_col, 4.0f, 1.0f);
-
-    if (!state.snapshot || !state.snapshot->performance.bluetooth.present) {
-        ctx.draw_text(KTMT("No Bluetooth adapter detected"), ktui::PointF{16.0f, 16.0f}, 13.0f, muted);
-        return;
-    }
-
-    const auto& devs = state.snapshot->performance.bluetooth.devices;
-    if (devs.empty()) {
-        ctx.draw_text(KTMT("No paired Bluetooth devices"), ktui::PointF{16.0f, 16.0f}, 13.0f, muted);
-        return;
-    }
-
-    const float pad_x = 14.0f;
-    const float row_h = 46.0f;
-    const float max_y = sz.y - 8.0f;
-
-    for (size_t i = 0; i < devs.size(); ++i) {
-        const float y = 6.0f + static_cast<float>(i) * row_h;
-        if (y + row_h > max_y) {
-            const size_t remaining = devs.size() - i;
-            std::string more = "+" + std::to_string(remaining) + " " + KTMT("more devices");
-            ctx.draw_text(more, ktui::PointF{pad_x, y + 6.0f}, 12.0f, muted);
-            break;
-        }
-        if (i > 0) {
-            ctx.draw_line(ktui::PointF{pad_x, y}, ktui::PointF{sz.x - pad_x, y}, row_div, 1.0f);
-        }
-
-        const auto& d = devs[i];
-        const ktui::Color dot_col = d.connected
-            ? accent
-            : (theme.is_dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.25f} : ktui::Color{0.0f, 0.0f, 0.0f, 0.25f});
-        ctx.draw_rect(ktui::Rect::from_xywh(pad_x, y + 18.0f, 8.0f, 8.0f), dot_col, 4.0f, 0.0f);
-
-        const float text_x = pad_x + 18.0f;
-        ctx.draw_text(d.name, ktui::PointF{text_x, y + 6.0f}, 13.0f, primary, ktui::FontWeight::SemiBold);
-
-        std::string sub = KTMT(d.category.c_str());
-        if (d.is_ble && d.category != "BLE") sub += " (BLE)";
-        if (!d.address.empty()) sub += "  |  " + d.address;
-        ctx.draw_text(sub, ktui::PointF{text_x, y + 24.0f}, 11.5f, muted, ktui::FontWeight::Regular, false, "", true);
-
-        float right_cursor = sz.x - pad_x;
-        const std::string status_txt = d.connected ? KTMT("Connected") : KTMT("Disconnected");
-        const float status_w = ktui::TextMeasure::measure_width(status_txt, 12.0f);
-        right_cursor -= status_w;
-        ctx.draw_text(status_txt, ktui::PointF{right_cursor, y + 14.0f}, 12.0f,
-                      d.connected ? accent : muted);
-
-        if (d.battery_percent >= 0) {
-            right_cursor -= 16.0f;
-            const std::string bat_txt = std::to_string(d.battery_percent) + "%";
-            const float bat_txt_w = ktui::TextMeasure::measure_width(bat_txt, 12.0f);
-            right_cursor -= bat_txt_w;
-            ctx.draw_text(bat_txt, ktui::PointF{right_cursor, y + 14.0f}, 12.0f, primary,
-                          ktui::FontWeight::Regular, false, "", true);
-
-            const float bar_w = 24.0f;
-            const float bar_h = 11.0f;
-            right_cursor -= (bar_w + 6.0f);
-            const float bar_y = y + 16.0f;
-            ctx.draw_rect(ktui::Rect::from_xywh(right_cursor, bar_y, bar_w, bar_h), badge_bg, 2.0f, 0.0f);
-            ctx.draw_rect(ktui::Rect::from_xywh(right_cursor, bar_y, bar_w, bar_h), border_col, 2.0f, 1.0f);
-            const float fill_w = std::clamp(static_cast<float>(d.battery_percent) / 100.0f, 0.0f, 1.0f) * (bar_w - 4.0f);
-            const ktui::Color fill_col = (d.battery_percent <= 20)
-                ? color_hex(0xE81123)
-                : color_hex(kBatteryColor);
-            if (fill_w > 0.5f) {
-                ctx.draw_rect(ktui::Rect::from_xywh(right_cursor + 2.0f, bar_y + 2.0f, fill_w, bar_h - 4.0f),
-                              fill_col, 1.0f, 0.0f);
-            }
-        }
-    }
-}
-
 // Borderless Win11/Argus bottom metrics & hardware specs panel (locale-safe dynamic text measurement)
 void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
     if (!state.snapshot || sz.x < 100.0f || sz.y < 60.0f) return;
@@ -1524,9 +1449,31 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         }
         .items_builder([&state, key]() -> std::vector<ktui::MenuFlyoutItem> {
             state.perf_selected.set(key);
-            return {
-                make_update_speed_submenu(state)
-            };
+            std::vector<ktui::MenuFlyoutItem> items;
+            if (key == "battery") {
+                auto plans = ktm::SystemController::list_power_plans();
+                if (!plans.empty()) {
+                    std::vector<ktui::MenuFlyoutItem> plan_items;
+                    plan_items.reserve(plans.size());
+                    for (const auto& plan : plans) {
+                        std::string guid = plan.guid;
+                        std::string name = plan.name;
+                        plan_items.push_back(
+                            ktui::MenuFlyoutItem(name)
+                                .radio(true)
+                                .checked(plan.active)
+                                .on_click([guid, name]() {
+                                    notify_status(
+                                        std::string(KTMT("Power plan")) + ": " + name,
+                                        ktm::SystemController::set_active_power_plan(guid));
+                                }));
+                    }
+                    items.push_back(ktui::MenuFlyoutItem(KTMT("Power plan")).sub_items(std::move(plan_items)));
+                    items.push_back(ktui::MenuFlyoutItem::separator());
+                }
+            }
+            items.push_back(make_update_speed_submenu(state));
+            return items;
         });
     };
 
@@ -1541,6 +1488,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                net_sig + "|" +
                std::to_string(p.networks.size()) + "|" +
                std::to_string(p.gpus.size()) + "|" +
+               std::to_string(p.npus.size()) + "|" +
                (p.battery.present ? "1" : "0") + "|" +
                (p.bluetooth.present ? "1" : "0");
     };
@@ -1654,6 +1602,22 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         return b;
                     }));
             }
+            for (size_t i = 0; i < perf.npus.size(); ++i) {
+                sidebar_items.push_back(make_device_card(
+                    "npu:" + std::to_string(i), "NPU " + std::to_string(perf.npus[i].index), kNpuColor,
+                    [i](const ktm::PerformanceSnapshot& p) {
+                        return (i < p.npus.size()) ? pad_history_60(p.npus[i].overall_history) : std::vector<float>(60, 0.0f);
+                    },
+                    [i](const ktm::PerformanceSnapshot& p) -> std::string {
+                        return (i < p.npus.size()) ? p.npus[i].name : "";
+                    },
+                    [i](const ktm::PerformanceSnapshot& p) -> std::string {
+                        if (i >= p.npus.size()) return "";
+                        char b[32]{};
+                        std::snprintf(b, sizeof(b), "%.0f%%", p.npus[i].overall_utilization);
+                        return b;
+                    }));
+            }
             if (perf.battery.present) {
                 sidebar_items.push_back(make_device_card(
                     "battery", KTMT("Battery"), kBatteryColor,
@@ -1714,6 +1678,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 } else if (!valid_sel && cur_sel.rfind("gpu:", 0) == 0) {
                     const size_t gi = static_cast<size_t>(std::strtoul(cur_sel.c_str() + 4, nullptr, 10));
                     valid_sel = (gi < p.gpus.size());
+                } else if (!valid_sel && cur_sel.rfind("npu:", 0) == 0) {
+                    const size_t ni = static_cast<size_t>(std::strtoul(cur_sel.c_str() + 4, nullptr, 10));
+                    valid_sel = (ni < p.npus.size());
                 }
                 if (!valid_sel) {
                     state.perf_selected.set("cpu");
@@ -1790,7 +1757,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         make_perf_canvas(
                             -1.0f,
                             [&state, slot](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_gpu_engine_chart(state, slot, ctx, sz); },
-                            [&state]() { return state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 0; },
+                            [&state]() { return is_gpu_or_npu_sel(state.perf_selected.get()) && state.gpu_view_mode.get() == 0; },
                             "perf:gpu_slot:" + std::to_string(slot),
                             [&state, slot](ChartInspectState& out) { populate_gpu_slot_inspect(state, slot, out); })
                         .bind(state.gpu_slots_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
@@ -2080,7 +2047,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 make_perf_canvas(
                     -1.0f,
                     [&state](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_gpu_focus_chart(state, ctx, sz); },
-                    [&state]() { return state.perf_selected.get().rfind("gpu:", 0) == 0 && state.gpu_view_mode.get() == 1; },
+                    [&state]() { return is_gpu_or_npu_sel(state.perf_selected.get()) && state.gpu_view_mode.get() == 1; },
                     "perf:gpu_focus",
                     [&state](ChartInspectState& out) { populate_gpu_focus_inspect(state, out); })
                 .bind(state.gpu_focus_engine, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
@@ -2129,7 +2096,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             make_perf_canvas(
                 58.0f,
                 [&state, dedicated](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_gpu_mem_single_chart(state, dedicated, ctx, sz); },
-                [&state]() { return state.perf_selected.get().rfind("gpu:", 0) == 0; },
+                [&state]() { return is_gpu_or_npu_sel(state.perf_selected.get()); },
                 inspect_id,
                 [&state, dedicated](ChartInspectState& out) { populate_gpu_mem_inspect(state, dedicated, out); })
         }
@@ -2153,8 +2120,162 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     }
     .visible(false)
     .bind(state.perf_selected, [](ktui::RenderVisibility& v, const std::string& sel) {
-        v.set_visible(sel.rfind("gpu:", 0) == 0);
+        v.set_visible(is_gpu_or_npu_sel(sel));
     });
+
+    auto build_bt_sig = [](const ktm::BluetoothPerformance& bt) -> std::string {
+        std::string sig = bt.present ? "1|" : "0|";
+        for (const auto& d : bt.devices) {
+            sig += d.address + ":" + d.name + ":" + (d.connected ? "1" : "0") + ":" + std::to_string(d.battery_percent) + ";";
+        }
+        return sig;
+    };
+
+    auto build_bt_device_list = [&state]() -> ktui::WidgetPtr {
+        const auto& theme = ktui::ThemeContext::current();
+        const ktui::Color muted = theme.colors.text_secondary;
+        const ktui::Color accent = color_hex(kBluetoothColor);
+        const ktui::Color div_col = theme.is_dark
+            ? ktui::Color{1.0f, 1.0f, 1.0f, 0.07f}
+            : ktui::Color{0.0f, 0.0f, 0.0f, 0.07f};
+        const ktui::Color dot_off = theme.is_dark
+            ? ktui::Color{1.0f, 1.0f, 1.0f, 0.25f}
+            : ktui::Color{0.0f, 0.0f, 0.0f, 0.25f};
+        const ktui::Color bar_bg = theme.is_dark
+            ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
+            : ktui::Color{0.0f, 0.0f, 0.0f, 0.06f};
+        const ktui::Color bar_border = theme.is_dark
+            ? ktui::Color{1.0f, 1.0f, 1.0f, 0.16f}
+            : ktui::Color{0.0f, 0.0f, 0.0f, 0.16f};
+
+        std::vector<ktui::WidgetPtr> rows;
+        if (!state.snapshot || !state.snapshot->performance.bluetooth.present) {
+            rows.push_back(
+                ktui::Box {
+                    ktui::Text(KTMT("No Bluetooth adapter detected")).font_size(13.0f).color(muted)
+                }.padding(12.0f, 14.0f));
+        } else if (state.snapshot->performance.bluetooth.devices.empty()) {
+            rows.push_back(
+                ktui::Box {
+                    ktui::Text(KTMT("No paired Bluetooth devices")).font_size(13.0f).color(muted)
+                }.padding(12.0f, 14.0f));
+        } else {
+            const auto& devs = state.snapshot->performance.bluetooth.devices;
+            for (size_t i = 0; i < devs.size(); ++i) {
+                const auto d = devs[i];
+                if (i > 0) {
+                    rows.push_back(ktui::Box().height(1.0f).background_color(div_col));
+                }
+                std::string sub = KTMT(d.category.c_str());
+                if (d.is_ble && d.category != "BLE") sub += " (BLE)";
+                if (!d.address.empty()) sub += "  |  " + d.address;
+
+                std::vector<ktui::WidgetPtr> row_parts;
+                row_parts.push_back(
+                    ktui::Box()
+                        .width(8.0f)
+                        .height(8.0f)
+                        .corner_radius(4.0f)
+                        .background_color(d.connected ? accent : dot_off));
+                row_parts.push_back(
+                    ktui::Expanded {
+                        ktui::VStack {
+                            ktui::Text(d.name)
+                                .font_size(13.0f)
+                                .font_weight(ktui::FontWeight::SemiBold)
+                                .overflow(ktui::TextOverflow::Ellipsis),
+                            ktui::Text(sub)
+                                .font_size(11.5f)
+                                .tabular_nums(true)
+                                .color(muted)
+                                .overflow(ktui::TextOverflow::Ellipsis)
+                        }
+                        .align_items(ktui::AlignItems::Stretch)
+                        .spacing(2.0f)
+                    });
+                if (d.battery_percent >= 0) {
+                    const int pct = d.battery_percent;
+                    row_parts.push_back(
+                        ktui::Canvas([pct, bar_bg, bar_border](ktui::PaintContext& ctx, ktui::Vec2 sz) {
+                            ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), bar_bg, 2.0f, 0.0f);
+                            ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), bar_border, 2.0f, 1.0f);
+                            const float fw = std::clamp(static_cast<float>(pct) / 100.0f, 0.0f, 1.0f) * (sz.x - 4.0f);
+                            if (fw > 0.5f) {
+                                ctx.draw_rect(ktui::Rect::from_xywh(2.0f, 2.0f, fw, sz.y - 4.0f),
+                                              pct <= 20 ? color_hex(0xE81123) : color_hex(kBatteryColor), 1.0f, 0.0f);
+                            }
+                        })
+                        .width(24.0f)
+                        .height(11.0f)
+                        .corner_radius(0.0f)
+                        .border_width(0.0f)
+                        .background_color(ktui::Color::transparent())
+                        .border_color(ktui::Color::transparent()));
+                    row_parts.push_back(
+                        ktui::Text(std::to_string(pct) + "%")
+                            .font_size(12.0f)
+                            .tabular_nums(true));
+                }
+                row_parts.push_back(
+                    ktui::Text(d.connected ? KTMT("Connected") : KTMT("Disconnected"))
+                        .font_size(12.0f)
+                        .color(d.connected ? accent : muted));
+
+                rows.push_back(
+                    ktui::ContextMenuArea {
+                        ktui::Box {
+                            ktui::HStack(std::move(row_parts))
+                                .align_items(ktui::AlignItems::Center)
+                                .spacing(10.0f)
+                        }
+                        .padding(8.0f, 14.0f)
+                        .corner_radius(4.0f)
+                        .pointer_reveal(true)
+                        .background_color(ktui::Color::transparent())
+                    }
+                    .items_builder([addr = d.address, name = d.name]() -> std::vector<ktui::MenuFlyoutItem> {
+                        std::vector<ktui::MenuFlyoutItem> mitems;
+                        if (!addr.empty()) {
+                            mitems.push_back(ktui::MenuFlyoutItem(KTMT("Copy MAC address"))
+                                .svg(menu_icons::kCopy)
+                                .on_click([addr]() { copy_text_to_clipboard(addr); }));
+                        }
+                        mitems.push_back(ktui::MenuFlyoutItem(KTMT("Copy device name"))
+                            .svg(menu_icons::kCopy)
+                            .on_click([name]() { copy_text_to_clipboard(name); }));
+                        if (!addr.empty()) {
+                            mitems.push_back(ktui::MenuFlyoutItem::separator());
+                            mitems.push_back(ktui::MenuFlyoutItem(KTMT("Remove device"))
+                                .on_click([addr, name]() {
+                                    notify_status(std::string(KTMT("Remove device")) + ": " + name,
+                                                  ktm::SystemController::remove_bluetooth_device(addr));
+                                }));
+                        }
+                        mitems.push_back(ktui::MenuFlyoutItem::separator());
+                        mitems.push_back(ktui::MenuFlyoutItem(KTMT("Open Bluetooth settings"))
+                            .svg(menu_icons::kMonitor)
+                            .on_click([]() {
+                                ::ShellExecuteW(nullptr, L"open", L"ms-settings:bluetooth", nullptr, nullptr, SW_SHOWNORMAL);
+                            }));
+                        return mitems;
+                    }));
+            }
+        }
+        return ktui::VStack(std::move(rows))
+            .align_items(ktui::AlignItems::Stretch)
+            .spacing(0.0f);
+    };
+
+    auto last_bt_sig = std::make_shared<std::string>(
+        state.snapshot ? build_bt_sig(state.snapshot->performance.bluetooth) : "");
+    auto bt_list_holder = std::make_shared<ktui::WidgetPtr>();
+    const auto& bt_theme = ktui::ThemeContext::current();
+    const ktui::Color bt_border = bt_theme.is_dark
+        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.14f}
+        : ktui::Color{0.0f, 0.0f, 0.0f, 0.14f};
+    const ktui::Color bt_bg = bt_theme.is_dark
+        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.025f}
+        : ktui::Color{0.0f, 0.0f, 0.0f, 0.018f};
 
     auto layer_bluetooth = ktui::Visibility {
         ktui::VStack {
@@ -2174,18 +2295,27 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     })
             }.align_items(ktui::AlignItems::Center),
             ktui::Expanded {
-                ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                    paint_bluetooth_devices_panel(state, ctx, sz);
-                })
-                .height(-1.0f)
-                .corner_radius(0.0f)
-                .border_width(0.0f)
-                .background_color(ktui::Color::transparent())
-                .border_color(ktui::Color::transparent())
-                .bind(state.rev, [&state](ktui::RenderCanvas& c, uint64_t) {
-                    if (state.perf_selected.get() == "bluetooth") c.mark_needs_paint();
-                })
-                .bind(state.perf_selected, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
+                ktui::Box {
+                    ktui::ScrollView {
+                        ktui::Box {
+                            build_bt_device_list()
+                        }
+                        .padding(4.0f, 4.0f)
+                        .bind(state.rev, [&state, build_bt_sig, build_bt_device_list, last_bt_sig, bt_list_holder](ktui::RenderDecoratedBox& box, uint64_t) {
+                            if (!state.snapshot || state.perf_selected.get() != "bluetooth") return;
+                            std::string sig = build_bt_sig(state.snapshot->performance.bluetooth);
+                            if (sig != *last_bt_sig) {
+                                *last_bt_sig = std::move(sig);
+                                *bt_list_holder = build_bt_device_list();
+                                box.set_child_box((*bt_list_holder)->create_render_node());
+                            }
+                        })
+                    }.reserve_scrollbar_space(true)
+                }
+                .corner_radius(4.0f)
+                .border_width(1.0f)
+                .border_color(bt_border)
+                .background_color(bt_bg)
             }
         }
         .align_items(ktui::AlignItems::Stretch)
@@ -2354,6 +2484,28 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem::separator());
         }
 
+        if (sel == "battery") {
+            auto plans = ktm::SystemController::list_power_plans();
+            if (!plans.empty()) {
+                std::vector<ktui::MenuFlyoutItem> plan_items;
+                plan_items.reserve(plans.size());
+                for (const auto& plan : plans) {
+                    std::string guid = plan.guid;
+                    std::string name = plan.name;
+                    plan_items.push_back(
+                        ktui::MenuFlyoutItem(name)
+                            .radio(true)
+                            .checked(plan.active)
+                            .on_click([guid, name]() {
+                                notify_status(
+                                    std::string(KTMT("Power plan")) + ": " + name,
+                                    ktm::SystemController::set_active_power_plan(guid));
+                            }));
+                }
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Power plan")).sub_items(std::move(plan_items)));
+                items.push_back(ktui::MenuFlyoutItem::separator());
+            }
+        }
         if (sel == "bluetooth") {
             items.push_back(ktui::MenuFlyoutItem(KTMT("Open Bluetooth settings"))
                 .svg(menu_icons::kMonitor)

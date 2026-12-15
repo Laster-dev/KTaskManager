@@ -1215,6 +1215,31 @@ int main(int argc, char** argv) {
                     .sub_items(std::move(metric_items))
             );
             {
+                auto plans = ktm::SystemController::list_power_plans();
+                if (!plans.empty()) {
+                    std::vector<ktui::MenuFlyoutItem> plan_items;
+                    plan_items.reserve(plans.size());
+                    for (const auto& plan : plans) {
+                        std::string guid = plan.guid;
+                        std::string name = plan.name;
+                        plan_items.push_back(
+                            ktui::MenuFlyoutItem(name)
+                                .radio(true)
+                                .checked(plan.active)
+                                .on_click([guid, name]() {
+                                    ktm::ui::notify_status(
+                                        std::string(KTMT("Power plan")) + ": " + name,
+                                        ktm::SystemController::set_active_power_plan(guid));
+                                })
+                        );
+                    }
+                    items.push_back(
+                        ktui::MenuFlyoutItem(KTMT("Power plan"))
+                            .sub_items(std::move(plan_items))
+                    );
+                }
+            }
+            {
                 const bool elevated = ktm::SystemController::is_elevated();
                 auto run_purge = [st](ktm::SystemController::MemoryPurgeAction act, const char* label_key) {
                     auto weak_st = st->weak_from_this();

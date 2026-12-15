@@ -119,6 +119,16 @@ public:
     };
     static MemoryPurgeResult purge_system_memory(MemoryPurgeAction action);
 
+    static Status remove_bluetooth_device(const std::string& mac_address);
+
+    struct PowerPlanInfo {
+        std::string guid;
+        std::string name;
+        bool active = false;
+    };
+    static std::vector<PowerPlanInfo> list_power_plans();
+    static Status set_active_power_plan(const std::string& guid);
+
     static bool enable_debug_privilege() noexcept;
     static bool is_elevated() noexcept;
 };

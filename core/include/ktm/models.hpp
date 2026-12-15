@@ -222,6 +222,7 @@ struct GpuEngineUsage {
 struct GpuPerformance {
     uint32_t index = 0;
     uint64_t luid = 0;
+    bool is_npu = false;
     std::string name;
     std::string driver_version;
     std::string driver_date;
@@ -297,6 +298,7 @@ struct PerformanceSnapshot {
     std::vector<DiskPerformance> disks;
     std::vector<NetworkAdapterPerformance> networks;
     std::vector<GpuPerformance> gpus;
+    std::vector<GpuPerformance> npus;
     BatteryPerformance battery;
     BluetoothPerformance bluetooth;
 };

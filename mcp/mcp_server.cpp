@@ -595,12 +595,40 @@ JsonValue McpServer::tool_get_system_summary(const JsonValue& args) {
     counts.set("disks", static_cast<uint64_t>(snap->performance.disks.size()));
     counts.set("network_adapters", static_cast<uint64_t>(snap->performance.networks.size()));
     counts.set("gpus", static_cast<uint64_t>(snap->performance.gpus.size()));
+    counts.set("npus", static_cast<uint64_t>(snap->performance.npus.size()));
+    counts.set("bluetooth_connected", snap->performance.bluetooth.connected_count);
+    counts.set("bluetooth_paired", snap->performance.bluetooth.paired_count);
+
+    const auto& bt = snap->performance.bluetooth;
+    JsonValue bt_obj = JsonValue::object();
+    bt_obj.set("present", bt.present);
+    bt_obj.set("radio_on", bt.radio_on);
+    bt_obj.set("radio_name", bt.radio_name);
+    bt_obj.set("radio_address", bt.radio_address);
+    bt_obj.set("manufacturer", bt.manufacturer);
+    bt_obj.set("connected_count", bt.connected_count);
+    bt_obj.set("paired_count", bt.paired_count);
+    JsonValue bt_devs = JsonValue::array();
+    for (const auto& d : bt.devices) {
+        JsonValue dj = JsonValue::object();
+        dj.set("name", d.name);
+        dj.set("address", d.address);
+        dj.set("category", d.category);
+        dj.set("connected", d.connected);
+        dj.set("is_ble", d.is_ble);
+        if (d.battery_percent >= 0) {
+            dj.set("battery_percent", d.battery_percent);
+        }
+        bt_devs.push_back(std::move(dj));
+    }
+    bt_obj.set("devices", std::move(bt_devs));
 
     JsonValue out = JsonValue::object();
     out.set("elevated", snap->is_elevated);
     out.set("network_etw_active", engine_.is_network_etw_active());
     out.set("cpu", std::move(cpu_obj));
     out.set("memory", std::move(mem_obj));
+    out.set("bluetooth", std::move(bt_obj));
     out.set("counts", std::move(counts));
     return make_tool_json(out);
 }

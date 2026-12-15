@@ -13,6 +13,9 @@
 #include <shellapi.h>
 #include <wct.h>
 #include <taskschd.h>
+#include <bluetoothapis.h>
+#include <powrprof.h>
+#include <powersetting.h>
 
 namespace ktm {
 
@@ -2325,6 +2328,115 @@ SystemController::MemoryPurgeResult SystemController::purge_system_memory(Memory
         res.status = Status::success();
     }
     return res;
+}
+
+Status SystemController::remove_bluetooth_device(const std::string& mac_address) {
+    unsigned int b[6]{};
+    if (std::sscanf(mac_address.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x",
+                    &b[5], &b[4], &b[3], &b[2], &b[1], &b[0]) != 6) {
+        return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Invalid Bluetooth MAC address");
+    }
+    BLUETOOTH_ADDRESS addr{};
+    for (int i = 0; i < 6; ++i) {
+        addr.rgBytes[i] = static_cast<BYTE>(b[i]);
+    }
+
+    HMODULE mod = ::LoadLibraryW(L"bthprops.cpl");
+    if (!mod) {
+        return status_from_last_error("LoadLibrary(bthprops.cpl)");
+    }
+    using RemoveFn = DWORD(WINAPI*)(const BLUETOOTH_ADDRESS*);
+    auto remove_fn = reinterpret_cast<RemoveFn>(::GetProcAddress(mod, "BluetoothRemoveDevice"));
+    if (!remove_fn) {
+        ::FreeLibrary(mod);
+        return Status::error(ErrorCode::NotSupported, ERROR_PROC_NOT_FOUND, "BluetoothRemoveDevice not available");
+    }
+    DWORD err = remove_fn(&addr);
+    ::FreeLibrary(mod);
+    if (err != ERROR_SUCCESS) {
+        return Status::error(win::map_win32_error(err), err,
+                             std::string("BluetoothRemoveDevice: ") + win::format_win32_error(err));
+    }
+    return Status::success();
+}
+
+namespace {
+
+std::string guid_to_string(const GUID& g) {
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                  g.Data1, g.Data2, g.Data3,
+                  g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
+                  g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+    return buf;
+}
+
+bool parse_guid_string(const std::string& s, GUID& out) {
+    unsigned long d1 = 0;
+    unsigned int d2 = 0, d3 = 0;
+    unsigned int d4[8]{};
+    if (std::sscanf(s.c_str(), "%8lx-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x",
+                    &d1, &d2, &d3, &d4[0], &d4[1], &d4[2], &d4[3], &d4[4], &d4[5], &d4[6], &d4[7]) != 11) {
+        return false;
+    }
+    out.Data1 = d1;
+    out.Data2 = static_cast<unsigned short>(d2);
+    out.Data3 = static_cast<unsigned short>(d3);
+    for (int i = 0; i < 8; ++i) out.Data4[i] = static_cast<unsigned char>(d4[i]);
+    return true;
+}
+
+} // namespace
+
+std::vector<SystemController::PowerPlanInfo> SystemController::list_power_plans() {
+    std::vector<PowerPlanInfo> plans;
+    GUID* active_guid = nullptr;
+    GUID active_val{};
+    bool has_active = false;
+    if (::PowerGetActiveScheme(nullptr, &active_guid) == ERROR_SUCCESS && active_guid) {
+        active_val = *active_guid;
+        has_active = true;
+        ::LocalFree(active_guid);
+    }
+
+    for (ULONG idx = 0; ; ++idx) {
+        GUID scheme{};
+        DWORD sz = sizeof(scheme);
+        DWORD rc = ::PowerEnumerate(nullptr, nullptr, nullptr, ACCESS_SCHEME, idx,
+                                    reinterpret_cast<UCHAR*>(&scheme), &sz);
+        if (rc == ERROR_NO_MORE_ITEMS) break;
+        if (rc != ERROR_SUCCESS) break;
+
+        DWORD name_bytes = 0;
+        ::PowerReadFriendlyName(nullptr, &scheme, nullptr, nullptr, nullptr, &name_bytes);
+        std::string friendly;
+        if (name_bytes >= sizeof(wchar_t)) {
+            std::vector<wchar_t> wbuf(name_bytes / sizeof(wchar_t) + 1, L'\0');
+            if (::PowerReadFriendlyName(nullptr, &scheme, nullptr, nullptr,
+                                        reinterpret_cast<UCHAR*>(wbuf.data()), &name_bytes) == ERROR_SUCCESS) {
+                friendly = win::wide_to_utf8(wbuf.data());
+            }
+        }
+        PowerPlanInfo info;
+        info.guid = guid_to_string(scheme);
+        info.name = friendly.empty() ? info.guid : std::move(friendly);
+        info.active = has_active && (::IsEqualGUID(scheme, active_val) != FALSE);
+        plans.push_back(std::move(info));
+    }
+    return plans;
+}
+
+Status SystemController::set_active_power_plan(const std::string& guid) {
+    GUID g{};
+    if (!parse_guid_string(guid, g)) {
+        return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Invalid power plan GUID");
+    }
+    DWORD rc = ::PowerSetActiveScheme(nullptr, &g);
+    if (rc != ERROR_SUCCESS) {
+        return Status::error(win::map_win32_error(rc), rc,
+                             std::string("PowerSetActiveScheme: ") + win::format_win32_error(rc));
+    }
+    return Status::success();
 }
 
 bool SystemController::enable_debug_privilege() noexcept {

@@ -125,6 +125,12 @@ void print_performance(const SystemSnapshot& s) {
                     format_bytes(g.dedicated_used_bytes).c_str(),
                     format_bytes(g.dedicated_total_bytes).c_str());
     }
+    for (const auto& n : perf.npus) {
+        std::printf("NPU%u: %-32.32s | Drv %-16s | Util %5.1f%% | Shared %s / %s\n",
+                    n.index, n.name.c_str(), n.driver_version.c_str(), n.overall_utilization,
+                    format_bytes(n.shared_used_bytes).c_str(),
+                    format_bytes(n.shared_total_bytes).c_str());
+    }
     if (perf.bluetooth.present) {
         const auto& bt = perf.bluetooth;
         std::printf("BT:   %-24.24s | %s | %-12s | %u connected / %u paired\n",
