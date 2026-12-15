@@ -85,7 +85,7 @@ jobs:
           path: release-assets
 
       - name: Sign Binary with SignPath Foundation
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -97,7 +97,7 @@ jobs:
           output-artifact-directory: signed-assets
 
       - name: Update Release Assets with Signed Binary
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
         run: |
           cp -f signed-assets/KTaskManager-windows-x64.exe release-assets/KTaskManager-windows-x64.exe
           (cd release-assets && sha256sum KTaskManager-windows-x64.exe > SHA256SUMS.txt)
