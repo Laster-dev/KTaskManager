@@ -20,14 +20,60 @@
 
 <table>
   <tr>
-    <td align="center"><b>單一處理程序檔案讀寫即時監控 (ETW)</b></td>
-    <td align="center"><b>單一處理程序執行緒與載入模組</b></td>
+    <td align="center"><b>處理程序（分組與熱力著色）</b></td>
+    <td align="center"><b>效能監控（CPU / 記憶體 / 磁碟 / 網路 / GPU / 電池 / 藍牙）</b></td>
   </tr>
   <tr>
-    <td><img src="screenshots/process-monitor-fileio.jpg" alt="單一處理程序檔案讀寫即時監控" width="100%" /></td>
-    <td><img src="screenshots/process-monitor-threads.jpg" alt="單一處理程序執行緒與載入模組" width="100%" /></td>
+    <td><img src="screenshots/processes.png" alt="處理程序" width="100%" /></td>
+    <td><img src="screenshots/performance.png" alt="效能監控" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>檔案鎖定檢查器</b></td>
+    <td align="center"><b>五級權限執行新工作</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/file-lock.png" alt="檔案鎖定檢查器" width="100%" /></td>
+    <td><img src="screenshots/run-new-task.png" alt="五級權限執行新工作" width="100%" /></td>
   </tr>
 </table>
+
+<details>
+<summary>展開檢視更多截圖（應用程式歷程、啟動應用程式、使用者、詳細資料、服務、連線、系統與 MCP 設定）</summary>
+
+<table>
+  <tr>
+    <td align="center"><b>應用程式歷程記錄</b></td>
+    <td align="center"><b>啟動應用程式</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/app-history.png" alt="應用程式歷程記錄" width="100%" /></td>
+    <td><img src="screenshots/startup.png" alt="啟動應用程式" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>使用者</b></td>
+    <td align="center"><b>詳細資料</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/users.png" alt="使用者" width="100%" /></td>
+    <td><img src="screenshots/details.png" alt="詳細資料" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>服務</b></td>
+    <td align="center"><b>網路連線</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/services.png" alt="服務" width="100%" /></td>
+    <td><img src="screenshots/connections.png" alt="網路連線" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><b>系統與權限 / AI MCP 接入</b></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="screenshots/settings-system.png" alt="系統與權限設定" width="100%" /></td>
+  </tr>
+</table>
+
+</details>
 
 ## 核心功能
 

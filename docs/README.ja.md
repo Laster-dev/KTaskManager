@@ -20,14 +20,60 @@
 
 <table>
   <tr>
-    <td align="center"><b>プロセス単位のリアルタイム ファイル I/O 監視 (ETW)</b></td>
-    <td align="center"><b>プロセス単位のスレッド・モジュール詳細</b></td>
+    <td align="center"><b>プロセス一覧</b></td>
+    <td align="center"><b>パフォーマンス監視</b></td>
   </tr>
   <tr>
-    <td><img src="screenshots/process-monitor-fileio.jpg" alt="プロセス単位のファイル I/O 監視" width="100%" /></td>
-    <td><img src="screenshots/process-monitor-threads.jpg" alt="プロセス単位のスレッドとモジュール" width="100%" /></td>
+    <td><img src="screenshots/processes.png" alt="プロセス" width="100%" /></td>
+    <td><img src="screenshots/performance.png" alt="パフォーマンス" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>ファイルロック調査</b></td>
+    <td align="center"><b>5 段階権限での新規タスク実行</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/file-lock.png" alt="ファイルロック調査" width="100%" /></td>
+    <td><img src="screenshots/run-new-task.png" alt="新規タスク実行" width="100%" /></td>
   </tr>
 </table>
+
+<details>
+<summary>その他のスクリーンショット（アプリの履歴、スタートアップ、ユーザー、詳細、サービス、接続、システム・MCP 設定）</summary>
+
+<table>
+  <tr>
+    <td align="center"><b>アプリの履歴</b></td>
+    <td align="center"><b>スタートアップ</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/app-history.png" alt="アプリの履歴" width="100%" /></td>
+    <td><img src="screenshots/startup.png" alt="スタートアップ" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>ユーザー</b></td>
+    <td align="center"><b>詳細</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/users.png" alt="ユーザー" width="100%" /></td>
+    <td><img src="screenshots/details.png" alt="詳細" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>サービス</b></td>
+    <td align="center"><b>接続</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/services.png" alt="サービス" width="100%" /></td>
+    <td><img src="screenshots/connections.png" alt="接続" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><b>システム設定 & AI MCP</b></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="screenshots/settings-system.png" alt="システム設定と MCP" width="100%" /></td>
+  </tr>
+</table>
+
+</details>
 
 ## 主な機能
 

@@ -23,14 +23,60 @@
 
 <table>
   <tr>
-    <td align="center"><b>单进程文件读写实时监控 (ETW)</b></td>
-    <td align="center"><b>单进程线程与加载模块详情</b></td>
+    <td align="center"><b>进程管理（分组与热力着色）</b></td>
+    <td align="center"><b>性能监控（CPU / 内存 / 磁盘 / 网络 / GPU / 电池 / 蓝牙）</b></td>
   </tr>
   <tr>
-    <td><img src="screenshots/process-monitor-fileio.jpg" alt="单进程文件读写实时监控" width="100%" /></td>
-    <td><img src="screenshots/process-monitor-threads.jpg" alt="单进程线程与模块详情" width="100%" /></td>
+    <td><img src="screenshots/processes.png" alt="进程管理" width="100%" /></td>
+    <td><img src="screenshots/performance.png" alt="性能监控" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>文件锁检查器</b></td>
+    <td align="center"><b>五级权限运行新任务</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/file-lock.png" alt="文件锁检查器" width="100%" /></td>
+    <td><img src="screenshots/run-new-task.png" alt="五级权限运行新任务" width="100%" /></td>
   </tr>
 </table>
+
+<details>
+<summary>展开查看更多页面截图（应用历史、启动应用、用户、详细信息、服务、连接、系统与 MCP 设置）</summary>
+
+<table>
+  <tr>
+    <td align="center"><b>应用历史记录</b></td>
+    <td align="center"><b>启动应用</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/app-history.png" alt="应用历史记录" width="100%" /></td>
+    <td><img src="screenshots/startup.png" alt="启动应用" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>用户</b></td>
+    <td align="center"><b>详细信息</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/users.png" alt="用户" width="100%" /></td>
+    <td><img src="screenshots/details.png" alt="详细信息" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>服务</b></td>
+    <td align="center"><b>网络连接</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/services.png" alt="服务" width="100%" /></td>
+    <td><img src="screenshots/connections.png" alt="网络连接" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><b>系统与权限 / 一键替换任务管理器 / AI MCP 接入</b></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="screenshots/settings-system.png" alt="系统与权限设置" width="100%" /></td>
+  </tr>
+</table>
+
+</details>
 
 ## 核心特性
 

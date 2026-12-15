@@ -23,14 +23,60 @@ Drop the single portable `.exe` anywhere and run it immediately—or enable **Re
 
 <table>
   <tr>
-    <td align="center"><b>Per-Process Live File I/O Monitor (ETW)</b></td>
-    <td align="center"><b>Per-Process Threads & Loaded Modules</b></td>
+    <td align="center"><b>Processes (Native Grouping & Heatmap)</b></td>
+    <td align="center"><b>Performance (CPU / GPU / NPU / Battery / Bluetooth)</b></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/process-monitor-fileio.jpg" alt="Per-Process Live File I/O Monitor" width="100%" /></td>
-    <td><img src="docs/screenshots/process-monitor-threads.jpg" alt="Per-Process Threads and Modules" width="100%" /></td>
+    <td><img src="docs/screenshots/processes.png" alt="Processes" width="100%" /></td>
+    <td><img src="docs/screenshots/performance.png" alt="Performance" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>File Lock Inspector</b></td>
+    <td align="center"><b>5-Level Run New Task</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/file-lock.png" alt="File Lock Inspector" width="100%" /></td>
+    <td><img src="docs/screenshots/run-new-task.png" alt="Run New Task" width="100%" /></td>
   </tr>
 </table>
+
+<details>
+<summary>More Screenshots (App History, Startup, Users, Details, Services, Connections, Settings & MCP)</summary>
+
+<table>
+  <tr>
+    <td align="center"><b>App History</b></td>
+    <td align="center"><b>Startup Apps</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/app-history.png" alt="App History" width="100%" /></td>
+    <td><img src="docs/screenshots/startup.png" alt="Startup Apps" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Users</b></td>
+    <td align="center"><b>Details</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/users.png" alt="Users" width="100%" /></td>
+    <td><img src="docs/screenshots/details.png" alt="Details" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Services</b></td>
+    <td align="center"><b>Connections</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/services.png" alt="Services" width="100%" /></td>
+    <td><img src="docs/screenshots/connections.png" alt="Connections" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><b>System, Task Manager Replacement & AI MCP Settings</b></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/settings-system.png" alt="System Settings and MCP" width="100%" /></td>
+  </tr>
+</table>
+
+</details>
 
 ## Highlights
 

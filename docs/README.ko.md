@@ -20,14 +20,60 @@
 
 <table>
   <tr>
-    <td align="center"><b>프로세스별 실시간 파일 I/O 모니터링 (ETW)</b></td>
-    <td align="center"><b>프로세스별 스레드 및 로드된 모듈</b></td>
+    <td align="center"><b>프로세스</b></td>
+    <td align="center"><b>성능 모니터링</b></td>
   </tr>
   <tr>
-    <td><img src="screenshots/process-monitor-fileio.jpg" alt="프로세스별 실시간 파일 I/O 모니터링" width="100%" /></td>
-    <td><img src="screenshots/process-monitor-threads.jpg" alt="프로세스별 스레드 및 모듈" width="100%" /></td>
+    <td><img src="screenshots/processes.png" alt="프로세스" width="100%" /></td>
+    <td><img src="screenshots/performance.png" alt="성능" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>파일 잠금 검사기</b></td>
+    <td align="center"><b>5단계 권한 새 작업 실행</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/file-lock.png" alt="파일 잠금 검사기" width="100%" /></td>
+    <td><img src="screenshots/run-new-task.png" alt="새 작업 실행" width="100%" /></td>
   </tr>
 </table>
+
+<details>
+<summary>추가 스크린샷 보기 (앱 기록, 시작 앱, 사용자, 세부 정보, 서비스, 연결, 시스템 및 MCP 설정)</summary>
+
+<table>
+  <tr>
+    <td align="center"><b>앱 기록</b></td>
+    <td align="center"><b>시작 앱</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/app-history.png" alt="앱 기록" width="100%" /></td>
+    <td><img src="screenshots/startup.png" alt="시작 앱" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>사용자</b></td>
+    <td align="center"><b>세부 정보</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/users.png" alt="사용자" width="100%" /></td>
+    <td><img src="screenshots/details.png" alt="세부 정보" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>서비스</b></td>
+    <td align="center"><b>연결</b></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/services.png" alt="서비스" width="100%" /></td>
+    <td><img src="screenshots/connections.png" alt="연결" width="100%" /></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><b>시스템 설정 및 AI MCP</b></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="screenshots/settings-system.png" alt="시스템 설정 및 MCP" width="100%" /></td>
+  </tr>
+</table>
+
+</details>
 
 ## 주요 기능
 
