@@ -125,6 +125,23 @@ void print_performance(const SystemSnapshot& s) {
                     format_bytes(g.dedicated_used_bytes).c_str(),
                     format_bytes(g.dedicated_total_bytes).c_str());
     }
+    if (perf.bluetooth.present) {
+        const auto& bt = perf.bluetooth;
+        std::printf("BT:   %-24.24s | %s | %-12s | %u connected / %u paired\n",
+                    bt.radio_name.c_str(), bt.radio_address.c_str(), bt.manufacturer.c_str(),
+                    bt.connected_count, bt.paired_count);
+        for (const auto& d : bt.devices) {
+            if (d.battery_percent >= 0) {
+                std::printf("  - %-28.28s | %-10s | %s | %-12s | Bat %d%%\n",
+                            d.name.c_str(), d.category.c_str(), d.address.c_str(),
+                            d.connected ? "Connected" : "Disconnected", d.battery_percent);
+            } else {
+                std::printf("  - %-28.28s | %-10s | %s | %-12s\n",
+                            d.name.c_str(), d.category.c_str(), d.address.c_str(),
+                            d.connected ? "Connected" : "Disconnected");
+            }
+        }
+    }
 }
 
 void print_services(const SystemSnapshot& s, std::size_t limit) {

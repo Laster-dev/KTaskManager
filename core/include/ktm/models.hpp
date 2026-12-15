@@ -266,6 +266,31 @@ struct BatteryPerformance {
     RingBuffer<float, 60> charge_history;
 };
 
+struct BluetoothDeviceInfo {
+    std::string name;
+    std::string address;
+    std::string category;
+    bool connected = false;
+    bool paired = false;
+    bool is_ble = false;
+    int battery_percent = -1;
+};
+
+struct BluetoothPerformance {
+    bool present = false;
+    bool radio_on = false;
+    bool connectable = false;
+    bool discoverable = false;
+    std::string radio_name;
+    std::string radio_address;
+    std::string manufacturer;
+    std::string lmp_version;
+    uint32_t connected_count = 0;
+    uint32_t paired_count = 0;
+    std::vector<BluetoothDeviceInfo> devices;
+    RingBuffer<float, 60> connected_history;
+};
+
 struct PerformanceSnapshot {
     CpuPerformance cpu;
     MemoryPerformance memory;
@@ -273,6 +298,7 @@ struct PerformanceSnapshot {
     std::vector<NetworkAdapterPerformance> networks;
     std::vector<GpuPerformance> gpus;
     BatteryPerformance battery;
+    BluetoothPerformance bluetooth;
 };
 
 // ==================== Network Connections (TCP/UDP) ====================

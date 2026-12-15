@@ -29,6 +29,7 @@
 #include <winioctl.h>
 #include <emi.h>
 #include <wlanapi.h>
+#include <bluetoothapis.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -779,6 +780,231 @@ struct WlanApiLoader {
     }
 };
 
+struct BluetoothApiLoader {
+    using FindFirstRadioFn = HBLUETOOTH_RADIO_FIND(WINAPI*)(const BLUETOOTH_FIND_RADIO_PARAMS*, HANDLE*);
+    using FindRadioCloseFn = BOOL(WINAPI*)(HBLUETOOTH_RADIO_FIND);
+    using GetRadioInfoFn = DWORD(WINAPI*)(HANDLE, PBLUETOOTH_RADIO_INFO);
+    using IsConnectableFn = BOOL(WINAPI*)(HANDLE);
+    using IsDiscoverableFn = BOOL(WINAPI*)(HANDLE);
+    using FindFirstDeviceFn = HBLUETOOTH_DEVICE_FIND(WINAPI*)(const BLUETOOTH_DEVICE_SEARCH_PARAMS*, BLUETOOTH_DEVICE_INFO*);
+    using FindNextDeviceFn = BOOL(WINAPI*)(HBLUETOOTH_DEVICE_FIND, BLUETOOTH_DEVICE_INFO*);
+    using FindDeviceCloseFn = BOOL(WINAPI*)(HBLUETOOTH_DEVICE_FIND);
+
+    HMODULE mod = nullptr;
+    bool attempted = false;
+    FindFirstRadioFn find_first_radio = nullptr;
+    FindRadioCloseFn find_radio_close = nullptr;
+    GetRadioInfoFn get_radio_info = nullptr;
+    IsConnectableFn is_connectable = nullptr;
+    IsDiscoverableFn is_discoverable = nullptr;
+    FindFirstDeviceFn find_first_device = nullptr;
+    FindNextDeviceFn find_next_device = nullptr;
+    FindDeviceCloseFn find_device_close = nullptr;
+
+    void init() noexcept {
+        if (attempted) return;
+        attempted = true;
+        mod = ::LoadLibraryW(L"bthprops.cpl");
+        if (!mod) return;
+        find_first_radio = reinterpret_cast<FindFirstRadioFn>(::GetProcAddress(mod, "BluetoothFindFirstRadio"));
+        find_radio_close = reinterpret_cast<FindRadioCloseFn>(::GetProcAddress(mod, "BluetoothFindRadioClose"));
+        get_radio_info = reinterpret_cast<GetRadioInfoFn>(::GetProcAddress(mod, "BluetoothGetRadioInfo"));
+        is_connectable = reinterpret_cast<IsConnectableFn>(::GetProcAddress(mod, "BluetoothIsConnectable"));
+        is_discoverable = reinterpret_cast<IsDiscoverableFn>(::GetProcAddress(mod, "BluetoothIsDiscoverable"));
+        find_first_device = reinterpret_cast<FindFirstDeviceFn>(::GetProcAddress(mod, "BluetoothFindFirstDevice"));
+        find_next_device = reinterpret_cast<FindNextDeviceFn>(::GetProcAddress(mod, "BluetoothFindNextDevice"));
+        find_device_close = reinterpret_cast<FindDeviceCloseFn>(::GetProcAddress(mod, "BluetoothFindDeviceClose"));
+        if (!find_first_radio || !find_radio_close || !get_radio_info ||
+            !find_first_device || !find_next_device || !find_device_close) {
+            ::FreeLibrary(mod);
+            mod = nullptr;
+        }
+    }
+
+    [[nodiscard]] bool ready() const noexcept { return mod != nullptr; }
+
+    ~BluetoothApiLoader() {
+        if (mod) {
+            ::FreeLibrary(mod);
+            mod = nullptr;
+        }
+    }
+};
+
+std::string format_bt_address(const BLUETOOTH_ADDRESS& addr) {
+    char buf[24]{};
+    std::snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+                  addr.rgBytes[5], addr.rgBytes[4], addr.rgBytes[3],
+                  addr.rgBytes[2], addr.rgBytes[1], addr.rgBytes[0]);
+    return buf;
+}
+
+std::string normalize_bt_hex12(const std::string& hex12) {
+    if (hex12.size() != 12) return {};
+    std::string out;
+    out.reserve(17);
+    for (size_t i = 0; i < 12; i += 2) {
+        if (i > 0) out.push_back(':');
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(hex12[i]))));
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(hex12[i + 1]))));
+    }
+    return out;
+}
+
+std::string bt_manufacturer_name(USHORT id) {
+    switch (id) {
+        case 0x0002: return "Intel";
+        case 0x0006: return "Microsoft";
+        case 0x000A: return "Qualcomm (CSR)";
+        case 0x000F: return "Broadcom";
+        case 0x001D: return "Qualcomm";
+        case 0x0046: return "MediaTek";
+        case 0x004C: return "Apple";
+        case 0x005D: return "Realtek";
+        case 0x0075: return "Samsung";
+        default: {
+            char buf[16]{};
+            std::snprintf(buf, sizeof(buf), "0x%04X", static_cast<unsigned>(id));
+            return buf;
+        }
+    }
+}
+
+std::string bt_class_to_category(ULONG cod) {
+    const ULONG major = (cod >> 8) & 0x1Fu;
+    const ULONG minor = (cod >> 2) & 0x3Fu;
+    switch (major) {
+        case 1: return "Computer";
+        case 2: return "Phone";
+        case 3: return "Network";
+        case 4: return "Audio";
+        case 5: {
+            if ((minor & 0x30u) == 0x20u) return "Mouse";
+            if ((minor & 0x30u) == 0x10u) return "Keyboard";
+            if ((minor & 0x0Fu) == 0x01u || (minor & 0x0Fu) == 0x02u) return "Gamepad";
+            return "Peripheral";
+        }
+        case 6: return "Imaging";
+        case 7: return "Wearable";
+        default: return "Other";
+    }
+}
+
+struct BtPnpExtra {
+    std::string name;
+    int battery_percent = -1;
+    bool connected = false;
+    bool is_ble = false;
+};
+
+void collect_bt_pnp_map(std::unordered_map<std::string, BtPnpExtra>& out_map) {
+    // {104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2 -> Bluetooth device battery level (BYTE 0..100)
+    static constexpr DEVPROPKEY kPkeyBtBattery = {
+        {0x104EA319, 0x6EE2, 0x4701, {0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5}}, 2
+    };
+    // {2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}, 1 -> DEVPKEY_Bluetooth_DeviceAddress (STRING, 12 hex chars)
+    static constexpr DEVPROPKEY kPkeyBtAddress = {
+        {0x2BD67D8B, 0x8BEB, 0x48D5, {0x87, 0xE0, 0x6C, 0xDA, 0x34, 0x28, 0x04, 0x0A}}, 1
+    };
+    // {83DA6326-97A6-4088-9453-A1923F573B29}, 15 -> DEVPKEY_Device_IsConnected (BOOLEAN)
+    static constexpr DEVPROPKEY kPkeyDevConnected = {
+        {0x83DA6326, 0x97A6, 0x4088, {0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29}}, 15
+    };
+
+    auto scan_enumerator = [&](const wchar_t* enumerator, bool is_ble) {
+        HDEVINFO devs = ::SetupDiGetClassDevsW(nullptr, enumerator, nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+        if (devs == INVALID_HANDLE_VALUE) return;
+
+        SP_DEVINFO_DATA dev{};
+        dev.cbSize = sizeof(dev);
+        for (DWORD idx = 0; ::SetupDiEnumDeviceInfo(devs, idx, &dev); ++idx) {
+            std::string addr_norm;
+            DEVPROPTYPE prop_type = 0;
+            wchar_t addr_buf[64]{};
+            if (::SetupDiGetDevicePropertyW(devs, &dev, &kPkeyBtAddress, &prop_type,
+                                            reinterpret_cast<PBYTE>(addr_buf), sizeof(addr_buf), nullptr, 0) &&
+                prop_type == DEVPROP_TYPE_STRING) {
+                std::string raw = win::wide_to_utf8(addr_buf);
+                std::string hex;
+                for (char ch : raw) {
+                    if (std::isxdigit(static_cast<unsigned char>(ch))) hex.push_back(ch);
+                }
+                addr_norm = normalize_bt_hex12(hex);
+            }
+            if (addr_norm.empty()) {
+                wchar_t inst_id[256]{};
+                if (::SetupDiGetDeviceInstanceIdW(devs, &dev, inst_id, 256, nullptr)) {
+                    std::string s = win::wide_to_utf8(inst_id);
+                    size_t pos = s.find("DEV_");
+                    if (pos != std::string::npos && pos + 16 <= s.size()) {
+                        std::string hex = s.substr(pos + 4, 12);
+                        bool ok = true;
+                        for (char ch : hex) {
+                            if (!std::isxdigit(static_cast<unsigned char>(ch))) { ok = false; break; }
+                        }
+                        if (ok) addr_norm = normalize_bt_hex12(hex);
+                    } else {
+                        // Also match "..._AABBCCDDEEFF_..." in BTHENUM service nodes
+                        size_t sep = s.find_last_of('\\');
+                        if (sep != std::string::npos) {
+                            std::string tail = s.substr(sep + 1);
+                            for (size_t p = 0; p + 12 <= tail.size(); ++p) {
+                                if (p > 0 && tail[p - 1] != '_' && tail[p - 1] != '&') continue;
+                                bool all_hex = true;
+                                for (size_t k = 0; k < 12; ++k) {
+                                    if (!std::isxdigit(static_cast<unsigned char>(tail[p + k]))) { all_hex = false; break; }
+                                }
+                                if (all_hex && (p + 12 == tail.size() || tail[p + 12] == '_' || tail[p + 12] == '&')) {
+                                    std::string cand = tail.substr(p, 12);
+                                    if (cand != "000000000000") {
+                                        addr_norm = normalize_bt_hex12(cand);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (addr_norm.empty()) continue;
+
+            auto& entry = out_map[addr_norm];
+            if (is_ble) entry.is_ble = true;
+
+            BYTE bat = 0;
+            if (::SetupDiGetDevicePropertyW(devs, &dev, &kPkeyBtBattery, &prop_type,
+                                            &bat, sizeof(bat), nullptr, 0) &&
+                prop_type == DEVPROP_TYPE_BYTE && bat <= 100) {
+                entry.battery_percent = static_cast<int>(bat);
+            }
+
+            DEVPROP_BOOLEAN conn = DEVPROP_FALSE;
+            if (::SetupDiGetDevicePropertyW(devs, &dev, &kPkeyDevConnected, &prop_type,
+                                            reinterpret_cast<PBYTE>(&conn), sizeof(conn), nullptr, 0) &&
+                prop_type == DEVPROP_TYPE_BOOLEAN && conn == DEVPROP_TRUE) {
+                entry.connected = true;
+            }
+
+            if (entry.name.empty()) {
+                wchar_t name_buf[256]{};
+                if (::SetupDiGetDeviceRegistryPropertyW(devs, &dev, SPDRP_FRIENDLYNAME, nullptr,
+                                                        reinterpret_cast<PBYTE>(name_buf), sizeof(name_buf), nullptr) ||
+                    ::SetupDiGetDeviceRegistryPropertyW(devs, &dev, SPDRP_DEVICEDESC, nullptr,
+                                                        reinterpret_cast<PBYTE>(name_buf), sizeof(name_buf), nullptr)) {
+                    std::string n = win::wide_to_utf8(name_buf);
+                    if (!n.empty() && n.find("Bluetooth") != 0) {
+                        entry.name = std::move(n);
+                    }
+                }
+            }
+        }
+        ::SetupDiDestroyDeviceInfoList(devs);
+    };
+
+    scan_enumerator(L"BTHENUM", false);
+    scan_enumerator(L"BTHLE", true);
+}
+
 struct WlanConnectionInfo {
     std::string ssid;
     std::string phy_type;
@@ -1012,6 +1238,11 @@ struct PerformanceCollector::Impl {
     // WLAN handle for Wi-Fi SSID & signal
     WlanApiLoader wlan_api;
     HANDLE wlan_handle = nullptr;
+
+    // Bluetooth lazy loader & cached state (polled every 4s)
+    BluetoothApiLoader bt_api;
+    BluetoothPerformance bt_state;
+    uint64_t last_bt_sample_ms = 0;
 
     // Cached slow-changing metadata to avoid expensive per-tick RPC / EC IOCTLs
     uint64_t installed_phys_bytes = 0;
@@ -2008,6 +2239,126 @@ struct PerformanceCollector::Impl {
 
         ::FreeMibTable(table);
     }
+
+    void sample_bluetooth(bool force_refresh = false) {
+        const uint64_t now_ms = win::now_monotonic_ms();
+        if (!force_refresh && last_bt_sample_ms != 0 && (now_ms - last_bt_sample_ms) < 4000) {
+            if (bt_state.present) {
+                bt_state.connected_history.push(static_cast<float>(bt_state.connected_count));
+            }
+            return;
+        }
+        last_bt_sample_ms = now_ms;
+
+        bt_api.init();
+        if (!bt_api.ready()) {
+            bt_state.present = false;
+            return;
+        }
+
+        BLUETOOTH_FIND_RADIO_PARAMS rparams{};
+        rparams.dwSize = sizeof(rparams);
+        HANDLE h_radio = nullptr;
+        HBLUETOOTH_RADIO_FIND h_find = bt_api.find_first_radio(&rparams, &h_radio);
+        if (!h_find || !h_radio) {
+            bt_state.present = false;
+            bt_state.radio_on = false;
+            bt_state.devices.clear();
+            bt_state.connected_count = 0;
+            bt_state.paired_count = 0;
+            return;
+        }
+
+        bt_state.present = true;
+        bt_state.radio_on = true;
+        bt_state.connectable = bt_api.is_connectable ? (bt_api.is_connectable(h_radio) != FALSE) : false;
+        bt_state.discoverable = bt_api.is_discoverable ? (bt_api.is_discoverable(h_radio) != FALSE) : false;
+
+        BLUETOOTH_RADIO_INFO rinfo{};
+        rinfo.dwSize = sizeof(rinfo);
+        if (bt_api.get_radio_info(h_radio, &rinfo) == ERROR_SUCCESS) {
+            bt_state.radio_name = win::wide_to_utf8(rinfo.szName);
+            bt_state.radio_address = format_bt_address(rinfo.address);
+            bt_state.manufacturer = bt_manufacturer_name(rinfo.manufacturer);
+        }
+
+        std::unordered_map<std::string, BtPnpExtra> pnp_map;
+        collect_bt_pnp_map(pnp_map);
+
+        std::unordered_map<std::string, BluetoothDeviceInfo> dev_map;
+
+        BLUETOOTH_DEVICE_SEARCH_PARAMS dparams{};
+        dparams.dwSize = sizeof(dparams);
+        dparams.fReturnAuthenticated = TRUE;
+        dparams.fReturnRemembered = TRUE;
+        dparams.fReturnConnected = TRUE;
+        dparams.fReturnUnknown = FALSE;
+        dparams.fIssueInquiry = FALSE;
+        dparams.cTimeoutMultiplier = 0;
+        dparams.hRadio = h_radio;
+
+        BLUETOOTH_DEVICE_INFO dinfo{};
+        dinfo.dwSize = sizeof(dinfo);
+        HBLUETOOTH_DEVICE_FIND df = bt_api.find_first_device(&dparams, &dinfo);
+        if (df) {
+            do {
+                BluetoothDeviceInfo item;
+                item.address = format_bt_address(dinfo.Address);
+                item.name = win::wide_to_utf8(dinfo.szName);
+                if (item.name.empty()) item.name = item.address;
+                item.category = bt_class_to_category(dinfo.ulClassofDevice);
+                item.connected = (dinfo.fConnected != FALSE);
+                item.paired = (dinfo.fRemembered != FALSE || dinfo.fAuthenticated != FALSE);
+
+                auto pit = pnp_map.find(item.address);
+                if (pit != pnp_map.end()) {
+                    item.battery_percent = pit->second.battery_percent;
+                    item.is_ble = pit->second.is_ble;
+                    if (pit->second.connected) item.connected = true;
+                }
+                dev_map[item.address] = std::move(item);
+            } while (bt_api.find_next_device(df, &dinfo));
+            bt_api.find_device_close(df);
+        }
+
+        // Add BLE-only devices present in PnP (BTHLE) that Classic enumeration doesn't list
+        for (const auto& [addr, extra] : pnp_map) {
+            if (!extra.is_ble) continue;
+            if (dev_map.find(addr) != dev_map.end()) continue;
+            if (extra.name.empty()) continue;
+            BluetoothDeviceInfo item;
+            item.address = addr;
+            item.name = extra.name;
+            item.category = "BLE";
+            item.connected = extra.connected;
+            item.paired = true;
+            item.is_ble = true;
+            item.battery_percent = extra.battery_percent;
+            dev_map[addr] = std::move(item);
+        }
+
+        ::CloseHandle(h_radio);
+        bt_api.find_radio_close(h_find);
+
+        bt_state.devices.clear();
+        bt_state.devices.reserve(dev_map.size());
+        uint32_t conn_cnt = 0;
+        for (auto& [addr, d] : dev_map) {
+            if (d.connected) ++conn_cnt;
+            bt_state.devices.push_back(std::move(d));
+        }
+        std::sort(bt_state.devices.begin(), bt_state.devices.end(),
+                  [](const BluetoothDeviceInfo& a, const BluetoothDeviceInfo& b) {
+                      if (a.connected != b.connected) return a.connected > b.connected;
+                      const bool ab = (a.battery_percent >= 0);
+                      const bool bb = (b.battery_percent >= 0);
+                      if (ab != bb) return ab > bb;
+                      return a.name < b.name;
+                  });
+        bt_state.connected_count = conn_cnt;
+        bt_state.paired_count = static_cast<uint32_t>(bt_state.devices.size());
+        bt_state.connected_history.push(static_cast<float>(conn_cnt));
+    }
 };
 
 PerformanceCollector::PerformanceCollector() : impl_(std::make_unique<Impl>()) {}
@@ -2033,6 +2384,7 @@ void PerformanceCollector::collect(
     impl_->sample_disks_and_gpus(out_gpu_by_pid, known_pids);
     impl_->sample_memory();
     impl_->sample_networks(false);
+    impl_->sample_bluetooth(false);
 
     const uint64_t now_ms = win::now_monotonic_ms();
     SYSTEM_POWER_STATUS sps{};
@@ -2053,6 +2405,7 @@ void PerformanceCollector::collect(
     out_perf.cpu = impl_->cpu_state;
     out_perf.memory = impl_->mem_state;
     out_perf.battery = impl_->battery_state;
+    out_perf.bluetooth = impl_->bt_state;
 
     out_perf.disks.clear();
     out_perf.disks.reserve(impl_->disk_states.size());
@@ -2082,6 +2435,7 @@ void PerformanceCollector::collect_fast_initial(
     out_perf.cpu = impl_->cpu_state;
     out_perf.memory = impl_->mem_state;
     out_perf.battery = impl_->battery_state;
+    out_perf.bluetooth = impl_->bt_state;
 
     impl_->export_networks(out_perf.networks);
 }
