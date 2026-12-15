@@ -1292,7 +1292,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                     .bind_two_way(bound)
             );
     };
-    auto build_appearance_tab = [&state, wrap_tab, &make_combo_card]() -> ktui::WidgetPtr {
+    auto build_appearance_tab = [&state, wrap_tab, make_combo_card]() -> ktui::WidgetPtr {
         const bool hw_active = state.window && state.window->is_hardware_accelerated();
         const std::string hw_desc = hw_active
             ? KTMT("Improves UI smoothness, but increases memory usage (currently running: DirectX 11 hardware acceleration)")
@@ -1492,7 +1492,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         return wrap_tab(std::move(cards));
     };
 
-    auto build_general_tab = [&state, wrap_tab, &make_combo_card, &make_toggle_card, &make_simple_toggle_card]() -> ktui::WidgetPtr {
+    auto build_general_tab = [&state, wrap_tab, make_combo_card, make_toggle_card, make_simple_toggle_card]() -> ktui::WidgetPtr {
         std::vector<ktui::WidgetPtr> cards;
         cards.push_back(make_combo_card(
             "Default start page", "Page opened by default when Task Manager starts",
@@ -1718,7 +1718,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
         return wrap_tab(std::move(cards));
     };
 
-    auto build_updates_tab = [&state, wrap_tab, &make_combo_card, &make_simple_toggle_card]() -> ktui::WidgetPtr {
+    auto build_updates_tab = [&state, wrap_tab, make_combo_card, make_simple_toggle_card]() -> ktui::WidgetPtr {
         static constexpr float kControlWidth = kSettingsControlWidth;
         const std::string cur_ver = std::string("v") + ktm::Updater::current_version();
         const std::string card_header = std::string(KTMT("Software updates")) + " (" + cur_ver + ")";
