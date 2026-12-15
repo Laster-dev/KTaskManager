@@ -44,7 +44,6 @@ struct AppConfig {
     bool cpu_show_kernel_times = false;
     int gpu_view_mode = 0;
     std::string gpu_focus_engine = "3D";
-    bool perf_summary_view = false;
     std::string perf_selected = "cpu";
     int startup_pivot_idx = 0;
     int settings_pivot_idx = 0;

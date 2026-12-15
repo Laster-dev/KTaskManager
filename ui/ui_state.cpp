@@ -1084,46 +1084,6 @@ void toggle_pause_update_speed(UiAppState& state) {
     }
 }
 
-void toggle_perf_summary_view(UiAppState& state, int mode) {
-    const int target = (state.perf_summary_mode.get() == mode) ? 0 : std::clamp(mode, 0, 2);
-    if (state.perf_summary_mode.get() == target) {
-        return;
-    }
-    if (target != 0) {
-        if (state.window && state.perf_summary_mode.get() == 0) {
-            const auto sz = state.window->size();
-            if (sz.x >= 500.0f && sz.y >= 400.0f) {
-                state.saved_normal_width = sz.x;
-                state.saved_normal_height = sz.y;
-                state.has_saved_normal_size = true;
-            }
-        }
-        if (state.nav_selected.get() != "performance") {
-            state.nav_selected.set("performance");
-        }
-        state.perf_summary_mode.set(target);
-        if (state.window) {
-            if (auto* pw = state.window->platform_window()) {
-                pw->set_min_size(target == 1 ? ktui::Vec2{260.0f, 360.0f} : ktui::Vec2{340.0f, 240.0f});
-            }
-            state.window->set_size(target == 1 ? ktui::Vec2{300.0f, 580.0f} : ktui::Vec2{460.0f, 320.0f});
-            state.window->request_redraw();
-        }
-    } else {
-        state.perf_summary_mode.set(0);
-        if (state.window) {
-            if (auto* pw = state.window->platform_window()) {
-                pw->set_min_size({920.0f, 600.0f});
-            }
-            const float w = std::max(920.0f, state.saved_normal_width);
-            const float h = std::max(600.0f, state.saved_normal_height);
-            state.window->set_size({w, h});
-            state.window->request_redraw();
-        }
-    }
-    save_ui_config(state);
-}
-
 void ensure_system_fonts(UiAppState& state) {
     if (state.system_fonts_loaded) return;
     state.system_fonts = enumerate_system_font_families();
@@ -1498,13 +1458,12 @@ void save_ui_config(UiAppState& state) {
     cfg.cpu_show_kernel_times = state.cpu_show_kernel_times.get();
     cfg.gpu_view_mode = state.gpu_view_mode.get();
     cfg.gpu_focus_engine = state.gpu_focus_engine.get();
-    cfg.perf_summary_view = false;
     cfg.perf_selected = state.perf_selected.get();
     cfg.startup_pivot_idx = std::clamp(state.startup_pivot_idx.get(), 0, 6);
     cfg.settings_pivot_idx = std::clamp(state.settings_pivot_idx.get(), 0, 4);
     cfg.app_history_reset_time_ft = state.app_history_reset_time_ft;
 
-    if (state.window && state.perf_summary_mode.get() == 0) {
+    if (state.window) {
         HWND hwnd = state.window->platform_window()
             ? static_cast<HWND>(state.window->platform_window()->get_native_handle())
             : nullptr;

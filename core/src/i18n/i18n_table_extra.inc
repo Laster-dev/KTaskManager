@@ -9,7 +9,6 @@
 {"Focus", {"焦点", "焦點", "フォーカス", "포커스", "Focus", "Fokus", "Enfoque"}},
 {"List", {"列表", "清單", "リスト", "목록", "Liste", "Liste", "Lista"}},
 {"Copy summary", {"复制摘要", "複製摘要", "概要をコピー", "요약 복사", "Copier le résumé", "Zusammenfassung kopieren", "Copiar resumen"}},
-{"Graph summary", {"图形摘要", "圖形摘要", "グラフの概要", "그래프 요약", "Résumé graphique", "Grafikzusammenfassung", "Resumen gráfico"}},
 {"Resource Monitor", {"资源监视器", "資源監視器", "リソース モニター", "리소스 모니터", "Moniteur de ressources", "Ressourcenmonitor", "Monitor de recursos"}},
 {"Copy command / path", {"复制命令 / 路径", "複製命令 / 路徑", "コマンド / パスをコピー", "명령 / 경로 복사", "Copier la commande / le chemin", "Befehl / Pfad kopieren", "Copiar comando / ruta"}},
 {"Copied to clipboard", {"已复制到剪贴板", "已複製到剪貼簿", "クリップボードにコピーしました", "클립보드에 복사되었습니다", "Copié dans le presse-papiers", "In die Zwischenablage kopiert", "Copiado al portapapeles"}},

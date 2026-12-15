@@ -816,80 +816,58 @@ int main(int argc, char** argv) {
                     }
                 }
             })
-            .bind(st->perf_summary_mode, [st](ktui::RenderNavigationView& nv, int mode) {
-                const bool summary = (mode != 0);
-                nv.set_pane_display_mode(summary ? ktui::NavigationPaneDisplayMode::LeftMinimal
-                                                 : ktui::NavigationPaneDisplayMode::Left);
-                if (summary) {
-                    nv.set_pane_open(false, false);
-                } else {
-                    nv.set_pane_open(st->nav_pane_open, false);
-                }
-            })
             .bind_two_way(st->nav_selected);
 
         std::vector<ktui::WidgetPtr> root_children;
         if (!is_admin) {
             root_children.push_back(
-                ktui::Visibility {
-                    ktui::InfoBar(KTMT("Running in low-privilege mode; some protected processes, service controls, and system information may be incomplete."))
-                        .title(KTMT("Permission notice"))
-                        .severity(ktui::InfoBarSeverity::Warning)
-                        .action_text(KTMT("Elevate now"))
-                        .is_closable(true)
-                        .on_action([st]() {
-                            ktm::ui::relaunch_self_as_admin(*st);
-                        })
-                        .bind_two_way(st->low_priv_infobar_open)
-                }
-                .visible(true)
-                .bind(st->perf_summary_mode, [](ktui::RenderVisibility& v, int mode) {
-                    v.set_visible(mode == 0);
-                })
+                ktui::InfoBar(KTMT("Running in low-privilege mode; some protected processes, service controls, and system information may be incomplete."))
+                    .title(KTMT("Permission notice"))
+                    .severity(ktui::InfoBarSeverity::Warning)
+                    .action_text(KTMT("Elevate now"))
+                    .is_closable(true)
+                    .on_action([st]() {
+                        ktm::ui::relaunch_self_as_admin(*st);
+                    })
+                    .bind_two_way(st->low_priv_infobar_open)
             );
         }
         root_children.push_back(
-            ktui::Visibility {
-                ktui::InfoBar(st->update_banner_message.get())
-                    .title(st->update_banner_title.get().empty() ? KTMT("Update available") : st->update_banner_title.get())
-                    .severity(ktui::InfoBarSeverity::Informational)
-                    .action_text(KTMT("Update now"))
-                    .is_closable(true)
-                    .is_open(st->update_banner_open.get())
-                    .on_action([st]() {
-                        const int stg = st->update_stage.get();
-                        if (stg == 5 && !st->downloaded_update_path.empty()) {
-                            ktm::ui::apply_downloaded_update(*st);
-                        } else if (stg == 4) {
-                            ktm::ui::cancel_update_operation(*st);
-                        } else if (!st->latest_release.download_url.empty()) {
-                            ktm::ui::start_download_update(st->shared_from_this(), false);
-                        } else {
-                            st->settings_pivot_idx.set(3);
-                            st->nav_selected.set("__settings__");
-                        }
-                    })
-                    .bind(st->update_stage, [](ktui::RenderInfoBar& ib, int stg) {
-                        if (stg == 5) {
-                            ib.set_severity(ktui::InfoBarSeverity::Success);
-                        } else if (stg == 6) {
-                            ib.set_severity(ktui::InfoBarSeverity::Error);
-                        } else {
-                            ib.set_severity(ktui::InfoBarSeverity::Informational);
-                        }
-                    })
-                    .bind(st->update_banner_title, [](ktui::RenderInfoBar& ib, const std::string& t) {
-                        ib.set_title(t);
-                    })
-                    .bind(st->update_banner_message, [](ktui::RenderInfoBar& ib, const std::string& m) {
-                        ib.set_message(m);
-                    })
-                    .bind_two_way(st->update_banner_open)
-            }
-            .visible(true)
-            .bind(st->perf_summary_mode, [](ktui::RenderVisibility& v, int mode) {
-                v.set_visible(mode == 0);
-            })
+            ktui::InfoBar(st->update_banner_message.get())
+                .title(st->update_banner_title.get().empty() ? KTMT("Update available") : st->update_banner_title.get())
+                .severity(ktui::InfoBarSeverity::Informational)
+                .action_text(KTMT("Update now"))
+                .is_closable(true)
+                .is_open(st->update_banner_open.get())
+                .on_action([st]() {
+                    const int stg = st->update_stage.get();
+                    if (stg == 5 && !st->downloaded_update_path.empty()) {
+                        ktm::ui::apply_downloaded_update(*st);
+                    } else if (stg == 4) {
+                        ktm::ui::cancel_update_operation(*st);
+                    } else if (!st->latest_release.download_url.empty()) {
+                        ktm::ui::start_download_update(st->shared_from_this(), false);
+                    } else {
+                        st->settings_pivot_idx.set(3);
+                        st->nav_selected.set("__settings__");
+                    }
+                })
+                .bind(st->update_stage, [](ktui::RenderInfoBar& ib, int stg) {
+                    if (stg == 5) {
+                        ib.set_severity(ktui::InfoBarSeverity::Success);
+                    } else if (stg == 6) {
+                        ib.set_severity(ktui::InfoBarSeverity::Error);
+                    } else {
+                        ib.set_severity(ktui::InfoBarSeverity::Informational);
+                    }
+                })
+                .bind(st->update_banner_title, [](ktui::RenderInfoBar& ib, const std::string& t) {
+                    ib.set_title(t);
+                })
+                .bind(st->update_banner_message, [](ktui::RenderInfoBar& ib, const std::string& m) {
+                    ib.set_message(m);
+                })
+                .bind_two_way(st->update_banner_open)
         );
         root_children.push_back(ktui::Expanded { std::move(nav) });
 

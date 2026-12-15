@@ -253,7 +253,6 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.cpu_show_kernel_times = get_bool("cpu_show_kernel_times", cfg.cpu_show_kernel_times);
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
     cfg.gpu_focus_engine = get_str("gpu_focus_engine", cfg.gpu_focus_engine);
-    cfg.perf_summary_view = get_bool("perf_summary_view", cfg.perf_summary_view);
     cfg.perf_selected = get_str("perf_selected", cfg.perf_selected);
     cfg.startup_pivot_idx = std::clamp(get_int("startup_pivot_idx", cfg.startup_pivot_idx), 0, 6);
     cfg.settings_pivot_idx = std::clamp(get_int("settings_pivot_idx", cfg.settings_pivot_idx), 0, 4);
@@ -335,7 +334,6 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("cpu_show_kernel_times", cfg.cpu_show_kernel_times ? "1" : "0");
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
     put("gpu_focus_engine", cfg.gpu_focus_engine);
-    put("perf_summary_view", cfg.perf_summary_view ? "1" : "0");
     put("perf_selected", cfg.perf_selected);
     put("startup_pivot_idx", std::to_string(cfg.startup_pivot_idx));
     put("settings_pivot_idx", std::to_string(cfg.settings_pivot_idx));

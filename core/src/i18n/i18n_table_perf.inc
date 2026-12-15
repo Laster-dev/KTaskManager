@@ -91,8 +91,6 @@
 {"Power limit:", {"功耗上限:", "功耗上限：", "電力上限:", "전력 한도:", "Limite de puissance :", "Leistungsgrenze:", "Límite de potencia:"}},
 {"Max temperature:", {"最高温度:", "最高溫度：", "最高温度:", "최고 온도:", "Température maximale :", "Max. Temperatur:", "Temperatura máxima:"}},
 {"Max core clock:", {"最高核心频率:", "最高核心頻率：", "最大コア クロック:", "최대 코어 클록:", "Fréquence cœur max. :", "Max. Kerntakt:", "Reloj máximo del núcleo:"}},
-{"Summary view (left list)", {"摘要视图 (左侧列表)", "摘要檢視 (左側清單)", "概要ビュー (左側の一覧)", "요약 보기(왼쪽 목록)", "Vue récapitulative (liste à gauche)", "Zusammenfassungsansicht (linke Liste)", "Vista de resumen (lista izquierda)"}},
-{"Graph summary view (right chart)", {"图形摘要视图 (右侧图表)", "圖形摘要檢視 (右側圖表)", "グラフ概要ビュー (右側のグラフ)", "그래프 요약 보기(오른쪽 차트)", "Vue récapitulative graphique (graphique à droite)", "Diagrammzusammenfassung (rechtes Diagramm)", "Vista de resumen gráfico (gráfico derecho)"}},
 {"Paused (Space)", {"已暂停 (Space)", "已暫停 (Space)", "一時停止 (Space)", "일시 중지됨 (Space)", "En pause (Espace)", "Angehalten (Leertaste)", "En pausa (Espacio)"}},
 {"Recv ", {"收 ", "收 ", "受信 ", "수신 ", "Réc. ", "Empf. ", "Rec. "}},
 {" send ", {" 发 ", " 發 ", " 送信 ", " 보내기 ", " envoi ", " Senden ", " envío "}},

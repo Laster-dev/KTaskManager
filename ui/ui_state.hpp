@@ -279,7 +279,6 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     // Per-process live monitoring pages (dynamic sidebar tabs, cleared on process exit or app close)
     std::vector<std::shared_ptr<MonitoredProcessState>> monitored_procs;
     ktui::State<uint64_t> monitored_procs_rev{0};
-    ktui::State<int> perf_summary_mode{0}; // 0=完整视图, 1=左侧列表摘要, 2=右侧图表摘要
     float saved_normal_width = 1180.0f;
     float saved_normal_height = 760.0f;
     int saved_window_x = 0;
@@ -287,7 +286,6 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     bool has_saved_window_pos = false;
     bool saved_window_maximized = false;
     bool nav_pane_open = false;
-    bool has_saved_normal_size = false;
     bool force_quitting = false;
     std::atomic<bool> in_tray_background{false};
     std::function<void()> restore_from_tray;
@@ -402,7 +400,6 @@ void apply_menu_scale(UiAppState& state, int idx) noexcept;
 float density_row_height(const UiAppState& state) noexcept;
 void release_inactive_page_caches(UiAppState& state, const std::string& active_page_id);
 void trim_process_memory(UiAppState& state, bool deep_tray_release);
-void toggle_perf_summary_view(UiAppState& state, int mode);
 
 // Shared Win11-style vector waveform renderer (defined in page_performance.cpp)
 inline constexpr uint32_t kPerfCpuColor  = 0x117DBB;
