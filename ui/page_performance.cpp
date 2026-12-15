@@ -1476,7 +1476,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     },
                     nullptr));
             }
-            // Only show connected (active) network adapters, matching Windows 11 Task Manager
+            // Show active (connected) network adapters, matching Windows 11 Task Manager
             size_t shown_nets = 0;
             for (size_t i = 0; i < perf.networks.size(); ++i) {
                 if (!perf.networks[i].connected) continue;
@@ -1595,12 +1595,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     auto make_chart_pointer_handler = [&state](std::string chart_id,
                                               std::function<void(ChartInspectState&)> populate_fn) {
         return [&state, cid = std::move(chart_id), pop = std::move(populate_fn)](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
-            state.last_chart_pointer_ts = std::chrono::steady_clock::now();
-            if (ev.button == ktui::PointerButton::Secondary) {
-                clear_chart_inspect(state);
-                return;
-            }
             if (ev.button == ktui::PointerButton::Primary) {
+                state.last_chart_pointer_ts = std::chrono::steady_clock::now();
                 begin_or_update_chart_inspect(state, cid, ev.local_position, sz, pop);
             }
         };
@@ -1797,12 +1793,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 .bind(state.cpu_show_kernel_times, [](ktui::RenderCanvas& c, bool) { c.mark_needs_paint(); })
                 .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
                 .on_pointer_down([&state](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
-                    state.last_chart_pointer_ts = std::chrono::steady_clock::now();
-                    if (ev.button == ktui::PointerButton::Secondary) {
-                        clear_chart_inspect(state);
-                        return;
-                    }
                     if (ev.button == ktui::PointerButton::Primary) {
+                        state.last_chart_pointer_ts = std::chrono::steady_clock::now();
                         handle_cpu_grid_pointer_down(state, ev, sz);
                     }
                 })

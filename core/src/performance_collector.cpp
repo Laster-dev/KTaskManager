@@ -1835,30 +1835,68 @@ struct PerformanceCollector::Impl {
         return out;
     }
 
+    void export_networks(std::vector<NetworkAdapterPerformance>& out) const {
+        out.clear();
+        out.reserve(net_states.size());
+        for (const auto& [luid, n] : net_states) {
+            out.push_back(n);
+        }
+        std::sort(out.begin(), out.end(), [](const NetworkAdapterPerformance& a, const NetworkAdapterPerformance& b) {
+            if (a.connected != b.connected) return a.connected > b.connected;
+            if (a.name != b.name) return a.name < b.name;
+            return a.luid < b.luid;
+        });
+    }
+
     void sample_networks(bool fast_only = false) {
         const uint64_t now_ms = win::now_monotonic_ms();
-        if (!fast_only && (last_net_meta_ms == 0 || (now_ms - last_net_meta_ms) >= 3000)) {
+        if (last_net_meta_ms == 0 || (!fast_only && (now_ms - last_net_meta_ms) >= 3000)) {
             std::unordered_map<uint64_t, std::pair<std::string, std::string>> luid_ips;
             ULONG addr_buf_len = 64 * 1024;
             std::vector<uint8_t> addr_buf(addr_buf_len);
-            if (::GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
-                                       nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(addr_buf.data()),
-                                       &addr_buf_len) == ERROR_SUCCESS) {
+            ULONG gaa_ret = ERROR_BUFFER_OVERFLOW;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                gaa_ret = ::GetAdaptersAddresses(
+                    AF_UNSPEC,
+                    GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                    nullptr,
+                    reinterpret_cast<PIP_ADAPTER_ADDRESSES>(addr_buf.data()),
+                    &addr_buf_len);
+                if (gaa_ret == ERROR_BUFFER_OVERFLOW && addr_buf_len > 0) {
+                    addr_buf.resize(addr_buf_len);
+                    continue;
+                }
+                break;
+            }
+            if (gaa_ret == ERROR_SUCCESS) {
                 for (auto* aa = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(addr_buf.data()); aa; aa = aa->Next) {
+                    if (aa->IfType == IF_TYPE_SOFTWARE_LOOPBACK || aa->IfType == IF_TYPE_TUNNEL) {
+                        continue;
+                    }
                     uint64_t luid = aa->Luid.Value;
                     auto& ips = luid_ips[luid];
+                    std::string link_local_v6;
                     for (auto* ua = aa->FirstUnicastAddress; ua; ua = ua->Next) {
                         if (!ua->Address.lpSockaddr) continue;
                         if (ua->Address.lpSockaddr->sa_family == AF_INET && ips.first.empty()) {
                             ips.first = format_adapter_ip(ua->Address);
-                        } else if (ua->Address.lpSockaddr->sa_family == AF_INET6 && ips.second.empty()) {
-                            ips.second = format_adapter_ip(ua->Address);
+                        } else if (ua->Address.lpSockaddr->sa_family == AF_INET6) {
+                            std::string v6 = format_adapter_ip(ua->Address);
+                            if (v6.empty()) continue;
+                            if (v6.rfind("fe80:", 0) == 0 || v6.rfind("FE80:", 0) == 0) {
+                                if (link_local_v6.empty()) link_local_v6 = std::move(v6);
+                            } else if (ips.second.empty()) {
+                                ips.second = std::move(v6);
+                            }
                         }
+                    }
+                    if (ips.second.empty() && !link_local_v6.empty()) {
+                        ips.second = std::move(link_local_v6);
                     }
                 }
             }
             cached_luid_ips = std::move(luid_ips);
-            if (hw_ready.load(std::memory_order_acquire)) {
+            if (!fast_only && hw_ready.load(std::memory_order_acquire)) {
                 cached_wlan_map = query_wlan_info();
             }
             last_net_meta_ms = now_ms;
@@ -1872,29 +1910,60 @@ struct PerformanceCollector::Impl {
             return;
         }
 
+        std::unordered_map<uint64_t, bool> seen_luids;
+        seen_luids.reserve(luid_ips.size() + 8);
+
         for (ULONG i = 0; i < table->NumEntries; ++i) {
             const auto& row = table->Table[i];
-            if (row.InterfaceAndOperStatusFlags.FilterInterface ||
-                !row.InterfaceAndOperStatusFlags.HardwareInterface) {
+            if (row.InterfaceAndOperStatusFlags.FilterInterface) {
                 continue;
             }
-            if (row.Type != IF_TYPE_ETHERNET_CSMACD && row.Type != IF_TYPE_IEEE80211) {
+            if (!row.InterfaceAndOperStatusFlags.HardwareInterface &&
+                !row.InterfaceAndOperStatusFlags.EndPointInterface) {
+                continue;
+            }
+            if (row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL) {
+                continue;
+            }
+            if (row.OperStatus == IfOperStatusNotPresent) {
                 continue;
             }
 
             const uint64_t luid = row.InterfaceLuid.Value;
+            auto ip_it = luid_ips.find(luid);
+            if (!luid_ips.empty()) {
+                if (ip_it == luid_ips.end()) {
+                    continue;
+                }
+            } else if (row.Type != IF_TYPE_ETHERNET_CSMACD && row.Type != IF_TYPE_IEEE80211) {
+                continue;
+            }
+
+            seen_luids[luid] = true;
             auto& net = net_states[luid];
             net.luid = luid;
             net.name = win::wide_to_utf8(row.Alias);
             net.description = win::wide_to_utf8(row.Description);
-            net.connection_type = (row.Type == IF_TYPE_IEEE80211) ? "Wi-Fi" : "Ethernet";
+            if (row.Type == IF_TYPE_IEEE80211) {
+                net.connection_type = "Wi-Fi";
+            } else if (row.Type == IF_TYPE_ETHERNET_CSMACD) {
+                net.connection_type = "Ethernet";
+            } else if (row.Type == IF_TYPE_PPP) {
+                net.connection_type = "PPP";
+            } else if (row.Type == IF_TYPE_WWANPP || row.Type == IF_TYPE_WWANPP2) {
+                net.connection_type = "Cellular";
+            } else {
+                net.connection_type = "Virtual";
+            }
             net.link_speed_bps = row.TransmitLinkSpeed;
             net.connected = (row.OperStatus == IfOperStatusUp);
 
-            auto ip_it = luid_ips.find(luid);
             if (ip_it != luid_ips.end()) {
                 net.ipv4_address = ip_it->second.first;
                 net.ipv6_address = ip_it->second.second;
+            } else {
+                net.ipv4_address.clear();
+                net.ipv6_address.clear();
             }
 
             if (row.Type == IF_TYPE_IEEE80211) {
@@ -1905,6 +1974,9 @@ struct PerformanceCollector::Impl {
                     if (!wit->second.phy_type.empty()) {
                         net.connection_type = wit->second.phy_type;
                     }
+                } else {
+                    net.ssid.clear();
+                    net.signal_strength = 0;
                 }
             }
 
@@ -1923,6 +1995,15 @@ struct PerformanceCollector::Impl {
             prev_net_bytes[luid] = PrevNetBytes{row.InOctets, row.OutOctets, now_ms};
             net.recv_kbps_history.push(static_cast<float>(net.recv_bps / 1000.0));
             net.send_kbps_history.push(static_cast<float>(net.send_bps / 1000.0));
+        }
+
+        for (auto it = net_states.begin(); it != net_states.end(); ) {
+            if (seen_luids.find(it->first) == seen_luids.end()) {
+                prev_net_bytes.erase(it->first);
+                it = net_states.erase(it);
+            } else {
+                ++it;
+            }
         }
 
         ::FreeMibTable(table);
@@ -1979,11 +2060,7 @@ void PerformanceCollector::collect(
         out_perf.disks.push_back(cd.state);
     }
 
-    out_perf.networks.clear();
-    out_perf.networks.reserve(impl_->net_states.size());
-    for (const auto& [luid, n] : impl_->net_states) {
-        out_perf.networks.push_back(n);
-    }
+    impl_->export_networks(out_perf.networks);
 
     out_perf.gpus.clear();
     out_perf.gpus.reserve(impl_->gpu_adapters.size());
@@ -2006,11 +2083,7 @@ void PerformanceCollector::collect_fast_initial(
     out_perf.memory = impl_->mem_state;
     out_perf.battery = impl_->battery_state;
 
-    out_perf.networks.clear();
-    out_perf.networks.reserve(impl_->net_states.size());
-    for (const auto& [luid, n] : impl_->net_states) {
-        out_perf.networks.push_back(n);
-    }
+    impl_->export_networks(out_perf.networks);
 }
 
 void PerformanceCollector::collect_light(
@@ -2025,11 +2098,7 @@ void PerformanceCollector::collect_light(
     out_perf.cpu = impl_->cpu_state;
     out_perf.memory = impl_->mem_state;
 
-    out_perf.networks.clear();
-    out_perf.networks.reserve(impl_->net_states.size());
-    for (const auto& [luid, n] : impl_->net_states) {
-        out_perf.networks.push_back(n);
-    }
+    impl_->export_networks(out_perf.networks);
 }
 
 } // namespace ktm

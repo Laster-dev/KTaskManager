@@ -25575,20 +25575,26 @@ void RenderCanvas::paint(PaintContext& ctx) {
 
 void RenderCanvas::setup_handlers() {
     // 交互式画布（绑定了按下或移动回调）立即抢占 GestureArena，防止在画布上涂鸦/拖拽时触发外层 ScrollView 滚动
-    m_pan.allow_pointer_predicate = [this](const PointerEvent&) {
-        return static_cast<bool>(m_data.on_pointer_down || m_data.on_pointer_move);
+    m_pan.allow_pointer_predicate = [this](const PointerEvent& ev) {
+        return ev.button == PointerButton::Primary &&
+               static_cast<bool>(m_data.on_pointer_down || m_data.on_pointer_move);
     };
-    m_pan.should_eager_accept_on_down = [this](const PointerEvent&) {
-        return static_cast<bool>(m_data.on_pointer_down || m_data.on_pointer_move);
+    m_pan.should_eager_accept_on_down = [this](const PointerEvent& ev) {
+        return ev.button == PointerButton::Primary &&
+               static_cast<bool>(m_data.on_pointer_down || m_data.on_pointer_move);
     };
     m_pan.on_start = [](const DragStartDetails&) {};
     add_recognizer(&m_pan);
 
     on_pointer_down = [this](PointerEvent& ev) {
         if (m_data.on_pointer_down) {
-            m_dragging = true;
+            if (ev.button == PointerButton::Primary) {
+                m_dragging = true;
+            }
             m_data.on_pointer_down(ev, m_size);
-            ev.stop_propagation();
+            if (ev.button == PointerButton::Primary) {
+                ev.stop_propagation();
+            }
             if (m_data.auto_repaint_on_input) mark_needs_paint();
         }
     };
