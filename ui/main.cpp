@@ -442,10 +442,28 @@ int main(int argc, char** argv) {
     auto tray = std::make_shared<ktm::win32_tray::SystemTrayIcon>();
     state->tray_icon = tray.get();
     auto on_perf_page = std::make_shared<std::atomic<bool>>(false);
-    uint64_t sub_token = state->engine.subscribe([weak_state = state->weak_from_this(), tray](const ktm::SnapshotPtr& snap) {
+    auto pending_snap_mtx = std::make_shared<std::mutex>();
+    auto pending_snap_slot = std::make_shared<ktm::SnapshotPtr>();
+    auto snap_dispatch_pending = std::make_shared<std::atomic<bool>>(false);
+    uint64_t sub_token = state->engine.subscribe([weak_state = state->weak_from_this(), tray,
+                                                  pending_snap_mtx, pending_snap_slot, snap_dispatch_pending](const ktm::SnapshotPtr& snap) {
         auto state = weak_state.lock();
         if (!state) return;
-        state->post_to_ui([state, snap, tray]() {
+        {
+            std::lock_guard<std::mutex> lk(*pending_snap_mtx);
+            *pending_snap_slot = snap;
+        }
+        if (snap_dispatch_pending->exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        if (!state->post_to_ui([state, tray, pending_snap_mtx, pending_snap_slot, snap_dispatch_pending]() {
+            ktm::SnapshotPtr snap;
+            {
+                std::lock_guard<std::mutex> lk(*pending_snap_mtx);
+                snap = std::move(*pending_snap_slot);
+                snap_dispatch_pending->store(false, std::memory_order_release);
+            }
+            if (!snap) return;
             if (!state->in_tray_background) {
                 state->snapshot = snap;
                 const auto now = std::chrono::steady_clock::now();
@@ -492,7 +510,9 @@ int main(int argc, char** argv) {
                 }
                 tray->update_metrics(tm);
             }
-        });
+        })) {
+            snap_dispatch_pending->store(false, std::memory_order_release);
+        }
     });
 
     // Background icon extraction finished (App History cold paths): bump rev so the page re-resolves

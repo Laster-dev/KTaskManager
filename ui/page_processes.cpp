@@ -629,7 +629,7 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
             shico.image = state.engine.icon_cache().service_host_icon(false);
             (*state.proc_row_icons)[grp_id] = std::move(shico);
         } else {
-            (*state.proc_row_icons)[grp_id] = resolve_row_icon(state.engine.icon_cache(), g->primary_image_path);
+            (*state.proc_row_icons)[grp_id] = resolve_row_icon_async(state.engine.icon_cache(), g->primary_image_path);
         }
         row.cell_meta(std::move(metas));
 
@@ -741,7 +741,7 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                     // Only msedge.exe (EdgeChromiumWorkUnitSubMonitor) keeps Taskmgr.exe's built-in WorkUnit icons.
                     if (lower_copy(cp->name) == "msedgewebview2.exe" &&
                         cp->package_full_name.empty() && !g->primary_image_path.empty()) {
-                        (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), g->primary_image_path);
+                        (*state.proc_row_icons)[cid] = resolve_row_icon_async(state.engine.icon_cache(), g->primary_image_path);
                     } else {
                         const bool dark = state.is_dark.get();
                         CachedRowIcon wuico;
@@ -765,7 +765,7 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                         (ce.use_host_icon && cp->package_full_name.empty() && !g->primary_image_path.empty())
                             ? g->primary_image_path
                             : cp->image_path;
-                    (*state.proc_row_icons)[cid] = resolve_row_icon(state.engine.icon_cache(), icon_path);
+                    (*state.proc_row_icons)[cid] = resolve_row_icon_async(state.engine.icon_cache(), icon_path);
                 }
                 crow.cell_meta(std::move(cmetas));
                 children.push_back(std::move(crow));
@@ -960,7 +960,7 @@ std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
         std::string tid = "tree:" + std::to_string(p->pid);
         row.id(tid);
         row.icon_svg("M0 0");
-        (*state.proc_row_icons)[tid] = resolve_row_icon(state.engine.icon_cache(), p->image_path);
+        (*state.proc_row_icons)[tid] = resolve_row_icon_async(state.engine.icon_cache(), p->image_path);
         row.cell_meta(std::move(metas));
 
         if (parent_visible) {
@@ -1319,18 +1319,44 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                     ktui::MenuFlyoutItem(KTMT("Process tree (parent/child)")).radio(true).checked(vm == 1).on_click([&state]() { state.proc_view_mode.set(1); })
                 }));
             return items;
+        });
+    struct ProcBindGuard {
+        bool initialized = false;
+        uint64_t rev = 0;
+        int view_mode = -1;
+        std::string query;
+        uint64_t cols_rev = 0;
+    };
+    auto bind_guard = std::make_shared<ProcBindGuard>();
+    auto refresh_if_needed = [&state, grid_ptr, bind_guard](ktui::RenderDataGrid& n, bool allow_freeze) {
+        *grid_ptr = &n;
+        const uint64_t cur_rev = state.rev.get();
+        const int cur_vm = state.proc_view_mode.get();
+        const std::string& cur_q = state.search_query.get();
+        const uint64_t cur_cols = state.proc_cols_rev;
+        if (bind_guard->initialized &&
+            bind_guard->rev == cur_rev &&
+            bind_guard->view_mode == cur_vm &&
+            bind_guard->query == cur_q &&
+            bind_guard->cols_rev == cur_cols) {
+            return;
+        }
+        bind_guard->initialized = true;
+        bind_guard->rev = cur_rev;
+        bind_guard->view_mode = cur_vm;
+        bind_guard->query = cur_q;
+        bind_guard->cols_rev = cur_cols;
+        update_processes_grid(state, n, allow_freeze);
+    };
+    grid
+        .bind(state.rev, [refresh_if_needed](ktui::RenderDataGrid& n, uint64_t) {
+            refresh_if_needed(n, true);
         })
-        .bind(state.rev, [&state, grid_ptr](ktui::RenderDataGrid& n, uint64_t) {
-            *grid_ptr = &n;
-            update_processes_grid(state, n, true);
+        .bind(state.proc_view_mode, [refresh_if_needed](ktui::RenderDataGrid& n, int) {
+            refresh_if_needed(n, false);
         })
-        .bind(state.proc_view_mode, [&state, grid_ptr](ktui::RenderDataGrid& n, int) {
-            *grid_ptr = &n;
-            update_processes_grid(state, n, false);
-        })
-        .bind(state.search_query, [&state, grid_ptr](ktui::RenderDataGrid& n, const std::string&) {
-            *grid_ptr = &n;
-            update_processes_grid(state, n, false);
+        .bind(state.search_query, [refresh_if_needed](ktui::RenderDataGrid& n, const std::string&) {
+            refresh_if_needed(n, false);
         });
 
     auto node = std::move(grid);

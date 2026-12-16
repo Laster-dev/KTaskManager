@@ -740,26 +740,40 @@ RgbaImagePtr IconCache::get_icon_for_path_sized(const std::string& file_path, in
 }
 
 RgbaImagePtr IconCache::get_icon_for_window(uint64_t hwnd_value, const std::string& fallback_path) {
-    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_value));
-    const int sm_dim = std::max(16, ::GetSystemMetrics(SM_CXSMICON));
-    if (hwnd && ::IsWindow(hwnd)) {
-        DWORD_PTR icon_res = 0;
-        if (::SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 50, &icon_res) && icon_res) {
-            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res), sm_dim)) {
-                return img;
+    if (hwnd_value != 0) {
+        const std::string key = "W:" + std::to_string(hwnd_value);
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (auto it = impl_->cache.find(key); it != impl_->cache.end()) {
+                return it->second;
             }
         }
-        if (::SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 50, &icon_res) && icon_res) {
-            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res), sm_dim)) {
-                return img;
+        HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_value));
+        const int sm_dim = std::max(16, ::GetSystemMetrics(SM_CXSMICON));
+        RgbaImagePtr img;
+        if (hwnd && ::IsWindow(hwnd)) {
+            DWORD_PTR icon_res = 0;
+            if (::SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 15, &icon_res) && icon_res) {
+                img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res), sm_dim);
+            }
+            if (!img && ::SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 15, &icon_res) && icon_res) {
+                img = hicon_to_rgba(reinterpret_cast<HICON>(icon_res), sm_dim);
+            }
+            if (!img) {
+                ULONG_PTR cls_icon = ::GetClassLongPtrW(hwnd, GCLP_HICONSM);
+                if (cls_icon) {
+                    img = hicon_to_rgba(reinterpret_cast<HICON>(cls_icon), sm_dim);
+                }
             }
         }
-        ULONG_PTR cls_icon = ::GetClassLongPtrW(hwnd, GCLP_HICONSM);
-        if (cls_icon) {
-            if (auto img = hicon_to_rgba(reinterpret_cast<HICON>(cls_icon), sm_dim)) {
-                return img;
-            }
+        if (!img) {
+            img = get_icon_for_path(fallback_path, false);
         }
+        if (img) {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            impl_->cache.emplace(key, img);
+        }
+        return img;
     }
     return get_icon_for_path(fallback_path, false);
 }

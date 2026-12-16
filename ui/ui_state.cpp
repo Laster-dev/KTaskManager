@@ -1246,10 +1246,9 @@ void release_inactive_page_caches(UiAppState& state, const std::string& active_p
         state.file_lock_pids.clear();
         state.file_lock_pids.shrink_to_fit();
     }
-    if (state.engine.icon_cache().cached_count() > 192) {
+    if (state.engine.icon_cache().cached_count() > 512) {
         state.engine.icon_cache().clear();
     }
-    ::HeapCompact(::GetProcessHeap(), 0);
 }
 
 void trim_process_memory(UiAppState& state, bool deep_tray_release) {
