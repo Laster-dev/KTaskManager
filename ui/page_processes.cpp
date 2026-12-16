@@ -488,7 +488,7 @@ void build_process_cells(
                 break;
             case ProcColId::Cpu:
                 out_cells.push_back(fmt_percent(p->cpu_percent));
-                out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(p->cpu_percent)});
+                out_meta.push_back(p->pid == 0 ? ktui::DataGridCellMeta{} : ktui::DataGridCellMeta{.heat = heat_from_percent(p->cpu_percent)});
                 break;
             case ProcColId::Memory:
                 out_cells.push_back(fmt_bytes(p->private_working_set_bytes));

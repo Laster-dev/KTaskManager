@@ -337,8 +337,9 @@ void RealIconDataGridStyle::paint(
     }
 
     const float row_h = (config.row_height > 0.0f) ? config.row_height : 30.0f;
-    const float scroll_y = state.scroll ? state.scroll->offset() : 0.0f;
-    const float round_scroll_y = state.scroll ? std::round(scroll_y) : 0.0f;
+    const float scroll_rs = (ctx.render_scale() > 0.01f) ? ctx.render_scale() : 1.0f;
+    const float scroll_y = state.scroll ? (static_cast<float>(std::lround(state.scroll->offset() * scroll_rs)) / scroll_rs) : 0.0f;
+    const float round_scroll_y = scroll_y;
 
     float icons_clip_top = body_vp.min_y;
     if (round_scroll_y > 0.5f && state.row_visuals && !state.order.empty()) {

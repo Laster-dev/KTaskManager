@@ -59,7 +59,8 @@ enum class PrimitiveFlags : uint16_t {
     HasDirectionalRim = 0x0400, // 方向性玻璃高光内描边 (Directional Fresnel Rim Highlight)
     OkLabGradient     = 0x0800, // OkLab 感知均匀色彩空间渐变插值
     HasAcrylicGrain   = 0x1000, // 零纹理亚克力物理微颗粒噪点
-    HasInsetShadow    = 0x2000  // 解析高斯内阴影 (Analytic SDF Inset Shadow)
+    HasInsetShadow    = 0x2000, // 解析高斯内阴影 (Analytic SDF Inset Shadow)
+    IsSubpixelGlyph   = 0x4000  // ClearType 3x1 RGB LCD 次像素字形 (存储于 color_atlas RGBA8)
 };
 
 // ClipRect::flags 位掩码定义
@@ -1339,7 +1340,8 @@ struct FontRasterResult {
     int32_t bearing_y{0};        // 顶部相对于基线的偏移 (向上为正)
     std::vector<uint8_t> r8_bitmap;    // 8-bit 单通道灰度覆盖率点阵 (0~255)
     bool is_color{false};              // 是否为彩色字形 (如 COLR/CPAL / Apple Color Emoji)
-    std::vector<uint8_t> rgba8_bitmap; // 直通非预乘 RGBA8 彩色点阵 (仅当 is_color == true 时有效)
+    bool is_subpixel{false};           // 是否为 ClearType 3x1 RGB 次像素覆盖率点阵 (存于 rgba8_bitmap 的 R/G/B 通道)
+    std::vector<uint8_t> rgba8_bitmap; // 直通非预乘 RGBA8 彩色点阵或 ClearType RGB 覆盖率点阵
 };
 
 } // namespace kernetile::text
@@ -1380,6 +1382,20 @@ public:
     {
         (void)subpixel_x;
         return rasterize_glyph(glyph_id, font_size, enable_stem_darkening);
+    }
+
+    // ClearType 3x1 RGB/BGR LCD 次像素字形光栅化 (遵循系统 ClearType 开关与子像素几何排列)
+    [[nodiscard]] virtual bool supports_cleartype() const noexcept { return false; }
+
+    [[nodiscard]] virtual FontRasterResult rasterize_glyph_cleartype(
+        uint32_t glyph_id,
+        float font_size,
+        float subpixel_x = 0.0f,
+        bool enable_stem_darkening = true)
+    {
+        return (subpixel_x != 0.0f)
+            ? rasterize_glyph_subpixel(glyph_id, font_size, subpixel_x, enable_stem_darkening)
+            : rasterize_glyph(glyph_id, font_size, enable_stem_darkening);
     }
 
     // 获取特定字号的基线与行度规参数
@@ -1449,6 +1465,7 @@ struct CachedGlyph {
     int32_t bearing_x{0};
     int32_t bearing_y{0};
     bool is_color{false};
+    bool is_subpixel{false};
 };
 
 struct TextStreamStats {
@@ -1472,6 +1489,13 @@ public:
     void set_color_atlas_provider(ColorAtlasProvider provider, void* ctx) noexcept {
         m_color_provider = provider;
         m_color_ctx = ctx;
+    }
+
+    void set_cleartype_enabled(bool enabled) noexcept {
+        m_cleartype_enabled = enabled;
+    }
+    [[nodiscard]] bool is_cleartype_enabled() const noexcept {
+        return m_cleartype_enabled;
     }
 
     ~TextStreamer() = default;
@@ -1505,28 +1529,40 @@ public:
             // 光栅化字形并灌入图集
             const float raw_x = (x + gp.x) * render_scale;
             const float raw_y = (y + gp.y) * render_scale;
+            const bool use_cleartype = (m_cleartype_enabled && m_engine.supports_cleartype() &&
+                                        raster_size <= 32.0f && m_color_provider != nullptr);
             uint32_t sub_phase = 0;
             float base_x = std::floor(raw_x + 0.5f);
-            if (raster_size <= 32.0f) {
+            float subpixel_x = 0.0f;
+            if (use_cleartype) {
+                // 3 相位水平亚像素定位 (0, 1/3, 2/3 px)，精确对齐 LCD R/G/B 三个物理子像素，兼顾锐利笔画与均匀字距
+                const float shifted = raw_x + (1.0f / 6.0f);
+                base_x = std::floor(shifted);
+                sub_phase = std::min<uint32_t>(2u, static_cast<uint32_t>((shifted - base_x) * 3.0f));
+                subpixel_x = static_cast<float>(sub_phase) * (1.0f / 3.0f);
+            } else if (raster_size <= 32.0f) {
                 const float shifted = raw_x + 0.125f;
                 base_x = std::floor(shifted);
                 sub_phase = static_cast<uint32_t>((shifted - base_x) * 4.0f) & 3u;
+                subpixel_x = static_cast<float>(sub_phase) * 0.25f;
             }
-            const float subpixel_x = static_cast<float>(sub_phase) * 0.25f;
 
-            // 64 位复合缓存键: (高 30 位为缩放字号，中 2 位为水平亚像素相位，低 32 位为字形 ID)
-            const uint64_t size_q = static_cast<uint64_t>(std::max(0L, std::lround(raster_size * 100.0f))) & 0x3FFFFFFFULL;
-            const uint64_t key = (size_q << 34) | (static_cast<uint64_t>(sub_phase) << 32) | gp.glyph_id;
+            // 64 位复合缓存键: (位 63 为 ClearType 标志，高 29 位为缩放字号，中 2 位为水平亚像素相位，低 32 位为字形 ID)
+            const uint64_t size_q = static_cast<uint64_t>(std::max(0L, std::lround(raster_size * 100.0f))) & 0x1FFFFFFFULL;
+            const uint64_t ct_bit = use_cleartype ? (1ULL << 63) : 0ULL;
+            const uint64_t key = ct_bit | (size_q << 34) | (static_cast<uint64_t>(sub_phase) << 32) | gp.glyph_id;
 
             auto it = m_glyph_cache.find(key);
             if (it == m_glyph_cache.end()) {
                 // 缓存未命中：光栅化字形并灌入图集
                 stats.cache_misses++;
-                auto raster = (sub_phase != 0)
-                    ? m_engine.rasterize_glyph_subpixel(gp.glyph_id, raster_size, subpixel_x, enable_stem_darkening)
-                    : m_engine.rasterize_glyph(gp.glyph_id, raster_size, enable_stem_darkening);
+                auto raster = use_cleartype
+                    ? m_engine.rasterize_glyph_cleartype(gp.glyph_id, raster_size, subpixel_x, enable_stem_darkening)
+                    : ((sub_phase != 0)
+                        ? m_engine.rasterize_glyph_subpixel(gp.glyph_id, raster_size, subpixel_x, enable_stem_darkening)
+                        : m_engine.rasterize_glyph(gp.glyph_id, raster_size, enable_stem_darkening));
 
-                if (raster.is_color && raster.width > 0 && raster.height > 0 && !raster.rgba8_bitmap.empty() && m_color_provider) {
+                if ((raster.is_color || raster.is_subpixel) && raster.width > 0 && raster.height > 0 && !raster.rgba8_bitmap.empty() && m_color_provider) {
                     if (auto* color_atlas = m_color_provider(m_color_ctx)) {
                         auto region_opt = color_atlas->allocate_and_upload(
                             raster.width,
@@ -1540,7 +1576,8 @@ public:
                                 .height = raster.height,
                                 .bearing_x = raster.bearing_x,
                                 .bearing_y = raster.bearing_y,
-                                .is_color = true
+                                .is_color = raster.is_color,
+                                .is_subpixel = raster.is_subpixel
                             };
                             it = m_glyph_cache.emplace(key, cg).first;
                         }
@@ -1559,7 +1596,8 @@ public:
                             .height = raster.height,
                             .bearing_x = raster.bearing_x,
                             .bearing_y = raster.bearing_y,
-                            .is_color = false
+                            .is_color = false,
+                            .is_subpixel = false
                         };
                         it = m_glyph_cache.emplace(key, cg).first;
                     }
@@ -1608,6 +1646,7 @@ public:
                     // 不能传 raster_size：高 DPI / App 缩放会把物理字号推到 28px 以上，导致浅色模式补偿完全失效
                     prim.border_width = font_size;
                     prim.flags = static_cast<uint16_t>(core::PrimitiveFlags::IsGlyph) |
+                        (cg.is_subpixel ? static_cast<uint16_t>(core::PrimitiveFlags::IsSubpixelGlyph) : 0u) |
                         (enable_stem_darkening ? static_cast<uint16_t>(core::PrimitiveFlags::StemDarkening) : 0u);
                 }
                 prim.clip_index = clip_index;
@@ -1625,7 +1664,7 @@ public:
 
     void clear_color_cache() noexcept {
         for (auto it = m_glyph_cache.begin(); it != m_glyph_cache.end(); ) {
-            if (it->second.is_color) {
+            if (it->second.is_color || it->second.is_subpixel) {
                 it = m_glyph_cache.erase(it);
             } else {
                 ++it;
@@ -1642,6 +1681,7 @@ private:
     atlas::DynamicAtlas& m_atlas;
     ColorAtlasProvider m_color_provider{nullptr};
     void* m_color_ctx{nullptr};
+    bool m_cleartype_enabled{false};
     std::unordered_map<uint64_t, CachedGlyph> m_glyph_cache;
 };
 
@@ -1888,6 +1928,7 @@ public:
     virtual void begin_frame() = 0;
     virtual void end_frame() = 0;
     [[nodiscard]] virtual bool has_atlas_overflowed() const noexcept { return false; }
+    virtual void reset_text_atlases() {}
 
     // 绘制命令录入
     virtual void push_primitive(const core::UiPrimitive& prim) = 0;
@@ -1943,6 +1984,8 @@ public:
 
     virtual void set_font_gamma_enabled(bool enabled) { (void)enabled; }
     [[nodiscard]] virtual bool is_font_gamma_enabled() const noexcept { return true; }
+    virtual void set_cleartype_enabled(bool enabled) { (void)enabled; }
+    [[nodiscard]] virtual bool is_cleartype_enabled() const noexcept { return false; }
 
     virtual void set_acrylic_grain_enabled(bool enabled) { (void)enabled; }
     [[nodiscard]] virtual bool is_acrylic_grain_enabled() const noexcept { return false; }
