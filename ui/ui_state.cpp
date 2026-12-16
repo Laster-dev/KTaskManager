@@ -431,7 +431,7 @@ void RealIconDataGridStyle::paint(
         const float icon_x = std::round((slot_x + (16.0f - draw_w) * 0.5f) * rscale) * inv_r;
         const float icon_y = std::round((ry + (cur_rh - draw_h) * 0.5f) * rscale) * inv_r;
 
-        ctx.draw_image(
+        ctx.draw_direct_image(
             ci->cache_key,
             ktui::Rect::from_xywh(icon_x, icon_y, draw_w, draw_h),
             ci->image->width,

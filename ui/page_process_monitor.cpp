@@ -802,8 +802,8 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
         ktui::Canvas([icon = mp->header_icon.image ? mp->header_icon : mp->icon](ktui::PaintContext& ctx, ktui::Vec2 sz) {
             if (icon.image && icon.image->valid()) {
                 const float dim = std::min(sz.x, sz.y);
-                ctx.draw_image(icon.cache_key, ktui::Rect::from_xywh(0.0f, 0.0f, dim, dim),
-                               icon.image->width, icon.image->height, icon.image->pixels.data());
+                ctx.draw_direct_image(icon.cache_key, ktui::Rect::from_xywh(0.0f, 0.0f, dim, dim),
+                                      icon.image->width, icon.image->height, icon.image->pixels.data());
             }
         }).width(24.0f).height(24.0f),
         ktui::Text(mp->display_name).font_size(16.0f).font_weight(ktui::FontWeight::SemiBold),

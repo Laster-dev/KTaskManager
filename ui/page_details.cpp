@@ -386,7 +386,7 @@ void update_details_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool all
     for (const auto* p : list) {
         state.detail_row_pids.push_back(p->pid);
         std::string rid = "det:" + std::to_string(p->pid);
-        (*state.detail_row_icons)[rid] = resolve_row_icon(state.engine.icon_cache(), p->image_path);
+        (*state.detail_row_icons)[rid] = resolve_row_icon_async(state.engine.icon_cache(), p->image_path);
 
         std::vector<std::string> cells;
         cells.reserve(active_cols.size());
@@ -525,12 +525,37 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                 .on_click([pid, pname]() { show_wait_chain_dialog(pid, pname); }));
             append_proc_dump_lock_items(items, state, pid, pname, KTMT("Create dump file"));
             return items;
+        });
+
+    struct DetailBindGuard {
+        bool initialized = false;
+        uint64_t rev = 0;
+        std::string query;
+        uint64_t cols_rev = 0;
+    };
+    auto bind_guard = std::make_shared<DetailBindGuard>();
+    auto refresh_if_needed = [&state, bind_guard](ktui::RenderDataGrid& n, bool allow_freeze) {
+        const uint64_t cur_rev = state.rev.get();
+        const std::string& cur_q = state.search_query.get();
+        const uint64_t cur_cols = state.detail_cols_rev;
+        if (bind_guard->initialized &&
+            bind_guard->rev == cur_rev &&
+            bind_guard->query == cur_q &&
+            bind_guard->cols_rev == cur_cols) {
+            return;
+        }
+        bind_guard->initialized = true;
+        bind_guard->rev = cur_rev;
+        bind_guard->query = cur_q;
+        bind_guard->cols_rev = cur_cols;
+        update_details_grid(state, n, allow_freeze);
+    };
+    grid
+        .bind(state.rev, [refresh_if_needed](ktui::RenderDataGrid& n, uint64_t) {
+            refresh_if_needed(n, true);
         })
-        .bind(state.rev, [&state](ktui::RenderDataGrid& n, uint64_t) {
-            update_details_grid(state, n, true);
-        })
-        .bind(state.search_query, [&state](ktui::RenderDataGrid& n, const std::string&) {
-            update_details_grid(state, n, false);
+        .bind(state.search_query, [refresh_if_needed](ktui::RenderDataGrid& n, const std::string&) {
+            refresh_if_needed(n, false);
         });
 
     return std::move(grid);

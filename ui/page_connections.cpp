@@ -85,7 +85,7 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
             std::string rid = "cn:" + c->protocol + ":" + c->local_addr + ":" + std::to_string(c->local_port) +
                               ":" + c->remote_addr + ":" + std::to_string(c->remote_port) + ":" + std::to_string(c->pid);
             (*conn_by_id)[rid] = *c;
-            (*state.conn_row_icons)[rid] = resolve_row_icon(state.engine.icon_cache(), c->process_image_path);
+            (*state.conn_row_icons)[rid] = resolve_row_icon_async(state.engine.icon_cache(), c->process_image_path);
 
             ktui::DataGridRow r({
                 c->process_name,
@@ -182,8 +182,14 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
                         })
                 };
             })
-            .bind(state.rev, [update_rows](ktui::RenderDataGrid& g, uint64_t) { update_rows(g); })
-            .bind(state.search_query, [update_rows](ktui::RenderDataGrid& g, const std::string&) { update_rows(g); });
+            .bind(state.rev, [update_rows](ktui::RenderDataGrid& g, uint64_t) {
+                update_rows(g);
+            })
+            .bind(state.search_query, [update_rows, last_q = std::make_shared<std::string>(state.search_query.get())](ktui::RenderDataGrid& g, const std::string& q) {
+                if (*last_q == q) return;
+                *last_q = q;
+                update_rows(g);
+            });
 }
 
 } // namespace ktm::ui

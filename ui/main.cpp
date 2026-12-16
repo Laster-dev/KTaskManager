@@ -32,6 +32,7 @@ ktm::SampleMask mask_for_page(const std::string& page_id) noexcept {
     if (page_id == "services")    return ktm::SampleMask::Services;
     if (page_id == "connections") return ktm::SampleMask::Connections | ktm::SampleMask::Processes;
     if (page_id == "file_lock")   return ktm::SampleMask::Processes;
+    if (page_id == "__settings__") return ktm::SampleMask::Performance;
     if (page_id.rfind("mon:", 0) == 0) return ktm::SampleMask::Processes | ktm::SampleMask::Performance;
     return ktm::SampleMask::Processes;
 }
@@ -704,8 +705,8 @@ int main(int argc, char** argv) {
                             const float dim = std::min(r.width(), r.height());
                             const float x = r.min_x + (r.width() - dim) * 0.5f;
                             const float y = r.min_y + (r.height() - dim) * 0.5f;
-                            ctx.draw_image(icon.cache_key, ktui::Rect::from_xywh(x, y, dim, dim),
-                                           icon.image->width, icon.image->height, icon.image->pixels.data());
+                            ctx.draw_direct_image(icon.cache_key, ktui::Rect::from_xywh(x, y, dim, dim),
+                                                  icon.image->width, icon.image->height, icon.image->pixels.data());
                         }
                     });
                 } else {
@@ -738,10 +739,10 @@ int main(int argc, char** argv) {
                     const float dim = std::min(r.width(), r.height());
                     const float x = r.min_x + (r.width() - dim) * 0.5f;
                     const float y = r.min_y + (r.height() - dim) * 0.5f;
-                    ctx.draw_image(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(native_taskmgr_icon.get())),
-                                   ktui::Rect::from_xywh(x, y, dim, dim),
-                                   native_taskmgr_icon->width, native_taskmgr_icon->height,
-                                   native_taskmgr_icon->pixels.data());
+                    ctx.draw_direct_image(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(native_taskmgr_icon.get())),
+                                          ktui::Rect::from_xywh(x, y, dim, dim),
+                                          native_taskmgr_icon->width, native_taskmgr_icon->height,
+                                          native_taskmgr_icon->pixels.data());
                 }
             });
         } else {
