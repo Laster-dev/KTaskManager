@@ -4,12 +4,14 @@
 #include "ktm/config.hpp"
 #include "ktm/controllers.hpp"
 #include "ktm/models.hpp"
+#include "ktm/performance_collector.hpp"
 #include "ktm/process_collector.hpp"
 #include "ktm/query.hpp"
 #include "ktm/types.hpp"
 #include "ktm/updater.hpp"
 
 #include <Windows.h>
+#include <iphlpapi.h>
 
 using namespace ktm;
 
@@ -476,6 +478,7 @@ static void test_app_config_roundtrip() {
     in.proc_view_mode = 1;
     in.cpu_show_logical_cores = true;
     in.cpu_show_kernel_times = false;
+    in.show_virtual_network_adapters = false;
     in.gpu_view_mode = 2;
     in.perf_selected = "disk:0";
     in.app_history_reset_time_ft = 134411503080080000ULL;
@@ -511,6 +514,7 @@ static void test_app_config_roundtrip() {
     KTM_EXPECT_EQ(out.proc_view_mode, in.proc_view_mode);
     KTM_EXPECT_EQ(out.cpu_show_logical_cores, in.cpu_show_logical_cores);
     KTM_EXPECT_EQ(out.cpu_show_kernel_times, in.cpu_show_kernel_times);
+    KTM_EXPECT_EQ(out.show_virtual_network_adapters, in.show_virtual_network_adapters);
     KTM_EXPECT_EQ(out.gpu_view_mode, in.gpu_view_mode);
     KTM_EXPECT_EQ(out.perf_selected, in.perf_selected);
     KTM_EXPECT_EQ(out.app_history_reset_time_ft, in.app_history_reset_time_ft);
@@ -613,6 +617,144 @@ static void test_updater_semver_proxy_and_sha256() {
     KTM_EXPECT_EQ(Updater::parse_sha256_from_sums(sums, "other.exe"), std::string(""));
 }
 
+static void test_network_interface_filtering() {
+    using In = PerformanceCollector::NetworkInterfaceFilterInput;
+
+    // 1. Physical Ethernet NIC bound to Hyper-V External Switch (TCP/IP unbound -> not in IP table, Up)
+    {
+        In in{};
+        in.hardware_interface = true;
+        in.if_type = IF_TYPE_ETHERNET_CSMACD;
+        in.oper_status = IfOperStatusUp;
+        in.ip_table_available = true;
+        in.in_ip_table = false;
+        KTM_EXPECT_TRUE(PerformanceCollector::should_include_network_interface(in));
+    }
+
+    // 2. Physical Wi-Fi NIC bridged without TCP/IP (not in IP table, Up)
+    {
+        In in{};
+        in.hardware_interface = true;
+        in.if_type = IF_TYPE_IEEE80211;
+        in.oper_status = IfOperStatusUp;
+        in.ip_table_available = true;
+        in.in_ip_table = false;
+        KTM_EXPECT_TRUE(PerformanceCollector::should_include_network_interface(in));
+    }
+
+    // 3. Unbound physical Ethernet NIC that is Down/disconnected -> excluded
+    {
+        In in{};
+        in.hardware_interface = true;
+        in.if_type = IF_TYPE_ETHERNET_CSMACD;
+        in.oper_status = IfOperStatusDown;
+        in.ip_table_available = true;
+        in.in_ip_table = false;
+        KTM_EXPECT_FALSE(PerformanceCollector::should_include_network_interface(in));
+    }
+
+    // 4. Hyper-V vEthernet (External/Default/WSL): software virtual NIC, Up, in IP table -> included
+    {
+        In in{};
+        in.hardware_interface = false;
+        in.endpoint_interface = false;
+        in.if_type = IF_TYPE_ETHERNET_CSMACD;
+        in.oper_status = IfOperStatusUp;
+        in.ip_table_available = true;
+        in.in_ip_table = true;
+        KTM_EXPECT_TRUE(PerformanceCollector::should_include_network_interface(in));
+    }
+
+    // 5. Hyper-V vSwitch extension adapter: software virtual NIC, Up, NOT in IP table -> excluded
+    {
+        In in{};
+        in.hardware_interface = false;
+        in.endpoint_interface = false;
+        in.if_type = IF_TYPE_ETHERNET_CSMACD;
+        in.oper_status = IfOperStatusUp;
+        in.ip_table_available = true;
+        in.in_ip_table = false;
+        KTM_EXPECT_FALSE(PerformanceCollector::should_include_network_interface(in));
+    }
+
+    // 6. Disconnected physical NIC with IP binding (e.g. unplugged Ethernet / Wi-Fi) -> included
+    {
+        In in{};
+        in.hardware_interface = true;
+        in.if_type = IF_TYPE_IEEE80211;
+        in.oper_status = IfOperStatusDown;
+        in.ip_table_available = true;
+        in.in_ip_table = true;
+        KTM_EXPECT_TRUE(PerformanceCollector::should_include_network_interface(in));
+    }
+
+    // 7. Disconnected virtual adapter (e.g. Bluetooth PAN / Wi-Fi Direct) -> excluded
+    {
+        In in{};
+        in.hardware_interface = false;
+        in.endpoint_interface = false;
+        in.if_type = IF_TYPE_ETHERNET_CSMACD;
+        in.oper_status = IfOperStatusDown;
+        in.ip_table_available = true;
+        in.in_ip_table = true;
+        KTM_EXPECT_FALSE(PerformanceCollector::should_include_network_interface(in));
+    }
+
+    // 8. Filter, loopback, tunnel, and NotPresent interfaces -> always excluded
+    {
+        In filter{};
+        filter.filter_interface = true;
+        filter.hardware_interface = true;
+        filter.if_type = IF_TYPE_ETHERNET_CSMACD;
+        filter.oper_status = IfOperStatusUp;
+        filter.ip_table_available = true;
+        filter.in_ip_table = true;
+        KTM_EXPECT_FALSE(PerformanceCollector::should_include_network_interface(filter));
+
+        In loopback{};
+        loopback.hardware_interface = false;
+        loopback.if_type = IF_TYPE_SOFTWARE_LOOPBACK;
+        loopback.oper_status = IfOperStatusUp;
+        loopback.ip_table_available = true;
+        loopback.in_ip_table = true;
+        KTM_EXPECT_FALSE(PerformanceCollector::should_include_network_interface(loopback));
+
+        In tunnel{};
+        tunnel.endpoint_interface = true;
+        tunnel.if_type = IF_TYPE_TUNNEL;
+        tunnel.oper_status = IfOperStatusUp;
+        tunnel.ip_table_available = true;
+        tunnel.in_ip_table = true;
+        KTM_EXPECT_FALSE(PerformanceCollector::should_include_network_interface(tunnel));
+
+        In not_present{};
+        not_present.hardware_interface = true;
+        not_present.if_type = IF_TYPE_ETHERNET_CSMACD;
+        not_present.oper_status = IfOperStatusNotPresent;
+        not_present.ip_table_available = true;
+        not_present.in_ip_table = true;
+        KTM_EXPECT_FALSE(PerformanceCollector::should_include_network_interface(not_present));
+    }
+
+    // 9. Fallback when GetAdaptersAddresses fails (ip_table_available == false)
+    {
+        In hw_eth{};
+        hw_eth.hardware_interface = true;
+        hw_eth.if_type = IF_TYPE_ETHERNET_CSMACD;
+        hw_eth.oper_status = IfOperStatusUp;
+        hw_eth.ip_table_available = false;
+        KTM_EXPECT_TRUE(PerformanceCollector::should_include_network_interface(hw_eth));
+
+        In sw_virt{};
+        sw_virt.hardware_interface = false;
+        sw_virt.endpoint_interface = false;
+        sw_virt.if_type = IF_TYPE_ETHERNET_CSMACD;
+        sw_virt.oper_status = IfOperStatusUp;
+        sw_virt.ip_table_available = false;
+        KTM_EXPECT_FALSE(PerformanceCollector::should_include_network_interface(sw_virt));
+    }
+}
+
 int main() {
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);
@@ -621,5 +763,6 @@ int main() {
     ktm::test::run_test("AppConfigRoundTrip", test_app_config_roundtrip);
     ktm::test::run_test("AppHistoryAndUacApi", test_app_history_and_uac_api);
     ktm::test::run_test("UpdaterSemVerProxyAndSha256", test_updater_semver_proxy_and_sha256);
+    ktm::test::run_test("NetworkInterfaceFiltering", test_network_interface_filtering);
     return ktm::test::summarize_tests();
 }

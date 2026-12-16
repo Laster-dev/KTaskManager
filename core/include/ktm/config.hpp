@@ -42,6 +42,7 @@ struct AppConfig {
     int proc_view_mode = 0;       // 0=grouped, 1=flat
     bool cpu_show_logical_cores = false;
     bool cpu_show_kernel_times = false;
+    bool show_virtual_network_adapters = true;
     int gpu_view_mode = 0;
     std::string gpu_focus_engine = "3D";
     std::string perf_selected = "cpu";

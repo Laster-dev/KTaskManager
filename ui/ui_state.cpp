@@ -1360,6 +1360,7 @@ void load_ui_config(UiAppState& state) {
     state.proc_view_mode.set(cfg.proc_view_mode);
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
     state.cpu_show_kernel_times.set(cfg.cpu_show_kernel_times);
+    state.show_virtual_network_adapters.set(cfg.show_virtual_network_adapters);
     state.gpu_view_mode.set(cfg.gpu_view_mode);
     if (!cfg.gpu_focus_engine.empty()) {
         state.gpu_focus_engine.set(cfg.gpu_focus_engine);
@@ -1456,6 +1457,7 @@ void save_ui_config(UiAppState& state) {
     cfg.proc_view_mode = state.proc_view_mode.get();
     cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();
     cfg.cpu_show_kernel_times = state.cpu_show_kernel_times.get();
+    cfg.show_virtual_network_adapters = state.show_virtual_network_adapters.get();
     cfg.gpu_view_mode = state.gpu_view_mode.get();
     cfg.gpu_focus_engine = state.gpu_focus_engine.get();
     cfg.perf_selected = state.perf_selected.get();

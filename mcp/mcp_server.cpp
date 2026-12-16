@@ -805,6 +805,7 @@ JsonValue McpServer::tool_get_performance(const JsonValue& args) {
         nobj.set("ipv4_address", n.ipv4_address);
         nobj.set("ipv6_address", n.ipv6_address);
         nobj.set("connected", n.connected);
+        nobj.set("is_virtual", n.is_virtual);
         nobj.set("link_speed_bps", n.link_speed_bps);
         nobj.set("send_bps", n.send_bps);
         nobj.set("recv_bps", n.recv_bps);

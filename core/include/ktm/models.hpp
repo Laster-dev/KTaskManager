@@ -205,6 +205,7 @@ struct NetworkAdapterPerformance {
     uint32_t signal_strength = 0; // 0-100 Wi-Fi
     uint64_t link_speed_bps = 0;
     bool connected = false;
+    bool is_virtual = false;
 
     double send_bps = 0.0;
     double recv_bps = 0.0;

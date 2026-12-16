@@ -2179,29 +2179,21 @@ struct PerformanceCollector::Impl {
         std::unordered_map<uint64_t, bool> seen_luids;
         seen_luids.reserve(luid_ips.size() + 8);
 
+        const bool ip_table_available = !luid_ips.empty();
         for (ULONG i = 0; i < table->NumEntries; ++i) {
             const auto& row = table->Table[i];
-            if (row.InterfaceAndOperStatusFlags.FilterInterface) {
-                continue;
-            }
-            if (!row.InterfaceAndOperStatusFlags.HardwareInterface &&
-                !row.InterfaceAndOperStatusFlags.EndPointInterface) {
-                continue;
-            }
-            if (row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL) {
-                continue;
-            }
-            if (row.OperStatus == IfOperStatusNotPresent) {
-                continue;
-            }
-
             const uint64_t luid = row.InterfaceLuid.Value;
             auto ip_it = luid_ips.find(luid);
-            if (!luid_ips.empty()) {
-                if (ip_it == luid_ips.end()) {
-                    continue;
-                }
-            } else if (row.Type != IF_TYPE_ETHERNET_CSMACD && row.Type != IF_TYPE_IEEE80211) {
+
+            PerformanceCollector::NetworkInterfaceFilterInput filter_in{};
+            filter_in.filter_interface = (row.InterfaceAndOperStatusFlags.FilterInterface != 0);
+            filter_in.hardware_interface = (row.InterfaceAndOperStatusFlags.HardwareInterface != 0);
+            filter_in.endpoint_interface = (row.InterfaceAndOperStatusFlags.EndPointInterface != 0);
+            filter_in.if_type = row.Type;
+            filter_in.oper_status = static_cast<uint32_t>(row.OperStatus);
+            filter_in.ip_table_available = ip_table_available;
+            filter_in.in_ip_table = (ip_it != luid_ips.end());
+            if (!PerformanceCollector::should_include_network_interface(filter_in)) {
                 continue;
             }
 
@@ -2221,8 +2213,13 @@ struct PerformanceCollector::Impl {
             } else {
                 net.connection_type = "Virtual";
             }
-            net.link_speed_bps = row.TransmitLinkSpeed;
+            uint64_t link_speed = row.TransmitLinkSpeed;
+            if (link_speed == UINT64_MAX) {
+                link_speed = (row.ReceiveLinkSpeed != UINT64_MAX) ? row.ReceiveLinkSpeed : 0;
+            }
+            net.link_speed_bps = link_speed;
             net.connected = (row.OperStatus == IfOperStatusUp);
+            net.is_virtual = (row.InterfaceAndOperStatusFlags.HardwareInterface == 0);
 
             if (ip_it != luid_ips.end()) {
                 net.ipv4_address = ip_it->second.first;
@@ -2492,6 +2489,36 @@ void PerformanceCollector::collect_light(
     out_perf.memory = impl_->mem_state;
 
     impl_->export_networks(out_perf.networks);
+}
+
+bool PerformanceCollector::should_include_network_interface(
+    const NetworkInterfaceFilterInput& in) noexcept {
+    if (in.filter_interface) {
+        return false;
+    }
+    if (in.if_type == IF_TYPE_SOFTWARE_LOOPBACK || in.if_type == IF_TYPE_TUNNEL) {
+        return false;
+    }
+    if (in.oper_status == static_cast<uint32_t>(IfOperStatusNotPresent)) {
+        return false;
+    }
+
+    const bool is_up = (in.oper_status == static_cast<uint32_t>(IfOperStatusUp));
+    const bool is_physical_media =
+        (in.if_type == IF_TYPE_ETHERNET_CSMACD || in.if_type == IF_TYPE_IEEE80211);
+
+    if (!in.ip_table_available) {
+        return (in.hardware_interface || in.endpoint_interface) && is_physical_media;
+    }
+
+    if (in.in_ip_table) {
+        return in.hardware_interface || in.endpoint_interface || is_up;
+    }
+
+    // Physical Ethernet/Wi-Fi NICs bound to Hyper-V External Switch or bridges have TCP/IPv4 & IPv6
+    // disabled, so GetAdaptersAddresses omits them even though GetIfTable2 still reports Up status,
+    // link speed, and NDIS byte counters.
+    return in.hardware_interface && is_physical_media && is_up;
 }
 
 } // namespace ktm

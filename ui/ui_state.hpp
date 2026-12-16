@@ -267,6 +267,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<std::string> perf_selected{"cpu"};
     ktui::State<bool> cpu_show_logical_cores{false};
     ktui::State<bool> cpu_show_kernel_times{true};
+    ktui::State<bool> show_virtual_network_adapters{true};
     ktui::State<int> gpu_view_mode{0}; // 0=网格, 1=焦点, 2=列表
     ktui::State<std::string> gpu_focus_engine{"3D"};
     std::vector<std::string> gpu_slot_engines;

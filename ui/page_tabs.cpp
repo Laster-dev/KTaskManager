@@ -1590,6 +1590,13 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 state.rev.set(state.rev.get() + 1);
             }));
         cards.push_back(make_toggle_card(
+            "Show virtual and bridged network adapters",
+            "Include virtual interfaces such as Hyper-V vEthernet, VMware VMnet, and VPN adapters on the Performance page",
+            state.show_virtual_network_adapters,
+            [&state](bool) {
+                state.rev.set(state.rev.get() + 1);
+            }));
+        cards.push_back(make_toggle_card(
             "Always on top", "Keep the Task Manager window above other windows",
             state.always_on_top,
             [&state](bool on) {

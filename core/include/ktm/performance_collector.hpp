@@ -50,6 +50,22 @@ public:
         uint32_t thread_count,
         uint32_t handle_count);
 
+    struct NetworkInterfaceFilterInput {
+        bool filter_interface = false;
+        bool hardware_interface = false;
+        bool endpoint_interface = false;
+        uint32_t if_type = 0;
+        uint32_t oper_status = 0; // IF_OPER_STATUS
+        bool ip_table_available = false;
+        bool in_ip_table = false;
+    };
+
+    // Decides whether a GetIfTable2 interface row should be reported in PerformanceSnapshot::networks.
+    // Preserves active physical NICs without TCP/IP bindings (e.g. Hyper-V External Switch / bridge)
+    // as well as active IP-bound virtual adapters (e.g. Hyper-V vEthernet, VPN).
+    [[nodiscard]] static bool should_include_network_interface(
+        const NetworkInterfaceFilterInput& in) noexcept;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

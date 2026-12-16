@@ -1477,11 +1477,25 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         });
     };
 
-    auto build_sidebar_sig = [](const ktm::PerformanceSnapshot& p) -> std::string {
-        std::string net_sig;
+    auto is_net_visible = [&state](const ktm::NetworkAdapterPerformance& n) -> bool {
+        return state.show_virtual_network_adapters.get() || !n.is_virtual;
+    };
+
+    auto build_sidebar_sig = [&state, is_net_visible](const ktm::PerformanceSnapshot& p) -> std::string {
+        const bool show_virt = state.show_virtual_network_adapters.get();
+        std::string net_sig = show_virt ? "v1:" : "v0:";
+        size_t connected_count = 0;
         for (size_t i = 0; i < p.networks.size(); ++i) {
-            if (p.networks[i].connected) {
+            if (p.networks[i].connected && is_net_visible(p.networks[i])) {
+                ++connected_count;
                 net_sig += std::to_string(i) + ":" + p.networks[i].name + ",";
+            }
+        }
+        if (connected_count == 0) {
+            for (size_t i = 0; i < p.networks.size(); ++i) {
+                if (is_net_visible(p.networks[i])) {
+                    net_sig += "d" + std::to_string(i) + ":" + p.networks[i].name + ",";
+                }
             }
         }
         return std::to_string(p.disks.size()) + "|" +
@@ -1493,7 +1507,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                (p.bluetooth.present ? "1" : "0");
     };
 
-    auto build_sidebar_stack = [&state, make_device_card, card_gap]() -> ktui::WidgetPtr {
+    auto build_sidebar_stack = [&state, make_device_card, card_gap, is_net_visible]() -> ktui::WidgetPtr {
         std::vector<ktui::WidgetPtr> sidebar_items;
         sidebar_items.push_back(make_device_card(
             "cpu", "CPU", kCpuColor,
@@ -1543,10 +1557,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     },
                     nullptr));
             }
-            // Show active (connected) network adapters, matching Windows 11 Task Manager
+            // Show active (connected) network adapters, honoring the virtual adapter setting
             size_t shown_nets = 0;
             for (size_t i = 0; i < perf.networks.size(); ++i) {
-                if (!perf.networks[i].connected) continue;
+                if (!perf.networks[i].connected || !is_net_visible(perf.networks[i])) continue;
                 ++shown_nets;
                 sidebar_items.push_back(make_device_card(
                     "net:" + std::to_string(i), perf.networks[i].name, kNetColor,
@@ -1563,15 +1577,18 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     }));
             }
             if (shown_nets == 0 && !perf.networks.empty()) {
-                sidebar_items.push_back(make_device_card(
-                    "net:0", perf.networks[0].name, kNetColor,
-                    [](const ktm::PerformanceSnapshot& p) {
-                        return !p.networks.empty() ? pad_history_60(p.networks[0].recv_kbps_history) : std::vector<float>(60, 0.0f);
-                    },
-                    [](const ktm::PerformanceSnapshot& p) -> std::string {
-                        return !p.networks.empty() ? p.networks[0].description : "";
-                    },
-                    [](const ktm::PerformanceSnapshot&) -> std::string { return KTMT("Not connected"); }));
+                for (size_t i = 0; i < perf.networks.size(); ++i) {
+                    if (!is_net_visible(perf.networks[i])) continue;
+                    sidebar_items.push_back(make_device_card(
+                        "net:" + std::to_string(i), perf.networks[i].name, kNetColor,
+                        [i](const ktm::PerformanceSnapshot& p) {
+                            return (i < p.networks.size()) ? pad_history_60(p.networks[i].recv_kbps_history) : std::vector<float>(60, 0.0f);
+                        },
+                        [i](const ktm::PerformanceSnapshot& p) -> std::string {
+                            return (i < p.networks.size()) ? p.networks[i].description : "";
+                        },
+                        [](const ktm::PerformanceSnapshot&) -> std::string { return KTMT("Not connected"); }));
+                }
             }
             for (size_t i = 0; i < perf.gpus.size(); ++i) {
                 sidebar_items.push_back(make_device_card(
@@ -1658,13 +1675,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             build_sidebar_stack()
         }
         .padding(8.0f, 8.0f)
-        .bind(state.rev, [&state, build_sidebar_sig, build_sidebar_stack, last_dev_sig, sidebar_widget_holder](ktui::RenderDecoratedBox& box, uint64_t) {
+        .bind(state.rev, [&state, build_sidebar_sig, build_sidebar_stack, is_net_visible, last_dev_sig, sidebar_widget_holder](ktui::RenderDecoratedBox& box, uint64_t) {
             if (!state.snapshot) return;
             const auto& p = state.snapshot->performance;
             std::string sig = build_sidebar_sig(p);
             if (sig != *last_dev_sig) {
                 *last_dev_sig = std::move(sig);
-                // Reset perf_selected to "cpu" if the currently selected device was hot-unplugged.
+                // Reset perf_selected to "cpu" if the currently selected device was hot-unplugged or hidden.
                 const std::string cur_sel = state.perf_selected.get();
                 bool valid_sel = (cur_sel == "cpu" || cur_sel == "mem" ||
                                   (cur_sel == "battery" && p.battery.present) ||
@@ -1674,7 +1691,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     valid_sel = (di < p.disks.size());
                 } else if (!valid_sel && cur_sel.rfind("net:", 0) == 0) {
                     const size_t ni = static_cast<size_t>(std::strtoul(cur_sel.c_str() + 4, nullptr, 10));
-                    valid_sel = (ni < p.networks.size());
+                    valid_sel = (ni < p.networks.size()) && is_net_visible(p.networks[ni]);
                 } else if (!valid_sel && cur_sel.rfind("gpu:", 0) == 0) {
                     const size_t gi = static_cast<size_t>(std::strtoul(cur_sel.c_str() + 4, nullptr, 10));
                     valid_sel = (gi < p.gpus.size());

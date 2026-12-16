@@ -251,6 +251,7 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.proc_view_mode = std::clamp(get_int("proc_view_mode", cfg.proc_view_mode), 0, 1);
     cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
     cfg.cpu_show_kernel_times = get_bool("cpu_show_kernel_times", cfg.cpu_show_kernel_times);
+    cfg.show_virtual_network_adapters = get_bool("show_virtual_network_adapters", cfg.show_virtual_network_adapters);
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
     cfg.gpu_focus_engine = get_str("gpu_focus_engine", cfg.gpu_focus_engine);
     cfg.perf_selected = get_str("perf_selected", cfg.perf_selected);
@@ -332,6 +333,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("proc_view_mode", std::to_string(cfg.proc_view_mode));
     put("cpu_show_logical_cores", cfg.cpu_show_logical_cores ? "1" : "0");
     put("cpu_show_kernel_times", cfg.cpu_show_kernel_times ? "1" : "0");
+    put("show_virtual_network_adapters", cfg.show_virtual_network_adapters ? "1" : "0");
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
     put("gpu_focus_engine", cfg.gpu_focus_engine);
     put("perf_selected", cfg.perf_selected);
