@@ -1406,18 +1406,26 @@ int main(int argc, char** argv) {
         });
     }
 
-    // 60 FPS 平滑滚动节拍：只在性能页、且开启动画时运行。
-    // 动画开 = 曲线每秒平滑左移一格；动画关 = phase 恒为 0，新样本到达时一次跳一格。
+    // 性能页平滑滚动节拍：只在性能页、且开启动画时运行，自动跟随当前显示器原生刷新率。
+    int display_hz = 60;
+    {
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (::EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 30u) {
+            display_hz = std::clamp<int>(static_cast<int>(dm.dmDisplayFrequency), 30, 240);
+        }
+    }
+    const int scroll_frame_ms = std::max(4, 1000 / display_hz);
     auto scroll_running = std::make_shared<std::atomic<bool>>(true);
     auto scroll_pending = std::make_shared<std::atomic<bool>>(false);
-    std::thread scroll_thread([state, on_perf_page, scroll_running, scroll_pending]() {
+    std::thread scroll_thread([state, on_perf_page, scroll_running, scroll_pending, scroll_frame_ms]() {
         while (scroll_running->load(std::memory_order_relaxed)) {
             if (!on_perf_page->load(std::memory_order_relaxed) ||
                 !ktui::MotionSettings::animations_enabled()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(16)); // ~60 FPS
+            std::this_thread::sleep_for(std::chrono::milliseconds(scroll_frame_ms));
             if (!scroll_running->load(std::memory_order_relaxed) ||
                 !on_perf_page->load(std::memory_order_relaxed) ||
                 !ktui::MotionSettings::animations_enabled()) {

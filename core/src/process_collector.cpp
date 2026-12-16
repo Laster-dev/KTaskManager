@@ -2122,6 +2122,14 @@ void ProcessCollector::collect(
 
     out_groups = build_process_groups(out_processes);
     append_system_pseudo_groups(out_groups, last_dpc_isr_cpu_percent_);
+
+    // Prevent transient NT/PerfLib query spikes from pinning multi-MB buffers permanently
+    if (work_unit_buf_.capacity() > 2u * 1024u * 1024u) {
+        std::vector<uint8_t>().swap(work_unit_buf_);
+    }
+    if (sys_info_buf_.capacity() > 4u * 1024u * 1024u) {
+        std::vector<uint8_t>().swap(sys_info_buf_);
+    }
 }
 
 void ProcessCollector::append_system_pseudo_groups(

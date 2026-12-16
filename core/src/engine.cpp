@@ -250,31 +250,49 @@ struct TaskManagerEngine::Impl {
 
         if (has_flag(mask, SampleMask::AppHistory)) {
             app_history_collector.collect(cached_procs, dt_sec, cached_app_history);
+        } else if (!cached_app_history.empty()) {
+            cached_app_history.clear();
+            cached_app_history.shrink_to_fit();
         }
 
-        if (has_flag(mask, SampleMask::Startup) &&
-            (startup_dirty.exchange(false, std::memory_order_acq_rel) ||
-             cached_startup.empty() ||
-             (now_ms - last_startup_refresh_ms) >= 5000)) {
-            startup_collector.collect(cached_startup);
-            last_startup_refresh_ms = now_ms;
+        if (has_flag(mask, SampleMask::Startup)) {
+            if (startup_dirty.exchange(false, std::memory_order_acq_rel) ||
+                cached_startup.empty() ||
+                (now_ms - last_startup_refresh_ms) >= 5000) {
+                startup_collector.collect(cached_startup);
+                last_startup_refresh_ms = now_ms;
+            }
+        } else if (!cached_startup.empty()) {
+            cached_startup.clear();
+            cached_startup.shrink_to_fit();
         }
 
         if (has_flag(mask, SampleMask::Users)) {
             user_collector.collect(cached_procs, cached_users);
+        } else if (!cached_users.empty()) {
+            cached_users.clear();
+            cached_users.shrink_to_fit();
         }
 
         const bool need_services =
             has_flag(mask, SampleMask::Services) ||
             (has_flag(mask, SampleMask::Processes) && !fast_initial);
         const uint64_t svc_interval_ms = has_flag(mask, SampleMask::Services) ? 2000 : 3000;
-        if (need_services && (cached_services.empty() || (now_ms - last_services_refresh_ms) >= svc_interval_ms)) {
-            service_collector.collect(cached_services);
-            last_services_refresh_ms = now_ms;
+        if (need_services) {
+            if (cached_services.empty() || (now_ms - last_services_refresh_ms) >= svc_interval_ms) {
+                service_collector.collect(cached_services);
+                last_services_refresh_ms = now_ms;
+            }
+        } else if (!cached_services.empty()) {
+            cached_services.clear();
+            cached_services.shrink_to_fit();
         }
 
         if (has_flag(mask, SampleMask::Connections)) {
             connection_collector.collect(cached_procs, cached_connections);
+        } else if (!cached_connections.empty()) {
+            cached_connections.clear();
+            cached_connections.shrink_to_fit();
         }
 
         snap->processes = cached_procs;

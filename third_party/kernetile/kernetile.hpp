@@ -45968,6 +45968,15 @@ public:
         RenderBox::mark_needs_paint();
     }
     bool take_local_dirty_rect_logical(Rect& out_local_rect) noexcept override;
+    bool try_direct_cpu_scroll_repaint(
+        kernetile::KerneTileRenderer* renderer,
+        uint8_t* dst_bgra, uint32_t fb_w, uint32_t fb_h,
+        float render_scale, bool pixel_snapping,
+        Vec2 world_origin_logical,
+        const Rect& clip_px,
+        std::span<const kernetile::core::UiPrimitive> backdrop_prims,
+        uint32_t& out_dirty_x, uint32_t& out_dirty_y,
+        uint32_t& out_dirty_w, uint32_t& out_dirty_h) override;
 
     void set_edge_feather(bool enabled, float feather_px = 20.0f) noexcept {
         const float f = std::max(0.0f, feather_px);
@@ -46127,6 +46136,13 @@ private:
     int m_hovered_vis_row{-1};
     int m_prev_hovered_vis_row{-1};
     bool m_has_hover_only_dirty{false};
+    int32_t m_last_paint_phys_x{0};
+    int32_t m_last_paint_phys_y{0};
+    float m_last_paint_scale{1.0f};
+    int m_last_paint_hovered_vis_row{-1};
+    int m_last_paint_selected_orig_row{-1};
+    size_t m_last_paint_selected_count{0};
+    bool m_has_last_paint_scroll{false};
     int m_selected_orig_row{-1};
     int m_anchor_vis_row{-1};
     bool m_multi_select{true};
