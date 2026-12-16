@@ -3499,6 +3499,9 @@ public:
     virtual bool init() = 0;
     virtual void poll_events() = 0;
     virtual void wait_events(uint32_t timeout_ms = 0) = 0;
+    virtual void wait_events_us(uint64_t timeout_us) {
+        wait_events(timeout_us == 0 ? 0u : static_cast<uint32_t>((timeout_us + 999u) / 1000u));
+    }
     virtual void wake() {}
     virtual bool quit_requested() const noexcept { return false; }
     virtual void post_quit(int exit_code = 0) { (void)exit_code; wake(); }
@@ -10360,6 +10363,8 @@ public:
         ++m_frame_index;
     }
 
+    void set_app_tick_active(bool active) noexcept { m_app_tick_active = active; }
+    [[nodiscard]] bool is_app_tick_active() const noexcept { return m_app_tick_active; }
     [[nodiscard]] double frame_time_sec() const noexcept { return m_time_sec; }
     [[nodiscard]] float dt() const noexcept { return m_dt_sec; }
     [[nodiscard]] uint64_t frame_index() const noexcept { return m_frame_index; }
@@ -10370,6 +10375,7 @@ private:
 
     bool m_started{false};
     bool m_virtual_mode{false};
+    bool m_app_tick_active{false};
     std::chrono::steady_clock::time_point m_origin{};
     std::chrono::steady_clock::time_point m_last{};
     double m_time_sec{0.0};

@@ -1415,17 +1415,34 @@ int main(int argc, char** argv) {
             display_hz = std::clamp<int>(static_cast<int>(dm.dmDisplayFrequency), 30, 240);
         }
     }
-    const int scroll_frame_ms = std::max(4, 1000 / display_hz);
+    const LONGLONG scroll_frame_100ns = std::max<LONGLONG>(41666LL, 10000000LL / display_hz);
     auto scroll_running = std::make_shared<std::atomic<bool>>(true);
     auto scroll_pending = std::make_shared<std::atomic<bool>>(false);
-    std::thread scroll_thread([state, on_perf_page, scroll_running, scroll_pending, scroll_frame_ms]() {
+    std::thread scroll_thread([state, on_perf_page, scroll_running, scroll_pending, scroll_frame_100ns]() {
+        // 使用 Windows 10 1803+ 高精度等待定时器（0.5ms 粒度，无全局功耗惩罚），避免 std::this_thread::sleep_for
+        // 被默认 15.6ms 系统时钟量化到 64Hz，确保 144Hz/165Hz/240Hz 显示器上性能曲线满帧丝滑推进。
+        HANDLE htimer = ::CreateWaitableTimerExW(
+            nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!htimer) {
+            htimer = ::CreateWaitableTimerW(nullptr, FALSE, nullptr);
+        }
         while (scroll_running->load(std::memory_order_relaxed)) {
             if (!on_perf_page->load(std::memory_order_relaxed) ||
                 !ktui::MotionSettings::animations_enabled()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(scroll_frame_ms));
+            if (htimer) {
+                LARGE_INTEGER due{};
+                due.QuadPart = -scroll_frame_100ns;
+                if (::SetWaitableTimer(htimer, &due, 0, nullptr, nullptr, FALSE)) {
+                    ::WaitForSingleObject(htimer, 50);
+                } else {
+                    std::this_thread::sleep_for(std::chrono::microseconds(scroll_frame_100ns / 10));
+                }
+            } else {
+                std::this_thread::sleep_for(std::chrono::microseconds(scroll_frame_100ns / 10));
+            }
             if (!scroll_running->load(std::memory_order_relaxed) ||
                 !on_perf_page->load(std::memory_order_relaxed) ||
                 !ktui::MotionSettings::animations_enabled()) {
@@ -1459,6 +1476,9 @@ int main(int argc, char** argv) {
                     scroll_pending->store(false, std::memory_order_release);
                 }
             }
+        }
+        if (htimer) {
+            ::CloseHandle(htimer);
         }
     });
 
