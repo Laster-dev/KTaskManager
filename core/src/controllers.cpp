@@ -2386,6 +2386,54 @@ bool parse_guid_string(const std::string& s, GUID& out) {
     return true;
 }
 
+// Windows 10/11 Power Mode (Overlay Scheme) APIs in powrprof.dll
+using PowerGetActualOverlaySchemeFn = DWORD(WINAPI*)(GUID* ActualOverlayGuid);
+using PowerGetEffectiveOverlaySchemeFn = DWORD(WINAPI*)(GUID* EffectiveOverlayGuid);
+using PowerSetActiveOverlaySchemeFn = DWORD(WINAPI*)(GUID OverlaySchemeGuid);
+
+constexpr GUID kBalancedSchemeGuid = {
+    0x381b4222, 0xf694, 0x41f0, {0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e}};
+constexpr GUID kOverlayBestEfficiencyGuid = {
+    0x961cc777, 0x2547, 0x4f9d, {0x81, 0x74, 0x7d, 0x86, 0x18, 0x1b, 0x8a, 0x7a}};
+constexpr GUID kOverlayBalancedGuid = {
+    0x00000000, 0x0000, 0x0000, {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}};
+constexpr GUID kOverlayBestPerformanceGuid = {
+    0xded574b5, 0x45a0, 0x4f42, {0x87, 0x37, 0x46, 0x34, 0x5c, 0x09, 0xc2, 0x38}};
+
+struct PowerOverlayApi {
+    PowerGetActualOverlaySchemeFn get_actual = nullptr;
+    PowerGetEffectiveOverlaySchemeFn get_effective = nullptr;
+    PowerSetActiveOverlaySchemeFn set_active = nullptr;
+
+    static const PowerOverlayApi& instance() {
+        static const PowerOverlayApi api = []() {
+            PowerOverlayApi out{};
+            HMODULE mod = ::GetModuleHandleW(L"powrprof.dll");
+            if (!mod) mod = ::LoadLibraryW(L"powrprof.dll");
+            if (mod) {
+                out.get_actual = reinterpret_cast<PowerGetActualOverlaySchemeFn>(
+                    ::GetProcAddress(mod, "PowerGetActualOverlayScheme"));
+                out.get_effective = reinterpret_cast<PowerGetEffectiveOverlaySchemeFn>(
+                    ::GetProcAddress(mod, "PowerGetEffectiveOverlayScheme"));
+                out.set_active = reinterpret_cast<PowerSetActiveOverlaySchemeFn>(
+                    ::GetProcAddress(mod, "PowerSetActiveOverlayScheme"));
+            }
+            return out;
+        }();
+        return api;
+    }
+
+    bool available() const noexcept {
+        return (get_actual != nullptr || get_effective != nullptr) && set_active != nullptr;
+    }
+
+    bool query_active(GUID& out) const noexcept {
+        if (get_actual && get_actual(&out) == ERROR_SUCCESS) return true;
+        if (get_effective && get_effective(&out) == ERROR_SUCCESS) return true;
+        return false;
+    }
+};
+
 } // namespace
 
 std::vector<SystemController::PowerPlanInfo> SystemController::list_power_plans() {
@@ -2423,10 +2471,69 @@ std::vector<SystemController::PowerPlanInfo> SystemController::list_power_plans(
         info.active = has_active && (::IsEqualGUID(scheme, active_val) != FALSE);
         plans.push_back(std::move(info));
     }
+
+    // On Windows 11 (and Modern Standby / single-scheme systems), PowerEnumerate only exposes
+    // the single "Balanced" scheme while Windows Settings controls the 3 Power Mode overlays
+    // (Best power efficiency / Balanced / Best performance). Expose those 3 modes directly.
+    if (plans.size() <= 1) {
+        const auto& overlay_api = PowerOverlayApi::instance();
+        GUID active_overlay{};
+        if (overlay_api.available() && overlay_api.query_active(active_overlay)) {
+            const bool is_eff = (::IsEqualGUID(active_overlay, kOverlayBestEfficiencyGuid) != FALSE);
+            const bool is_perf = (::IsEqualGUID(active_overlay, kOverlayBestPerformanceGuid) != FALSE);
+            const bool is_bal = (!is_eff && !is_perf);
+
+            std::vector<PowerPlanInfo> overlay_plans;
+            overlay_plans.reserve(3);
+            overlay_plans.push_back(PowerPlanInfo{
+                "overlay:" + guid_to_string(kOverlayBestEfficiencyGuid),
+                KTMT("Best power efficiency"),
+                is_eff
+            });
+            overlay_plans.push_back(PowerPlanInfo{
+                "overlay:" + guid_to_string(kOverlayBalancedGuid),
+                KTMT("Balanced"),
+                is_bal
+            });
+            overlay_plans.push_back(PowerPlanInfo{
+                "overlay:" + guid_to_string(kOverlayBestPerformanceGuid),
+                KTMT("Best performance"),
+                is_perf
+            });
+            return overlay_plans;
+        }
+    }
+
     return plans;
 }
 
 Status SystemController::set_active_power_plan(const std::string& guid) {
+    if (guid.rfind("overlay:", 0) == 0) {
+        GUID g{};
+        if (!parse_guid_string(guid.substr(8), g)) {
+            return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Invalid power mode GUID");
+        }
+        const auto& overlay_api = PowerOverlayApi::instance();
+        if (!overlay_api.available()) {
+            return Status::error(ErrorCode::NotSupported, ERROR_NOT_SUPPORTED, "Power overlay API unavailable");
+        }
+        // Power overlays apply on top of the Balanced base scheme.
+        GUID* active_guid = nullptr;
+        if (::PowerGetActiveScheme(nullptr, &active_guid) == ERROR_SUCCESS && active_guid) {
+            const bool is_balanced = (::IsEqualGUID(*active_guid, kBalancedSchemeGuid) != FALSE);
+            ::LocalFree(active_guid);
+            if (!is_balanced) {
+                ::PowerSetActiveScheme(nullptr, &kBalancedSchemeGuid);
+            }
+        }
+        DWORD rc = overlay_api.set_active(g);
+        if (rc != ERROR_SUCCESS) {
+            return Status::error(win::map_win32_error(rc), rc,
+                                 std::string("PowerSetActiveOverlayScheme: ") + win::format_win32_error(rc));
+        }
+        return Status::success();
+    }
+
     GUID g{};
     if (!parse_guid_string(guid, g)) {
         return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Invalid power plan GUID");

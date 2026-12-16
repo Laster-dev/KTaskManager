@@ -755,6 +755,22 @@ static void test_network_interface_filtering() {
     }
 }
 
+static void test_power_plans_api() {
+    auto plans = SystemController::list_power_plans();
+    KTM_EXPECT_GE(plans.size(), 1u);
+    int active_count = 0;
+    for (const auto& p : plans) {
+        KTM_EXPECT_FALSE(p.guid.empty());
+        KTM_EXPECT_FALSE(p.name.empty());
+        if (p.active) ++active_count;
+    }
+    KTM_EXPECT_EQ(active_count, 1);
+
+    // Invalid GUIDs must fail cleanly without touching system state
+    KTM_EXPECT_FALSE(SystemController::set_active_power_plan("not-a-guid").ok());
+    KTM_EXPECT_FALSE(SystemController::set_active_power_plan("overlay:bad-guid").ok());
+}
+
 int main() {
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);
@@ -764,5 +780,6 @@ int main() {
     ktm::test::run_test("AppHistoryAndUacApi", test_app_history_and_uac_api);
     ktm::test::run_test("UpdaterSemVerProxyAndSha256", test_updater_semver_proxy_and_sha256);
     ktm::test::run_test("NetworkInterfaceFiltering", test_network_interface_filtering);
+    ktm::test::run_test("PowerPlansApi", test_power_plans_api);
     return ktm::test::summarize_tests();
 }
