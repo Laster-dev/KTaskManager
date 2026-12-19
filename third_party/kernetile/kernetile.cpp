@@ -80519,7 +80519,6 @@ public:
 
     ~D3D11Backend() override {
         invalidate_device_objects();
-        m_swapchain1.Reset();
         m_swapchain.Reset();
     }
 
@@ -80538,38 +80537,13 @@ public:
         if (!ensure_swapchain(frame.width, frame.height)) return false;
         if (!ensure_output_textures(frame)) return false;
 
-        bool has_cur_dirty = false;
-        RECT cur_dirty{0, 0, 0, 0};
         if (!frame.tiles.empty()) {
             if (!compose(frame)) return false;
             m_output_needs_clear = false;
-            uint32_t min_x = frame.width;
-            uint32_t min_y = frame.height;
-            uint32_t max_x = 0u;
-            uint32_t max_y = 0u;
-            for (const auto& t : frame.tiles) {
-                const uint32_t x0 = t.x * 16u;
-                const uint32_t y0 = t.y * 16u;
-                if (x0 >= frame.width || y0 >= frame.height) continue;
-                const uint32_t x1 = std::min(frame.width, x0 + 16u);
-                const uint32_t y1 = std::min(frame.height, y0 + 16u);
-                min_x = std::min(min_x, x0);
-                min_y = std::min(min_y, y0);
-                max_x = std::max(max_x, x1);
-                max_y = std::max(max_y, y1);
-            }
-            if (min_x < max_x && min_y < max_y) {
-                cur_dirty = RECT{
-                    static_cast<LONG>(min_x), static_cast<LONG>(min_y),
-                    static_cast<LONG>(max_x), static_cast<LONG>(max_y)
-                };
-                has_cur_dirty = true;
-            }
         } else if (m_output_needs_clear && m_output_uav) {
             const float zeros[4]{0.0f, 0.0f, 0.0f, 0.0f};
             m_ctx->ClearUnorderedAccessViewFloat(m_output_uav.Get(), zeros);
             m_output_needs_clear = false;
-            m_full_copy_frames = 2u;
         }
 
         ComPtr<ID3D11Texture2D> back_buffer;
@@ -80578,69 +80552,18 @@ public:
             return false;
         }
 
-        const bool is_full_dirty = !has_cur_dirty ||
-            (cur_dirty.left <= 0 && cur_dirty.top <= 0 &&
-             cur_dirty.right >= static_cast<LONG>(frame.width) &&
-             cur_dirty.bottom >= static_cast<LONG>(frame.height));
-        const bool use_partial = m_flip_sequential && m_swapchain1 &&
-                                 (m_full_copy_frames == 0u) && has_cur_dirty && !is_full_dirty;
-
-        if (use_partial) {
-            auto copy_rect = [&](const RECT& r) {
-                const UINT x0 = static_cast<UINT>(std::clamp<LONG>(r.left, 0, static_cast<LONG>(frame.width)));
-                const UINT y0 = static_cast<UINT>(std::clamp<LONG>(r.top, 0, static_cast<LONG>(frame.height)));
-                const UINT x1 = static_cast<UINT>(std::clamp<LONG>(r.right, 0, static_cast<LONG>(frame.width)));
-                const UINT y1 = static_cast<UINT>(std::clamp<LONG>(r.bottom, 0, static_cast<LONG>(frame.height)));
-                if (x1 > x0 && y1 > y0) {
-                    D3D11_BOX box{x0, y0, 0u, x1, y1, 1u};
-                    m_ctx->CopySubresourceRegion(back_buffer.Get(), 0, x0, y0, 0, m_output.Get(), 0, &box);
-                }
-            };
-            // BufferCount=2 的 FLIP_SEQUENTIAL 下，当前 back_buffer 保留的是两帧前的内容；
-            // 先补齐上一帧脏区，再拷贝本帧脏区，确保前后双缓冲均与 m_output 严格一致。
-            if (m_has_prev_dirty_rect &&
-                (m_prev_dirty_rect.left != cur_dirty.left || m_prev_dirty_rect.top != cur_dirty.top ||
-                 m_prev_dirty_rect.right != cur_dirty.right || m_prev_dirty_rect.bottom != cur_dirty.bottom)) {
-                copy_rect(m_prev_dirty_rect);
-            }
-            copy_rect(cur_dirty);
+        if (m_output_w == frame.width && m_output_h == frame.height) {
+            m_ctx->CopyResource(back_buffer.Get(), m_output.Get());
         } else {
-            if (m_output_w == frame.width && m_output_h == frame.height) {
-                m_ctx->CopyResource(back_buffer.Get(), m_output.Get());
-            } else {
-                D3D11_BOX box{0u, 0u, 0u, frame.width, frame.height, 1u};
-                m_ctx->CopySubresourceRegion(back_buffer.Get(), 0, 0, 0, 0, m_output.Get(), 0, &box);
-            }
+            D3D11_BOX box{0u, 0u, 0u, frame.width, frame.height, 1u};
+            m_ctx->CopySubresourceRegion(back_buffer.Get(), 0, 0, 0, 0, m_output.Get(), 0, &box);
         }
         back_buffer.Reset();
 
-        HRESULT hr = S_OK;
-        if (use_partial) {
-            DXGI_PRESENT_PARAMETERS pp{};
-            pp.DirtyRectsCount = 1;
-            pp.pDirtyRects = &cur_dirty;
-            hr = m_swapchain1->Present1(0, 0, &pp);
-            if (hr == E_INVALIDARG) {
-                hr = m_swapchain->Present(0, 0);
-            }
-        } else {
-            hr = m_swapchain->Present(0, 0);
-        }
+        const HRESULT hr = m_swapchain->Present(0, 0);
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             m_ready = false;
             return false;
-        }
-        if (SUCCEEDED(hr)) {
-            if (m_full_copy_frames > 0u) {
-                --m_full_copy_frames;
-            }
-            if (has_cur_dirty) {
-                m_prev_dirty_rect = cur_dirty;
-                m_has_prev_dirty_rect = true;
-            } else {
-                m_prev_dirty_rect = RECT{0, 0, static_cast<LONG>(frame.width), static_cast<LONG>(frame.height)};
-                m_has_prev_dirty_rect = true;
-            }
         }
 
         // 延迟至第 12 帧稳定后再调用 IDXGIDevice3::Trim()，避免第 1 帧 Present 后立即刷新驱逐驱动池拖慢冷启动
@@ -80867,7 +80790,7 @@ private:
                 sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
                 sd.BufferCount = 2;
                 sd.Scaling = DXGI_SCALING_NONE;
-                sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+                sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
                 sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
                 ComPtr<IDXGISwapChain1> sc1;
                 HRESULT hr = E_FAIL;
@@ -80911,9 +80834,7 @@ private:
                     }
                 }
                 if (SUCCEEDED(hr) && sc1) {
-                    m_swapchain1 = sc1;
                     m_swapchain = sc1;
-                    m_flip_sequential = (sd.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
                 }
             }
             if (!m_swapchain && m_shared->factory1) {
@@ -80938,8 +80859,6 @@ private:
             }
             m_sc_w = width;
             m_sc_h = height;
-            m_full_copy_frames = 2u;
-            m_has_prev_dirty_rect = false;
             return true;
         }
         if (m_sc_w != width || m_sc_h != height) {
@@ -80951,8 +80870,6 @@ private:
             }
             m_sc_w = width;
             m_sc_h = height;
-            m_full_copy_frames = 2u;
-            m_has_prev_dirty_rect = false;
             m_pending_trim = true;
         }
         return true;
@@ -81070,8 +80987,6 @@ private:
             m_output_w = cap_w;
             m_output_h = cap_h;
             m_output_needs_clear = true;
-            m_full_copy_frames = 2u;
-            m_has_prev_dirty_rect = false;
             m_scene.Reset(); m_scene_uav.Reset(); m_scene_srv.Reset();
         }
         const uint32_t bw = std::max(1u, (frame.width + 3u) / 4u);
@@ -81356,11 +81271,6 @@ private:
     bool m_transparent_swapchain{false};
     std::shared_ptr<SharedD3D11Device> m_shared;
     ComPtr<IDXGISwapChain> m_swapchain;
-    ComPtr<IDXGISwapChain1> m_swapchain1;
-    bool m_flip_sequential{false};
-    uint32_t m_full_copy_frames{2u};
-    RECT m_prev_dirty_rect{0, 0, 0, 0};
-    bool m_has_prev_dirty_rect{false};
     ComPtr<IDCompositionDevice> m_dcomp_device;
     ComPtr<IDCompositionTarget> m_dcomp_target;
     ComPtr<IDCompositionVisual> m_dcomp_visual;

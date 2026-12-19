@@ -1530,6 +1530,8 @@ int main(int argc, char** argv) {
 
     int rc = app.run();
 
+    // Release single-instance mutex immediately once UI exits so a new launch is never blocked by teardown.
+    ktm::win32_tray::release_single_instance_mutex();
     // Prevent any detached background workers from posting to stack-local `app` during teardown.
     state->shutdown_ui_dispatch();
     update_timer_running->store(false, std::memory_order_relaxed);
@@ -1551,7 +1553,6 @@ int main(int argc, char** argv) {
     state->engine.unsubscribe(sub_token);
     state->engine.icon_cache().set_async_ready_callback(nullptr);
     state->engine.stop();
-    ktm::win32_tray::release_single_instance_mutex();
     if (SUCCEEDED(com_hr)) {
         ::CoUninitialize();
     }
