@@ -60,7 +60,8 @@ enum class PrimitiveFlags : uint16_t {
     OkLabGradient     = 0x0800, // OkLab 感知均匀色彩空间渐变插值
     HasAcrylicGrain   = 0x1000, // 零纹理亚克力物理微颗粒噪点
     HasInsetShadow    = 0x2000, // 解析高斯内阴影 (Analytic SDF Inset Shadow)
-    IsSubpixelGlyph   = 0x4000  // ClearType 3x1 RGB LCD 次像素字形 (存储于 color_atlas RGBA8)
+    IsSubpixelGlyph   = 0x4000, // ClearType 3x1 RGB LCD 次像素字形 (存储于 color_atlas RGBA8)
+    IsLineSegment     = 0x8000  // 原生解析抗锯齿胶囊线段 (radii=端点x0,y0,x1,y1, border_width=半宽)
 };
 
 // ClipRect::flags 位掩码定义
@@ -172,7 +173,8 @@ struct alignas(16) UiPrimitive {
             static_cast<uint16_t>(PrimitiveFlags::HasDirectionalRim) |
             static_cast<uint16_t>(PrimitiveFlags::HasAcrylicGrain) |
             static_cast<uint16_t>(PrimitiveFlags::IsBackdropFilter) |
-            static_cast<uint16_t>(PrimitiveFlags::HasInsetShadow);
+            static_cast<uint16_t>(PrimitiveFlags::HasInsetShadow) |
+            static_cast<uint16_t>(PrimitiveFlags::IsLineSegment);
         return (flags & kAliasedMask) == 0;
     }
 };
@@ -2044,6 +2046,15 @@ public:
         float spread = 0.0f,
         math::Vec2 offset = {0.0f, 2.0f}) {
         (void)rect; (void)shadow_color; (void)corner_radius; (void)blur_sigma; (void)spread; (void)offset;
+    }
+
+    // 原生解析抗锯齿胶囊线段 (物理像素坐标，单图元免千级圆点采样)
+    virtual void draw_line(
+        math::Vec2 p1,
+        math::Vec2 p2,
+        math::Color color,
+        float stroke_width = 1.0f) {
+        (void)p1; (void)p2; (void)color; (void)stroke_width;
     }
 
     virtual void draw_pointer_reveal(
@@ -11721,16 +11732,17 @@ public:
             return;
         }
 
-        // 斜向线段高质量圆角胶囊采样 (完全规避锯齿)
-        float step = std::max(0.6f, stroke_width * 0.45f);
-        int steps = std::max(1, static_cast<int>(std::ceil(len / step)));
-        float rad = stroke_width * 0.5f;
-        for (int i = 0; i <= steps; ++i) {
-            float t = static_cast<float>(i) / static_cast<float>(steps);
-            float cx = p1.x + dx * t;
-            float cy = p1.y + dy * t;
-            draw_rect(Rect::from_xywh(cx - rad, cy - rad, stroke_width, stroke_width), color, rad, 0.0f);
+        // 原生解析抗锯齿胶囊线段 (单图元替代每 0.6px 圆点采样，消除折线/图表图元爆炸)
+        if (m_renderer) {
+            Color eff_c = color;
+            eff_c.a *= m_opacity;
+            const kernetile::math::Vec2 p1_px{(p1.x + m_current_offset.x) * m_render_scale,
+                                              (p1.y + m_current_offset.y) * m_render_scale};
+            const kernetile::math::Vec2 p2_px{(p2.x + m_current_offset.x) * m_render_scale,
+                                              (p2.y + m_current_offset.y) * m_render_scale};
+            m_renderer->draw_line(p1_px, p2_px, eff_c, stroke_width * m_render_scale);
         }
+        m_primitive_count++;
     }
 
     // 推入局部裁剪矩形 (与父级裁剪矩形实时求交，供大页面视口剔除 O(1) 判定)

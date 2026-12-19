@@ -136,9 +136,10 @@ void draw_win11_waveform(
 
         const SeriesGeom g = calc_geom(n);
         const ktui::Color fill_c = color_hex(s.rgb, is_dark ? 0.22f : 0.16f);
-        // 提高宽屏采样上限，并限制步长不超过半个样本间距，消除陡坡处的明显阶梯锯齿
+        // 兼顾陡坡精度与低图元数：步长不超过半个样本间距，且将满屏填充条数控制在 ~140 以内
         const int32_t max_step_by_dx = std::max<int32_t>(1, static_cast<int32_t>(g.dx * rs * 0.5f));
-        const int32_t step_px = std::min<int32_t>(std::max<int32_t>(1, total_px / 360), max_step_by_dx);
+        const int32_t min_step_px = std::max<int32_t>(2, static_cast<int32_t>(std::lround(1.5f * rs)));
+        const int32_t step_px = std::min<int32_t>(std::max<int32_t>(min_step_px, total_px / 140), max_step_by_dx);
 
         auto eval_y_at = [&](float x) -> float {
             // 与 pt_at(i).x = plot.max_x - (n - 1 - i) * dx + shift 严格互为逆映射
@@ -181,7 +182,7 @@ void draw_win11_waveform(
                 flush_run();
                 continue;
             }
-            if (run_active && std::abs(sy - run_y) < (0.5f * inv_rs)) {
+            if (run_active && std::abs(sy - run_y) < (1.5f * inv_rs)) {
                 run_x1 = nx;
             } else {
                 flush_run();
@@ -1724,20 +1725,34 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         std::function<bool()> is_active_fn,
         const std::string& inspect_id,
         std::function<void(ChartInspectState&)> inspect_fn) -> ktui::Canvas {
+        auto last_shift_bucket = std::make_shared<int>(-1);
         auto c = ktui::Canvas(std::move(paint_fn))
             .height(height)
             .corner_radius(0.0f)
             .border_width(0.0f)
             .background_color(ktui::Color::transparent())
             .border_color(ktui::Color::transparent())
-            .bind(state.chart_scroll_phase, [is_active_fn](ktui::RenderCanvas& rc, float) {
+            .bind(state.chart_scroll_phase, [is_active_fn, last_shift_bucket](ktui::RenderCanvas& rc, float phase) {
+                if (is_active_fn && !is_active_fn()) return;
+                const float w = std::max(1.0f, rc.size().x);
+                // 与 draw_win11_waveform 中 kShiftStepPx = 0.5px 量化粒度对齐，位移未跨步时不触发无效重绘
+                const int bucket = static_cast<int>(std::lround(phase * (w / 58.0f) * 4.0f));
+                if (*last_shift_bucket == bucket) return;
+                *last_shift_bucket = bucket;
+                rc.mark_needs_paint();
+            })
+            .bind(state.rev, [is_active_fn, last_shift_bucket](ktui::RenderCanvas& rc, uint64_t) {
+                *last_shift_bucket = -1;
                 if (!is_active_fn || is_active_fn()) rc.mark_needs_paint();
             })
-            .bind(state.rev, [is_active_fn](ktui::RenderCanvas& rc, uint64_t) {
-                if (!is_active_fn || is_active_fn()) rc.mark_needs_paint();
+            .bind(state.perf_selected, [last_shift_bucket](ktui::RenderCanvas& rc, const std::string&) {
+                *last_shift_bucket = -1;
+                rc.mark_needs_paint();
             })
-            .bind(state.perf_selected, [](ktui::RenderCanvas& rc, const std::string&) { rc.mark_needs_paint(); })
-            .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& rc, uint64_t) { rc.mark_needs_paint(); });
+            .bind(state.chart_inspect_rev, [last_shift_bucket](ktui::RenderCanvas& rc, uint64_t) {
+                *last_shift_bucket = -1;
+                rc.mark_needs_paint();
+            });
         if (!inspect_id.empty() && inspect_fn) {
             c.on_pointer_down(make_chart_pointer_handler(inspect_id, std::move(inspect_fn)));
         }
@@ -1896,8 +1911,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 .border_width(0.0f)
                 .background_color(ktui::Color::transparent())
                 .border_color(ktui::Color::transparent())
-                .bind(state.chart_scroll_phase, [&state](ktui::RenderCanvas& c, float) {
+                .bind(state.chart_scroll_phase, [&state, last_bucket = std::make_shared<int>(-1)](ktui::RenderCanvas& c, float phase) {
                     if (state.perf_selected.get() == "cpu" && state.cpu_show_logical_cores.get()) {
+                        const float cell_w = std::max(1.0f, c.size().x * 0.25f);
+                        const int bucket = static_cast<int>(std::lround(phase * (cell_w / 58.0f) * 4.0f));
+                        if (*last_bucket == bucket) return;
+                        *last_bucket = bucket;
                         c.mark_needs_paint();
                     }
                 })
