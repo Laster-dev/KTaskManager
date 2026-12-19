@@ -84,6 +84,7 @@ public:
     [[nodiscard]] static std::string mirror_prefix_for(const UpdateProxyConfig& cfg);
     [[nodiscard]] static std::string apply_mirror_url(const std::string& github_url, const UpdateProxyConfig& cfg);
     [[nodiscard]] static std::string parse_sha256_from_sums(const std::string& sums_text, const std::string& asset_name);
+    [[nodiscard]] static std::string extract_release_notes_from_atom(const std::string& atom_xml, const std::string& tag_name);
 
     // Network operations (blocking; call from a worker thread)
     [[nodiscard]] static UpdateCheckResult check_for_updates(

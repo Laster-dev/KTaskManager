@@ -792,6 +792,212 @@ std::string Updater::parse_sha256_from_sums(const std::string& sums_text, const 
     return {};
 }
 
+namespace {
+
+void append_utf8_cp(std::string& out, uint32_t cp) {
+    if (cp == 0 || cp > 0x10FFFFu) return;
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+std::string decode_xml_entities(std::string_view src) {
+    std::string out;
+    out.reserve(src.size());
+    size_t i = 0;
+    while (i < src.size()) {
+        if (src[i] == '&') {
+            const size_t semi = src.find(';', i + 1);
+            if (semi != std::string_view::npos && semi - i <= 12) {
+                const std::string_view ent = src.substr(i + 1, semi - i - 1);
+                if (ent == "lt") { out.push_back('<'); i = semi + 1; continue; }
+                if (ent == "gt") { out.push_back('>'); i = semi + 1; continue; }
+                if (ent == "amp") { out.push_back('&'); i = semi + 1; continue; }
+                if (ent == "quot") { out.push_back('"'); i = semi + 1; continue; }
+                if (ent == "apos") { out.push_back('\''); i = semi + 1; continue; }
+                if (ent == "nbsp") { out.push_back(' '); i = semi + 1; continue; }
+                if (!ent.empty() && ent[0] == '#') {
+                    uint32_t cp = 0;
+                    bool ok = false;
+                    if (ent.size() > 2 && (ent[1] == 'x' || ent[1] == 'X')) {
+                        ok = true;
+                        for (size_t k = 2; k < ent.size(); ++k) {
+                            const char c = ent[k];
+                            cp <<= 4;
+                            if (c >= '0' && c <= '9') cp |= static_cast<uint32_t>(c - '0');
+                            else if (c >= 'a' && c <= 'f') cp |= static_cast<uint32_t>(c - 'a' + 10);
+                            else if (c >= 'A' && c <= 'F') cp |= static_cast<uint32_t>(c - 'A' + 10);
+                            else { ok = false; break; }
+                        }
+                    } else if (ent.size() > 1) {
+                        ok = true;
+                        for (size_t k = 1; k < ent.size(); ++k) {
+                            const char c = ent[k];
+                            if (c >= '0' && c <= '9') cp = cp * 10u + static_cast<uint32_t>(c - '0');
+                            else { ok = false; break; }
+                        }
+                    }
+                    if (ok && cp > 0) {
+                        append_utf8_cp(out, cp);
+                        i = semi + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_back(src[i++]);
+    }
+    return out;
+}
+
+std::string html_to_plain_text(std::string_view html) {
+    std::string out;
+    out.reserve(html.size());
+    std::vector<int> list_stack; // 0 = ul, >=1 = ol next index
+    size_t i = 0;
+    auto push_newline = [&]() {
+        if (!out.empty() && out.back() != '\n') out.push_back('\n');
+    };
+    while (i < html.size()) {
+        if (html[i] == '<') {
+            const size_t gt = html.find('>', i + 1);
+            if (gt == std::string_view::npos) break;
+            std::string_view raw_tag = html.substr(i + 1, gt - i - 1);
+            size_t ts = 0;
+            while (ts < raw_tag.size() && (raw_tag[ts] == ' ' || raw_tag[ts] == '\t' || raw_tag[ts] == '\r' || raw_tag[ts] == '\n')) ++ts;
+            const bool closing = (ts < raw_tag.size() && raw_tag[ts] == '/');
+            if (closing) ++ts;
+            size_t te = ts;
+            while (te < raw_tag.size() && raw_tag[te] != ' ' && raw_tag[te] != '\t' &&
+                   raw_tag[te] != '/' && raw_tag[te] != '\r' && raw_tag[te] != '\n') ++te;
+            std::string tag = to_lower_ascii(std::string(raw_tag.substr(ts, te - ts)));
+
+            if (tag == "br") {
+                out.push_back('\n');
+            } else if (tag == "ol") {
+                if (!closing) {
+                    push_newline();
+                    list_stack.push_back(1);
+                } else if (!list_stack.empty()) {
+                    list_stack.pop_back();
+                    push_newline();
+                }
+            } else if (tag == "ul") {
+                if (!closing) {
+                    push_newline();
+                    list_stack.push_back(0);
+                } else if (!list_stack.empty()) {
+                    list_stack.pop_back();
+                    push_newline();
+                }
+            } else if (tag == "li") {
+                if (!closing) {
+                    push_newline();
+                    if (!list_stack.empty() && list_stack.back() >= 1) {
+                        out += std::to_string(list_stack.back()) + ". ";
+                        ++list_stack.back();
+                    } else {
+                        out += "- ";
+                    }
+                } else {
+                    push_newline();
+                }
+            } else if (closing && (tag == "p" || tag == "div" || tag == "h1" || tag == "h2" ||
+                                   tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6" || tag == "pre")) {
+                push_newline();
+                if (!out.empty() && (out.size() < 2 || out[out.size() - 2] != '\n')) {
+                    out.push_back('\n');
+                }
+            }
+            i = gt + 1;
+        } else {
+            const size_t next_lt = html.find('<', i);
+            const std::string_view chunk = (next_lt == std::string_view::npos)
+                ? html.substr(i)
+                : html.substr(i, next_lt - i);
+            const std::string decoded = decode_xml_entities(chunk);
+            for (char c : decoded) {
+                if (c == '\r') continue;
+                if (c == '\n') {
+                    // Preserve explicit newlines inside text only if previous char wasn't already a newline
+                    if (!out.empty() && out.back() != '\n') out.push_back('\n');
+                } else {
+                    out.push_back(c);
+                }
+            }
+            i = (next_lt == std::string_view::npos) ? html.size() : next_lt;
+        }
+    }
+
+    // Collapse excessive blank lines and trim outer whitespace
+    std::string clean;
+    clean.reserve(out.size());
+    int nl_run = 0;
+    for (char c : out) {
+        if (c == '\n') {
+            if (clean.empty()) continue;
+            if (++nl_run <= 2) clean.push_back('\n');
+        } else {
+            nl_run = 0;
+            clean.push_back(c);
+        }
+    }
+    while (!clean.empty() && (clean.back() == '\n' || clean.back() == ' ' || clean.back() == '\t')) {
+        clean.pop_back();
+    }
+    return clean;
+}
+
+} // namespace
+
+std::string Updater::extract_release_notes_from_atom(const std::string& atom_xml, const std::string& tag_name) {
+    if (atom_xml.empty() || tag_name.empty()) return {};
+    const std::string tag_needle = "/releases/tag/" + tag_name;
+    const std::string id_needle = "/" + tag_name + "</id>";
+    const std::string title_needle = "<title>" + tag_name + "</title>";
+
+    size_t pos = 0;
+    while (pos < atom_xml.size()) {
+        const size_t entry_start = atom_xml.find("<entry>", pos);
+        if (entry_start == std::string::npos) break;
+        const size_t entry_end = atom_xml.find("</entry>", entry_start);
+        if (entry_end == std::string::npos) break;
+        const std::string_view entry(atom_xml.data() + entry_start, entry_end - entry_start);
+
+        const bool matched =
+            entry.find(tag_needle) != std::string_view::npos ||
+            entry.find(id_needle) != std::string_view::npos ||
+            entry.find(title_needle) != std::string_view::npos;
+        if (matched) {
+            const size_t c_open = entry.find("<content");
+            if (c_open != std::string_view::npos) {
+                const size_t c_gt = entry.find('>', c_open);
+                const size_t c_close = (c_gt != std::string_view::npos) ? entry.find("</content>", c_gt + 1) : std::string_view::npos;
+                if (c_gt != std::string_view::npos && c_close != std::string_view::npos && c_close > c_gt + 1) {
+                    const std::string_view raw_content = entry.substr(c_gt + 1, c_close - (c_gt + 1));
+                    const std::string unescaped_html = decode_xml_entities(raw_content);
+                    return html_to_plain_text(unescaped_html);
+                }
+            }
+            return {};
+        }
+        pos = entry_end + 8;
+    }
+    return {};
+}
+
 UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
                                              const std::atomic<bool>* cancel) {
     UpdateCheckResult result;
@@ -801,6 +1007,8 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
                                 kRepoOwner + "/" + kRepoName + "/releases/latest";
     const std::string latest_web_url = std::string("https://github.com/") +
                                        kRepoOwner + "/" + kRepoName + "/releases/latest";
+    const std::string atom_feed_url = std::string("https://github.com/") +
+                                      kRepoOwner + "/" + kRepoName + "/releases.atom";
     const bool use_mirror = (proxy_cfg.mirror_mode != UpdateMirrorMode::Direct) &&
                             !mirror_prefix_for(proxy_cfg).empty();
 
@@ -824,7 +1032,9 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
         return false;
     };
 
+    bool github_api_tried = false;
     auto try_github_api = [&]() -> bool {
+        github_api_tried = true;
         HttpResponse r = http_get_text(
             api_url,
             proxy_cfg,
@@ -849,6 +1059,25 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
         }
         fill_default_urls_for_tag(result.release);
         result.used_mirror = false;
+        return true;
+    };
+
+    auto try_atom_release_notes = [&](bool via_mirror) -> bool {
+        if (result.release.tag_name.empty()) return false;
+        const std::string req_url = via_mirror ? apply_mirror_url(atom_feed_url, proxy_cfg) : atom_feed_url;
+        HttpResponse r = http_get_text(
+            req_url,
+            proxy_cfg,
+            true,
+            L"Accept: application/atom+xml, application/xml, text/xml",
+            512 * 1024,
+            cancel);
+        if (!r.ok || r.status_code < 200 || r.status_code >= 300 || r.body.empty()) {
+            return false;
+        }
+        std::string notes = extract_release_notes_from_atom(r.body, result.release.tag_name);
+        if (notes.empty()) return false;
+        result.release.release_notes = std::move(notes);
         return true;
     };
 
@@ -894,27 +1123,39 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
     result.error_message.clear();
     result.has_update = is_newer_version(result.release.tag_name, result.current_version);
     if (result.has_update && result.release.release_notes.empty()) {
-        // Best-effort enrichment of release notes / asset size / SHA-256 when mirror redirect found a new tag
+        // Best-effort enrichment of release notes / asset size / SHA-256 when redirect fallback found a new tag
         const bool was_mirror = result.used_mirror;
-        UpdateReleaseInfo saved = result.release;
-        result.release = UpdateReleaseInfo{};
-        if (try_github_api()) {
-            const SemVer enriched_ver = parse_semver(result.release.tag_name);
-            if (enriched_ver.valid) {
-                char eb[64]{};
-                std::snprintf(eb, sizeof(eb), "%d.%d.%d", enriched_ver.major, enriched_ver.minor, enriched_ver.patch);
-                result.release.version = eb;
-                if (!enriched_ver.prerelease.empty()) {
-                    result.release.version += "-";
-                    result.release.version += enriched_ver.prerelease;
+        if (!github_api_tried) {
+            UpdateReleaseInfo saved = result.release;
+            result.release = UpdateReleaseInfo{};
+            if (try_github_api()) {
+                const SemVer enriched_ver = parse_semver(result.release.tag_name);
+                if (enriched_ver.valid) {
+                    char eb[64]{};
+                    std::snprintf(eb, sizeof(eb), "%d.%d.%d", enriched_ver.major, enriched_ver.minor, enriched_ver.patch);
+                    result.release.version = eb;
+                    if (!enriched_ver.prerelease.empty()) {
+                        result.release.version += "-";
+                        result.release.version += enriched_ver.prerelease;
+                    }
+                } else {
+                    result.release.version = result.release.tag_name;
                 }
+                result.has_update = is_newer_version(result.release.tag_name, result.current_version);
             } else {
-                result.release.version = result.release.tag_name;
+                result.release = std::move(saved);
+                result.error_message.clear();
             }
-            result.has_update = is_newer_version(result.release.tag_name, result.current_version);
-        } else {
-            result.release = std::move(saved);
-            result.error_message.clear();
+        }
+        // When GitHub API is rate-limited (HTTP 403 on shared proxy/VPN IPs), fall back to releases.atom
+        if (result.has_update && result.release.release_notes.empty()) {
+            bool got_notes = false;
+            if (use_mirror) {
+                got_notes = try_atom_release_notes(true);
+            }
+            if (!got_notes) {
+                (void)try_atom_release_notes(false);
+            }
         }
         result.used_mirror = was_mirror;
     }

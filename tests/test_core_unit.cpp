@@ -615,6 +615,26 @@ static void test_updater_semver_proxy_and_sha256() {
     KTM_EXPECT_EQ(Updater::parse_sha256_from_sums(sums, "sha256sums.txt"),
                   std::string("5ea1cf58e7c1dfe4231e1bab4ab871b557b5400c4276f3b29bfb4b55e12ce1bb"));
     KTM_EXPECT_EQ(Updater::parse_sha256_from_sums(sums, "other.exe"), std::string(""));
+
+    // Atom feed release notes fallback parsing (used when api.github.com hits 403 rate limit)
+    const std::string atom_sample =
+        "<feed>"
+        "<entry>"
+        "<id>tag:github.com,2008:Repository/1/v0.6.6</id>"
+        "<link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/Laster-dev/KTaskManager/releases/tag/v0.6.6\"/>"
+        "<title>v0.6.6</title>"
+        "<content type=\"html\">&lt;p&gt;KTaskManager v0.6.6 Notes&lt;/p&gt;"
+        "&lt;ol&gt;&lt;li&gt;&lt;p&gt;DX11 default ON&lt;br&gt;Native Mica &amp;amp; Acrylic&lt;/p&gt;&lt;/li&gt;"
+        "&lt;li&gt;&lt;p&gt;Fixed &lt;a href=\"#\"&gt;#9&lt;/a&gt;&lt;/p&gt;&lt;/li&gt;&lt;/ol&gt;</content>"
+        "</entry>"
+        "</feed>";
+    const std::string parsed_notes = Updater::extract_release_notes_from_atom(atom_sample, "v0.6.6");
+    KTM_EXPECT_TRUE(parsed_notes.find("KTaskManager v0.6.6 Notes") != std::string::npos);
+    KTM_EXPECT_TRUE(parsed_notes.find("1. DX11 default ON") != std::string::npos);
+    KTM_EXPECT_TRUE(parsed_notes.find("Native Mica & Acrylic") != std::string::npos);
+    KTM_EXPECT_TRUE(parsed_notes.find("2. Fixed #9") != std::string::npos);
+    KTM_EXPECT_TRUE(parsed_notes.find("<p>") == std::string::npos);
+    KTM_EXPECT_EQ(Updater::extract_release_notes_from_atom(atom_sample, "v9.9.9"), std::string(""));
 }
 
 static void test_network_interface_filtering() {
