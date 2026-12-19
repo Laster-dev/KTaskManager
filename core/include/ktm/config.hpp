@@ -12,7 +12,7 @@ struct AppConfig {
     int backdrop_idx = 0;         // 0=Mica, 1=MicaAlt, 2=Acrylic, 3=None
     int ui_density = 1;           // 0=Compact, 1=Normal, 2=Comfortable
     int menu_scale_idx = 1;       // 0=Compact(0.85), 1=Standard(1.0), 2=Large(1.15), 3=Extra large(1.3)
-    bool hardware_acceleration = false; // Default OFF (CPU GDI); when ON uses DirectX 11 GPU
+    bool hardware_acceleration = true;  // Default ON (DirectX 11 GPU); when OFF uses CPU GDI
     int animation_mode = 0;       // 0=Follow System, 1=Enabled, 2=Disabled
     bool pointer_reveal_enabled = true;
     int update_speed_idx = 1;     // 0=High(0.5s), 1=Normal(1s), 2=Low(2s), 3=Paused

@@ -173,7 +173,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<int> backdrop_idx{0};      // 0=Mica, 1=MicaAlt, 2=Acrylic, 3=None
     ktui::State<int> ui_density{1};        // 0=紧凑, 1=正常, 2=宽松
     ktui::State<int> menu_scale_idx{1};    // 右键菜单大小: 0=紧凑, 1=标准, 2=大, 3=特大
-    ktui::State<bool> hardware_acceleration{false}; // 默认关闭硬件加速，开启后使用 DirectX 11
+    ktui::State<bool> hardware_acceleration{true};  // 默认开启硬件加速（DirectX 11），关闭后回退 CPU/GDI
     ktui::State<int> animation_mode{0};    // 0=跟随系统, 1=开启, 2=关闭
     ktui::State<bool> pointer_reveal_enabled{true};
     ktui::State<int> settings_pivot_idx{0};
