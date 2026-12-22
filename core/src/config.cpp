@@ -221,7 +221,7 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.pointer_reveal_enabled = get_bool("pointer_reveal_enabled", cfg.pointer_reveal_enabled);
     cfg.update_speed_idx = std::clamp(get_int("update_speed_idx", cfg.update_speed_idx), 0, 3);
     cfg.byte_unit_idx = std::clamp(get_int("byte_unit_idx", cfg.byte_unit_idx), 0, 2);
-    cfg.language_idx = std::clamp(get_int("language_idx", cfg.language_idx), 0, 8);
+    cfg.language_idx = std::clamp(get_int("language_idx", cfg.language_idx), 0, 9);
     cfg.default_page = get_str("default_page", cfg.default_page);
     cfg.nav_pane_open = get_bool("nav_pane_open", cfg.nav_pane_open);
     if (auto it = kv.find("hidden_nav_pages"); it != kv.end()) cfg.hidden_nav_pages = parse_strings(it->second);

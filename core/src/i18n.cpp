@@ -15,11 +15,11 @@ namespace ktm::i18n {
 
 namespace {
 
-// 每条记录：key(英文原文) + 7 个翻译（简中/繁中/日/韩/法/德/西）
+// 每条记录：key(英文原文) + 8 个翻译（简中/繁中/日/韩/法/德/西/俄）
 // 英文直接返回 key，因此不单独存储。
 struct Entry {
     const char* key;
-    const char* v[7];
+    const char* v[8];
 };
 
 static const Entry kEntries[] = {
@@ -45,6 +45,7 @@ int translation_index(Language lang) noexcept {
         case Language::French:             return 4;
         case Language::German:             return 5;
         case Language::Spanish:            return 6;
+        case Language::Russian:            return 7;
         default:                           return -1;
     }
 }
@@ -68,6 +69,7 @@ Language system_language() noexcept {
         case LANG_FRENCH:   return Language::French;
         case LANG_GERMAN:   return Language::German;
         case LANG_SPANISH:  return Language::Spanish;
+        case LANG_RUSSIAN:  return Language::Russian;
         default:            return Language::English;
     }
 }
@@ -112,6 +114,7 @@ const char* language_name(Language lang) noexcept {
         case Language::French:             return "Français";
         case Language::German:             return "Deutsch";
         case Language::Spanish:            return "Español";
+        case Language::Russian:            return "Русский";
     }
     return "English";
 }
