@@ -3,7 +3,7 @@
 // ============================================================================
 // KTaskManager 轻量 i18n 内核
 // - 以英文原文作为翻译键，调用点用 KTMT("English") 包裹即可
-// - 支持 8 种语言 + 「跟随系统」；运行时切换无需重启
+// - 支持 9 种语言 + 「跟随系统」；运行时切换无需重启
 // - 零异常、零 RTTI，纯静态表查找
 // ============================================================================
 
@@ -19,9 +19,10 @@ enum class Language : int {
     French = 6,
     German = 7,
     Spanish = 8,
+    Russian = 9,
 };
 
-inline constexpr int kLanguageCount = 9; // 含 System
+inline constexpr int kLanguageCount = 10; // 含 System
 
 // 从 Windows 用户界面语言推断，永不返回 System
 Language system_language() noexcept;
