@@ -20,6 +20,9 @@
 #include <Psapi.h>
 #include <TlHelp32.h>
 #include <d3dkmthk.h>
+#include <dxgi1_4.h>
+#include <d3d12.h>
+#include <d3d11.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <powerbase.h>
@@ -118,6 +121,125 @@ double query_disk_temperature_c(uint32_t disk_index) {
     }
     ::CloseHandle(h);
     return temp;
+}
+
+std::unordered_map<uint64_t, std::string> query_gpu_directx_versions(const std::vector<LUID>& luids) {
+    std::unordered_map<uint64_t, std::string> out;
+    if (luids.empty()) return out;
+
+    HMODULE h_dxgi = ::LoadLibraryW(L"dxgi.dll");
+    if (!h_dxgi) return out;
+    using CreateDXGIFactory1Fn = HRESULT(WINAPI*)(REFIID, void**);
+    auto pCreateDXGIFactory1 = reinterpret_cast<CreateDXGIFactory1Fn>(
+        ::GetProcAddress(h_dxgi, "CreateDXGIFactory1"));
+    if (!pCreateDXGIFactory1) {
+        ::FreeLibrary(h_dxgi);
+        return out;
+    }
+
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) {
+        ::FreeLibrary(h_dxgi);
+        return out;
+    }
+
+    HMODULE h_d3d12 = ::LoadLibraryW(L"d3d12.dll");
+    using D3D12CreateDeviceFn = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+    auto pD3D12CreateDevice = h_d3d12
+        ? reinterpret_cast<D3D12CreateDeviceFn>(::GetProcAddress(h_d3d12, "D3D12CreateDevice"))
+        : nullptr;
+
+    HMODULE h_d3d11 = ::LoadLibraryW(L"d3d11.dll");
+    using D3D11CreateDeviceFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+        const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+    auto pD3D11CreateDevice = h_d3d11
+        ? reinterpret_cast<D3D11CreateDeviceFn>(::GetProcAddress(h_d3d11, "D3D11CreateDevice"))
+        : nullptr;
+
+    auto fmt_fl = [](D3D_FEATURE_LEVEL fl) -> const char* {
+        switch (fl) {
+            case static_cast<D3D_FEATURE_LEVEL>(0xc200): return "12.2"; // D3D_FEATURE_LEVEL_12_2
+            case D3D_FEATURE_LEVEL_12_1: return "12.1";
+            case D3D_FEATURE_LEVEL_12_0: return "12.0";
+            case D3D_FEATURE_LEVEL_11_1: return "11.1";
+            case D3D_FEATURE_LEVEL_11_0: return "11.0";
+            case D3D_FEATURE_LEVEL_10_1: return "10.1";
+            case D3D_FEATURE_LEVEL_10_0: return "10.0";
+            case D3D_FEATURE_LEVEL_9_3:  return "9.3";
+            case D3D_FEATURE_LEVEL_9_2:  return "9.2";
+            case D3D_FEATURE_LEVEL_9_1:  return "9.1";
+            default: return nullptr;
+        }
+    };
+
+    std::unordered_set<uint64_t> wanted;
+    for (const auto& l : luids) {
+        wanted.insert((static_cast<uint64_t>(static_cast<uint32_t>(l.HighPart)) << 32) |
+                      static_cast<uint64_t>(l.LowPart));
+    }
+
+    IDXGIAdapter1* adapter = nullptr;
+    for (UINT idx = 0; factory->EnumAdapters1(idx, &adapter) != DXGI_ERROR_NOT_FOUND; ++idx) {
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(adapter->GetDesc1(&desc))) {
+            const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(desc.AdapterLuid.HighPart)) << 32) |
+                                 static_cast<uint64_t>(desc.AdapterLuid.LowPart);
+            if (wanted.count(key) > 0) {
+                std::string ver;
+                if (pD3D12CreateDevice) {
+                    ID3D12Device* dev12 = nullptr;
+                    if (SUCCEEDED(pD3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0,
+                                                     __uuidof(ID3D12Device), reinterpret_cast<void**>(&dev12))) && dev12) {
+                        static constexpr D3D_FEATURE_LEVEL kLevels[] = {
+                            static_cast<D3D_FEATURE_LEVEL>(0xc200), // 12_2
+                            D3D_FEATURE_LEVEL_12_1,
+                            D3D_FEATURE_LEVEL_12_0,
+                            D3D_FEATURE_LEVEL_11_1,
+                            D3D_FEATURE_LEVEL_11_0
+                        };
+                        D3D12_FEATURE_DATA_FEATURE_LEVELS fl_data{};
+                        fl_data.NumFeatureLevels = static_cast<UINT>(std::size(kLevels));
+                        fl_data.pFeatureLevelsRequested = kLevels;
+                        if (SUCCEEDED(dev12->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS,
+                                                                 &fl_data, sizeof(fl_data)))) {
+                            if (const char* fl_str = fmt_fl(fl_data.MaxSupportedFeatureLevel)) {
+                                ver = std::string("12 (FL ") + fl_str + ")";
+                            }
+                        }
+                        if (ver.empty()) ver = "12 (FL 12.0)";
+                        dev12->Release();
+                    }
+                }
+                if (ver.empty() && pD3D11CreateDevice) {
+                    static constexpr D3D_FEATURE_LEVEL kLevels11[] = {
+                        D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+                        D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
+                    };
+                    ID3D11Device* dev11 = nullptr;
+                    D3D_FEATURE_LEVEL out_fl = D3D_FEATURE_LEVEL_11_0;
+                    if (SUCCEEDED(pD3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                                                     kLevels11, static_cast<UINT>(std::size(kLevels11)),
+                                                     D3D11_SDK_VERSION, &dev11, &out_fl, nullptr)) && dev11) {
+                        if (const char* fl_str = fmt_fl(out_fl)) {
+                            ver = std::string("11 (FL ") + fl_str + ")";
+                        }
+                        dev11->Release();
+                    }
+                }
+                if (!ver.empty()) {
+                    out[key] = std::move(ver);
+                }
+            }
+        }
+        adapter->Release();
+        adapter = nullptr;
+    }
+
+    factory->Release();
+    if (h_d3d11) ::FreeLibrary(h_d3d11);
+    if (h_d3d12) ::FreeLibrary(h_d3d12);
+    ::FreeLibrary(h_dxgi);
+    return out;
 }
 
 struct GpuRegistryInfo {
@@ -521,6 +643,42 @@ void query_cpu_topology(CpuPerformance& cpu) {
     cpu.l2_cache_bytes = l2;
     cpu.l3_cache_bytes = l3;
     cpu.virtualization_enabled = (::IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) != FALSE);
+    cpu.vbs_enabled = []() -> bool {
+        struct SystemIsolatedUserModeInfo {
+            BOOLEAN SecureKernelRunning;
+            BOOLEAN HvciEnabled;
+            BOOLEAN HvciStrictMode;
+            BOOLEAN DebugEnabled;
+            BOOLEAN FirmwarePageProtection;
+            BOOLEAN EncryptionKeyAvailable;
+            BOOLEAN SpareFlags[2];
+            ULONGLONG TrustletRunning;
+        };
+        if (HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll")) {
+            using NtQuerySysInfoFn = NTSTATUS(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
+            auto pNtQuery = reinterpret_cast<NtQuerySysInfoFn>(
+                ::GetProcAddress(ntdll, "NtQuerySystemInformation"));
+            if (pNtQuery) {
+                SystemIsolatedUserModeInfo ium{};
+                ULONG ret_len = 0;
+                constexpr ULONG kSystemIsolatedUserModeInformation = 165;
+                if (pNtQuery(kSystemIsolatedUserModeInformation, &ium, sizeof(ium), &ret_len) >= 0) {
+                    return ium.SecureKernelRunning != FALSE;
+                }
+            }
+        }
+        win::UniqueRegKey dg;
+        if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            L"SYSTEM\\CurrentControlSet\\Control\\DeviceGuard",
+                            0, KEY_READ, dg.put()) == ERROR_SUCCESS) {
+            DWORD val = 0, sz = sizeof(val);
+            if (::RegQueryValueExW(dg.get(), L"EnableVirtualizationBasedSecurity", nullptr, nullptr,
+                                   reinterpret_cast<LPBYTE>(&val), &sz) == ERROR_SUCCESS) {
+                return val != 0;
+            }
+        }
+        return false;
+    }();
 }
 
 void query_smbios_memory_info(MemoryPerformance& mem) {
@@ -1209,6 +1367,7 @@ struct PerformanceCollector::Impl {
         bool is_amd = false;
         bool is_intel_igpu = false;
         uint32_t segment_count = 0;
+        uint32_t core_node_ordinal = 0;
         std::vector<uint8_t> segment_is_aperture; // 1 = shared system memory, 0 = dedicated VRAM
         std::vector<GpuNodeInfo> nodes;
         std::unordered_map<uint64_t, uint64_t> prev_proc_node_rt; // (pid << 16) | node_ordinal -> running_100ns
@@ -1568,6 +1727,9 @@ struct PerformanceCollector::Impl {
                     qai.PrivateDriverDataSize = sizeof(nm);
                     if (d3dkmt.query_info(&qai) == 0) {
                         ni.engine_name = map_dxgk_engine_name(nm.NodeData.EngineType, nm.NodeData.FriendlyName);
+                        if (ni.engine_name == "3D" && entry.core_node_ordinal == 0) {
+                            entry.core_node_ordinal = n;
+                        }
                     }
                     D3DKMT_QUERYSTATISTICS nq{};
                     nq.Type = D3DKMT_QUERYSTATISTICS_NODE;
@@ -1582,6 +1744,25 @@ struct PerformanceCollector::Impl {
             }
 
             gpu_adapters.push_back(std::move(entry));
+        }
+
+        // Probe DirectX Feature Level once in background init thread (then release DXGI/D3D12)
+        if (!gpu_adapters.empty()) {
+            std::vector<LUID> gpu_luids;
+            gpu_luids.reserve(gpu_adapters.size());
+            for (const auto& g : gpu_adapters) {
+                if (!g.state.is_npu) gpu_luids.push_back(g.raw_luid);
+            }
+            auto dx_map = query_gpu_directx_versions(gpu_luids);
+            for (auto& g : gpu_adapters) {
+                if (g.state.is_npu) continue;
+                const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(g.raw_luid.HighPart)) << 32) |
+                                     static_cast<uint64_t>(g.raw_luid.LowPart);
+                auto it = dx_map.find(key);
+                if (it != dx_map.end() && !it->second.empty()) {
+                    g.state.directx_version = it->second;
+                }
+            }
         }
 
         last_gpu_sample_100ns = win::now_filetime_100ns();
@@ -1897,6 +2078,22 @@ struct PerformanceCollector::Impl {
                     }
                     if (perf.MemoryFrequency > 0) {
                         g.state.mem_clock_mhz = static_cast<uint32_t>(perf.MemoryFrequency / 1000000ULL);
+                    }
+                }
+                D3DKMT_NODE_PERFDATA node_perf{};
+                node_perf.NodeOrdinal = g.core_node_ordinal;
+                node_perf.PhysicalAdapterIndex = 0;
+                qai = {};
+                qai.hAdapter = g.h_adapter;
+                qai.Type = KMTQAITYPE_NODEPERFDATA;
+                qai.pPrivateDriverData = &node_perf;
+                qai.PrivateDriverDataSize = sizeof(node_perf);
+                if (d3dkmt.query_info(&qai) == 0) {
+                    if (node_perf.Frequency > 0) {
+                        g.state.core_clock_mhz = static_cast<uint32_t>(node_perf.Frequency / 1000000ULL);
+                    }
+                    if (node_perf.MaxFrequency > 0) {
+                        g.state.max_core_clock_mhz = static_cast<uint32_t>(node_perf.MaxFrequency / 1000000ULL);
                     }
                 }
             }

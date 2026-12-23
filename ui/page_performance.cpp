@@ -1148,6 +1148,7 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
         specs.push_back({KTMT("Cores:"), std::move(cores_str)});
         specs.push_back({KTMT("Logical processors:"), std::to_string(perf.cpu.logical_processors)});
         specs.push_back({KTMT("Virtualization:"), perf.cpu.virtualization_enabled ? KTMT("Enabled") : KTMT("Disabled")});
+        specs.push_back({KTMT("VBS:"), perf.cpu.vbs_enabled ? KTMT("Enabled") : KTMT("Disabled")});
         specs.push_back({KTMT("L1 cache:"), fmt_bytes(perf.cpu.l1_cache_bytes)});
         specs.push_back({KTMT("L2 cache:"), fmt_bytes(perf.cpu.l2_cache_bytes)});
         specs.push_back({KTMT("L3 cache:"), fmt_bytes(perf.cpu.l3_cache_bytes)});
@@ -1265,12 +1266,22 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
         std::vector<KpiItem> row0;
         std::snprintf(buf, sizeof(buf), "%.0f%%", g->overall_utilization);
         row0.push_back({KTMT("Utilization"), buf});
+        row0.push_back({KTMT("Dedicated GPU memory"),
+                        fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes)});
+        row0.push_back({KTMT("Shared GPU memory"),
+                        fmt_bytes(g->shared_used_bytes) + "/" + fmt_bytes(g->shared_total_bytes)});
+        draw_kpi_row(0.0f, row0);
+
+        std::vector<KpiItem> row1;
+        const uint64_t total_vram_used = g->dedicated_used_bytes + g->shared_used_bytes;
+        const uint64_t total_vram_cap = g->dedicated_total_bytes + g->shared_total_bytes;
+        row1.push_back({KTMT("GPU memory"), fmt_bytes(total_vram_used) + "/" + fmt_bytes(total_vram_cap)});
 
         if (g->temperature_c >= 0.0) {
             std::snprintf(buf, sizeof(buf), "%.0f °C", g->temperature_c);
-            row0.push_back({KTMT("GPU temperature"), buf});
+            row1.push_back({KTMT("GPU temperature"), buf});
         } else {
-            row0.push_back({KTMT("GPU temperature"), KTMT("None")});
+            row1.push_back({KTMT("GPU temperature"), KTMT("None")});
         }
 
         if (g->power_watts >= 0.0) {
@@ -1279,30 +1290,20 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
             } else {
                 std::snprintf(buf, sizeof(buf), "%.1f W", g->power_watts);
             }
-            row0.push_back({KTMT("Power"), buf});
-        }
-        draw_kpi_row(0.0f, row0);
-
-        std::vector<KpiItem> row1;
-        if (g->core_clock_mhz > 0) {
-            row1.push_back({KTMT("Core clock"), std::to_string(g->core_clock_mhz) + " MHz"});
-            if (g->mem_clock_mhz > 0) {
-                row1.push_back({KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz"});
-            }
-        } else if (g->mem_clock_mhz > 0) {
-            row1.push_back({KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz"});
-        } else {
-            const uint64_t total_vram_used = g->dedicated_used_bytes + g->shared_used_bytes;
-            const uint64_t total_vram_cap = g->dedicated_total_bytes + g->shared_total_bytes;
-            row1.push_back({KTMT("GPU memory"), fmt_bytes(total_vram_used) + "/" + fmt_bytes(total_vram_cap)});
+            row1.push_back({KTMT("Power"), buf});
         }
         draw_kpi_row(52.0f, row1);
 
-        draw_kpi_row(104.0f, {
-            {KTMT("Dedicated / shared VRAM"),
-             fmt_bytes(g->dedicated_used_bytes) + "/" + fmt_bytes(g->dedicated_total_bytes) +
-             "  |  " + fmt_bytes(g->shared_used_bytes) + "/" + fmt_bytes(g->shared_total_bytes)}
-        });
+        std::vector<KpiItem> row2;
+        if (g->core_clock_mhz > 0) {
+            row2.push_back({KTMT("Core clock"), std::to_string(g->core_clock_mhz) + " MHz"});
+        }
+        if (g->mem_clock_mhz > 0) {
+            row2.push_back({KTMT("Memory clock"), std::to_string(g->mem_clock_mhz) + " MHz"});
+        }
+        if (!row2.empty()) {
+            draw_kpi_row(104.0f, row2);
+        }
 
         specs.push_back({KTMT("Driver version:"), g->driver_version.empty() ? "-" : g->driver_version});
         if (!g->driver_date.empty()) specs.push_back({KTMT("Driver date:"), g->driver_date});
@@ -1371,7 +1372,16 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     const float card_pad_h = (density == 0) ? 6.0f : ((density == 2) ? 10.0f : 8.0f);
     const float card_gap = (density == 0) ? 1.0f : ((density == 2) ? 4.0f : 2.0f);
 
-    auto make_device_card = [&state, mini_w, mini_h, card_pad_v, card_pad_h](std::string key, std::string title, uint32_t accent_rgb,
+    struct SidebarDragState {
+        std::string active_key;
+        ktui::Vec2 start_pos{0.0f, 0.0f};
+        bool dragging = false;
+        bool handlers_installed = false;
+        std::vector<std::string> current_keys;
+    };
+    auto drag_state = std::make_shared<SidebarDragState>();
+
+    auto make_device_card = [&state, drag_state, mini_w, mini_h, card_pad_v, card_pad_h](std::string key, std::string title, uint32_t accent_rgb,
                                 std::function<std::vector<float>(const ktm::PerformanceSnapshot&)> hist_fn,
                                 std::function<std::string(const ktm::PerformanceSnapshot&)> line1_fn,
                                 std::function<std::string(const ktm::PerformanceSnapshot&)> line2_fn) -> ktui::WidgetPtr {
@@ -1434,7 +1444,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             .corner_radius(4.0f)
             .padding(card_pad_v, card_pad_h)
             .pointer_reveal(true)
-            .bind(state.perf_selected, [key](ktui::RenderDecoratedBox& b, const std::string& cur) {
+            .bind(state.perf_selected, [key, accent_rgb, drag_state](ktui::RenderDecoratedBox& b, const std::string& cur) {
                 const bool dark = ktui::ThemeContext::current().is_dark;
                 if (cur == key) {
                     b.set_background_color(dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
@@ -1442,8 +1452,25 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 } else {
                     b.set_background_color(ktui::Color::transparent());
                 }
+                if (drag_state->dragging && drag_state->active_key == key) {
+                    b.set_border_width(1.5f);
+                    b.set_border_color(color_hex(accent_rgb, 0.85f));
+                } else {
+                    b.set_border_width(0.0f);
+                    b.set_border_color(ktui::Color::transparent());
+                }
             })
-            .on_click([&state, key]() {
+            .bind(state.perf_sidebar_order_rev, [key, accent_rgb, drag_state](ktui::RenderDecoratedBox& b, uint64_t) {
+                if (drag_state->dragging && drag_state->active_key == key) {
+                    b.set_border_width(1.5f);
+                    b.set_border_color(color_hex(accent_rgb, 0.85f));
+                } else {
+                    b.set_border_width(0.0f);
+                    b.set_border_color(ktui::Color::transparent());
+                }
+            })
+            .on_click([&state, key, drag_state]() {
+                if (drag_state->dragging) return;
                 state.perf_selected.set(key);
                 clear_chart_inspect(state);
             })
@@ -1499,7 +1526,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 }
             }
         }
-        return std::to_string(p.disks.size()) + "|" +
+        return "ord" + std::to_string(state.perf_sidebar_order_rev.get()) + "|" +
+               std::to_string(p.disks.size()) + "|" +
                net_sig + "|" +
                std::to_string(p.networks.size()) + "|" +
                std::to_string(p.gpus.size()) + "|" +
@@ -1508,9 +1536,17 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                (p.bluetooth.present ? "1" : "0");
     };
 
-    auto build_sidebar_stack = [&state, make_device_card, card_gap, is_net_visible]() -> ktui::WidgetPtr {
-        std::vector<ktui::WidgetPtr> sidebar_items;
-        sidebar_items.push_back(make_device_card(
+    auto build_sidebar_stack = [&state, drag_state, make_device_card, card_gap, is_net_visible]() -> ktui::WidgetPtr {
+        std::vector<std::pair<std::string, ktui::WidgetPtr>> raw_items;
+        auto push_card = [&](std::string key, std::string title, uint32_t accent_rgb,
+                             std::function<std::vector<float>(const ktm::PerformanceSnapshot&)> hist_fn,
+                             std::function<std::string(const ktm::PerformanceSnapshot&)> line1_fn,
+                             std::function<std::string(const ktm::PerformanceSnapshot&)> line2_fn) {
+            auto w = make_device_card(key, std::move(title), accent_rgb,
+                                      std::move(hist_fn), std::move(line1_fn), std::move(line2_fn));
+            raw_items.emplace_back(std::move(key), std::move(w));
+        };
+        push_card(
             "cpu", "CPU", kCpuColor,
             [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.cpu.total_history); },
             [](const ktm::PerformanceSnapshot& p) {
@@ -1523,9 +1559,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 }
                 return std::string(b);
             },
-            nullptr));
+            nullptr);
 
-        sidebar_items.push_back(make_device_card(
+        push_card(
             "mem", KTMT("Memory"), kMemColor,
             [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.memory.history); },
             [](const ktm::PerformanceSnapshot& p) {
@@ -1536,12 +1572,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                               p.memory.utilization_percent);
                 return std::string(b);
             },
-            nullptr));
+            nullptr);
 
         if (state.snapshot) {
             const auto& perf = state.snapshot->performance;
             for (size_t i = 0; i < perf.disks.size(); ++i) {
-                sidebar_items.push_back(make_device_card(
+                push_card(
                     "disk:" + std::to_string(i), format_disk_title(perf.disks[i]), kDiskColor,
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.disks.size()) ? pad_history_60(p.disks[i].active_history) : std::vector<float>(60, 0.0f);
@@ -1556,14 +1592,14 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         }
                         return s;
                     },
-                    nullptr));
+                    nullptr);
             }
             // Show active (connected) network adapters, honoring the virtual adapter setting
             size_t shown_nets = 0;
             for (size_t i = 0; i < perf.networks.size(); ++i) {
                 if (!perf.networks[i].connected || !is_net_visible(perf.networks[i])) continue;
                 ++shown_nets;
-                sidebar_items.push_back(make_device_card(
+                push_card(
                     "net:" + std::to_string(i), perf.networks[i].name, kNetColor,
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.networks.size()) ? pad_history_60(p.networks[i].recv_kbps_history) : std::vector<float>(60, 0.0f);
@@ -1575,12 +1611,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     [i](const ktm::PerformanceSnapshot& p) -> std::string {
                         if (i >= p.networks.size()) return "";
                         return KTMT("Recv ") + fmt_net_mbps(p.networks[i].recv_bps) + KTMT(" send ") + fmt_net_mbps(p.networks[i].send_bps);
-                    }));
+                    });
             }
             if (shown_nets == 0 && !perf.networks.empty()) {
                 for (size_t i = 0; i < perf.networks.size(); ++i) {
                     if (!is_net_visible(perf.networks[i])) continue;
-                    sidebar_items.push_back(make_device_card(
+                    push_card(
                         "net:" + std::to_string(i), perf.networks[i].name, kNetColor,
                         [i](const ktm::PerformanceSnapshot& p) {
                             return (i < p.networks.size()) ? pad_history_60(p.networks[i].recv_kbps_history) : std::vector<float>(60, 0.0f);
@@ -1588,11 +1624,11 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         [i](const ktm::PerformanceSnapshot& p) -> std::string {
                             return (i < p.networks.size()) ? p.networks[i].description : "";
                         },
-                        [](const ktm::PerformanceSnapshot&) -> std::string { return KTMT("Not connected"); }));
+                        [](const ktm::PerformanceSnapshot&) -> std::string { return KTMT("Not connected"); });
                 }
             }
             for (size_t i = 0; i < perf.gpus.size(); ++i) {
-                sidebar_items.push_back(make_device_card(
+                push_card(
                     "gpu:" + std::to_string(i), "GPU " + std::to_string(perf.gpus[i].index), kGpuColor,
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.gpus.size()) ? pad_history_60(p.gpus[i].overall_history) : std::vector<float>(60, 0.0f);
@@ -1618,10 +1654,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                             std::snprintf(b, sizeof(b), "%.0f%%", g.overall_utilization);
                         }
                         return b;
-                    }));
+                    });
             }
             for (size_t i = 0; i < perf.npus.size(); ++i) {
-                sidebar_items.push_back(make_device_card(
+                push_card(
                     "npu:" + std::to_string(i), "NPU " + std::to_string(perf.npus[i].index), kNpuColor,
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.npus.size()) ? pad_history_60(p.npus[i].overall_history) : std::vector<float>(60, 0.0f);
@@ -1634,10 +1670,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         char b[32]{};
                         std::snprintf(b, sizeof(b), "%.0f%%", p.npus[i].overall_utilization);
                         return b;
-                    }));
+                    });
             }
             if (perf.battery.present) {
-                sidebar_items.push_back(make_device_card(
+                push_card(
                     "battery", KTMT("Battery"), kBatteryColor,
                     [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.battery.charge_history); },
                     [](const ktm::PerformanceSnapshot& p) {
@@ -1645,10 +1681,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         s += p.battery.is_charging ? KTMT("Charging") : (p.battery.ac_online ? KTMT("Full") : KTMT("Discharging"));
                         return s;
                     },
-                    nullptr));
+                    nullptr);
             }
             if (perf.bluetooth.present) {
-                sidebar_items.push_back(make_device_card(
+                push_card(
                     "bluetooth", KTMT("Bluetooth"), kBluetoothColor,
                     [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.bluetooth.connected_history); },
                     [](const ktm::PerformanceSnapshot& p) {
@@ -1657,7 +1693,37 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     [](const ktm::PerformanceSnapshot& p) {
                         return std::to_string(p.bluetooth.connected_count) + " " + KTMT("connected") +
                                " / " + std::to_string(p.bluetooth.paired_count) + " " + KTMT("paired");
-                    }));
+                    });
+            }
+        }
+
+        // Apply saved custom order (new/unseen devices are appended in their default order)
+        std::vector<ktui::WidgetPtr> sidebar_items;
+        sidebar_items.reserve(raw_items.size());
+        drag_state->current_keys.clear();
+        drag_state->current_keys.reserve(raw_items.size());
+        if (!state.perf_sidebar_order.empty()) {
+            std::vector<bool> used(raw_items.size(), false);
+            for (const auto& saved_key : state.perf_sidebar_order) {
+                for (size_t i = 0; i < raw_items.size(); ++i) {
+                    if (!used[i] && raw_items[i].first == saved_key) {
+                        used[i] = true;
+                        drag_state->current_keys.push_back(raw_items[i].first);
+                        sidebar_items.push_back(std::move(raw_items[i].second));
+                        break;
+                    }
+                }
+            }
+            for (size_t i = 0; i < raw_items.size(); ++i) {
+                if (!used[i]) {
+                    drag_state->current_keys.push_back(raw_items[i].first);
+                    sidebar_items.push_back(std::move(raw_items[i].second));
+                }
+            }
+        } else {
+            for (auto& kv : raw_items) {
+                drag_state->current_keys.push_back(kv.first);
+                sidebar_items.push_back(std::move(kv.second));
             }
         }
 
@@ -1676,7 +1742,81 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             build_sidebar_stack()
         }
         .padding(8.0f, 8.0f)
-        .bind(state.rev, [&state, build_sidebar_sig, build_sidebar_stack, is_net_visible, last_dev_sig, sidebar_widget_holder](ktui::RenderDecoratedBox& box, uint64_t) {
+        .bind(state.rev, [&state, drag_state, build_sidebar_sig, build_sidebar_stack, is_net_visible, last_dev_sig, sidebar_widget_holder](ktui::RenderDecoratedBox& box, uint64_t) {
+            if (!drag_state->handlers_installed) {
+                drag_state->handlers_installed = true;
+                ktui::RenderDecoratedBox* box_ptr = &box;
+                box.on_pointer_down = [drag_state, box_ptr](ktui::PointerEvent& ev) {
+                    if (ev.button != ktui::PointerButton::Primary) return;
+                    ktui::RenderNode* stack_node = box_ptr->first_child();
+                    if (!stack_node) return;
+                    size_t idx = 0;
+                    for (ktui::RenderNode* ch = stack_node->first_child(); ch != nullptr; ch = ch->next_sibling(), ++idx) {
+                        if (auto* cb = ch->as_render_box()) {
+                            const ktui::Vec2 go = cb->global_offset();
+                            const ktui::Vec2 sz = cb->size();
+                            if (ev.position.y >= go.y && ev.position.y <= go.y + sz.y &&
+                                idx < drag_state->current_keys.size()) {
+                                drag_state->active_key = drag_state->current_keys[idx];
+                                drag_state->start_pos = ev.position;
+                                drag_state->dragging = false;
+                                break;
+                            }
+                        }
+                    }
+                };
+                box.on_pointer_move = [&state, drag_state, box_ptr, build_sidebar_stack, sidebar_widget_holder](ktui::PointerEvent& ev) {
+                    if (drag_state->active_key.empty()) return;
+                    if (!drag_state->dragging) {
+                        if (std::abs(ev.position.y - drag_state->start_pos.y) <= 6.0f) return;
+                        drag_state->dragging = true;
+                        state.perf_sidebar_order_rev.set(state.perf_sidebar_order_rev.get() + 1);
+                    }
+                    ktui::RenderNode* stack_node = box_ptr->first_child();
+                    if (!stack_node) return;
+                    size_t src_idx = drag_state->current_keys.size();
+                    for (size_t i = 0; i < drag_state->current_keys.size(); ++i) {
+                        if (drag_state->current_keys[i] == drag_state->active_key) {
+                            src_idx = i;
+                            break;
+                        }
+                    }
+                    if (src_idx >= drag_state->current_keys.size()) return;
+                    size_t dst_idx = drag_state->current_keys.size() - 1;
+                    size_t idx = 0;
+                    for (ktui::RenderNode* ch = stack_node->first_child(); ch != nullptr; ch = ch->next_sibling(), ++idx) {
+                        if (auto* cb = ch->as_render_box()) {
+                            const float mid_y = cb->global_offset().y + cb->size().y * 0.5f;
+                            if (ev.position.y < mid_y) {
+                                dst_idx = idx;
+                                break;
+                            }
+                        }
+                    }
+                    if (dst_idx != src_idx && dst_idx < drag_state->current_keys.size()) {
+                        std::vector<std::string> next_order = drag_state->current_keys;
+                        std::string moved = std::move(next_order[src_idx]);
+                        next_order.erase(next_order.begin() + static_cast<ptrdiff_t>(src_idx));
+                        next_order.insert(next_order.begin() + static_cast<ptrdiff_t>(dst_idx), std::move(moved));
+                        state.perf_sidebar_order = std::move(next_order);
+                        state.perf_sidebar_order_rev.set(state.perf_sidebar_order_rev.get() + 1);
+                        *sidebar_widget_holder = build_sidebar_stack();
+                        box_ptr->set_child_box((*sidebar_widget_holder)->create_render_node());
+                    }
+                };
+                auto finish_drag = [&state, drag_state](ktui::PointerEvent&) {
+                    if (drag_state->dragging) {
+                        drag_state->dragging = false;
+                        drag_state->active_key.clear();
+                        state.perf_sidebar_order_rev.set(state.perf_sidebar_order_rev.get() + 1);
+                        ktm::ui::save_ui_config(state);
+                    } else {
+                        drag_state->active_key.clear();
+                    }
+                };
+                box.on_pointer_up = finish_drag;
+                box.on_pointer_cancel = finish_drag;
+            }
             if (!state.snapshot) return;
             const auto& p = state.snapshot->performance;
             std::string sig = build_sidebar_sig(p);
@@ -1772,6 +1912,16 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             }
             return kFallbackNames[slot % 8];
         };
+        auto slot_pct_text = [&state, slot]() -> std::string {
+            if (const auto* g = current_gpu(state)) {
+                if (const auto* eng = resolve_gpu_slot_engine(state, *g, slot)) {
+                    char buf[16];
+                    std::snprintf(buf, sizeof(buf), "%.0f%%", eng->utilization_percent);
+                    return buf;
+                }
+            }
+            return "0%";
+        };
         return ktui::Expanded {
             ktui::ContextMenuArea {
                 ktui::VStack {
@@ -1783,7 +1933,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                             .bind(state.gpu_slots_rev, [slot_title](ktui::RenderText& t, uint64_t) { t.set_text(slot_title()); })
                             .bind(state.rev, [slot_title](ktui::RenderText& t, uint64_t) { t.set_text(slot_title()); }),
                         ktui::Spacer(),
-                        ktui::Text("100%").font_size(11.0f).color(muted).tabular_nums(true)
+                        ktui::Text(slot_pct_text())
+                            .font_size(11.0f)
+                            .color(muted)
+                            .tabular_nums(true)
+                            .bind(state.perf_selected, [slot_pct_text](ktui::RenderText& t, const std::string&) { t.set_text(slot_pct_text()); })
+                            .bind(state.gpu_slots_rev, [slot_pct_text](ktui::RenderText& t, uint64_t) { t.set_text(slot_pct_text()); })
+                            .bind(state.rev, [slot_pct_text](ktui::RenderText& t, uint64_t) { t.set_text(slot_pct_text()); })
                     }.align_items(ktui::AlignItems::Center),
                     ktui::Expanded {
                         make_perf_canvas(
@@ -2068,6 +2224,20 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         }
         return !g->engines.empty() ? g->engines[0].name : "3D";
     };
+    auto gpu_focus_pct_fn = [&state]() -> std::string {
+        const auto* g = current_gpu(state);
+        if (!g) return "0%";
+        std::string wanted = state.gpu_focus_engine.get();
+        const ktm::GpuEngineUsage* found = nullptr;
+        for (const auto& e : g->engines) {
+            if (e.name == wanted) { found = &e; break; }
+        }
+        if (!found && !g->engines.empty()) found = &g->engines[0];
+        if (!found) return "0%";
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%.0f%%", found->utilization_percent);
+        return buf;
+    };
     auto gpu_engine_focus = ktui::Visibility {
         ktui::VStack {
             ktui::HStack {
@@ -2077,7 +2247,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     .bind(state.perf_selected, [gpu_focus_title_fn](ktui::RenderText& t, const std::string&) { t.set_text(gpu_focus_title_fn()); })
                     .bind(state.gpu_focus_engine, [gpu_focus_title_fn](ktui::RenderText& t, const std::string&) { t.set_text(gpu_focus_title_fn()); }),
                 ktui::Spacer(),
-                ktui::Text("100%").font_size(11.5f).color(muted_lbl).tabular_nums(true)
+                ktui::Text(gpu_focus_pct_fn())
+                    .font_size(11.5f)
+                    .color(muted_lbl)
+                    .tabular_nums(true)
+                    .bind(state.perf_selected, [gpu_focus_pct_fn](ktui::RenderText& t, const std::string&) { t.set_text(gpu_focus_pct_fn()); })
+                    .bind(state.gpu_focus_engine, [gpu_focus_pct_fn](ktui::RenderText& t, const std::string&) { t.set_text(gpu_focus_pct_fn()); })
+                    .bind(state.rev, [gpu_focus_pct_fn](ktui::RenderText& t, uint64_t) { t.set_text(gpu_focus_pct_fn()); })
             }.align_items(ktui::AlignItems::Center),
             ktui::Expanded {
                 make_perf_canvas(

@@ -265,6 +265,8 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     // Performance page state
     // Selected item key: "cpu", "mem", "disk:0", "net:0", "gpu:0", "battery"
     ktui::State<std::string> perf_selected{"cpu"};
+    std::vector<std::string> perf_sidebar_order;
+    ktui::State<uint64_t> perf_sidebar_order_rev{0};
     ktui::State<bool> cpu_show_logical_cores{false};
     ktui::State<bool> cpu_show_kernel_times{true};
     ktui::State<bool> show_virtual_network_adapters{true};

@@ -2209,6 +2209,13 @@ public:
         (void)x; (void)y; (void)w; (void)h;
     }
 
+    // 通知本帧 GPU 计算呈现执行局部 Scroll-Blit 并跳过安全内区瓦片重绘 (仅对下一次 present_computed_frame 生效)
+    virtual void set_gpu_scroll_blit(uint32_t vx0, uint32_t vy0, uint32_t vx1, uint32_t vy1, int32_t dy_px,
+                                     const float* extra_dirty_ltrb = nullptr, uint32_t extra_dirty_count = 0) {
+        (void)vx0; (void)vy0; (void)vx1; (void)vy1; (void)dy_px;
+        (void)extra_dirty_ltrb; (void)extra_dirty_count;
+    }
+
     virtual void set_compute_target(void* window, void* display = nullptr) { (void)window; (void)display; }
     virtual bool compute_ready() const noexcept { return false; }
     virtual bool present_computed_frame(bool force_present = false) { (void)force_present; return false; }
@@ -3386,6 +3393,11 @@ public:
         }
         Vec2 sz = size();
         return Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
+    }
+
+    // 获取指定客户区逻辑 DIP 坐标所在显示器的可用工作区边界（用于托盘菜单等跨屏弹出场景）
+    virtual Rect monitor_work_area_for_client_dip(Vec2 /*local_dip*/) const {
+        return monitor_work_area_in_client_dip();
     }
 
     // 窗口客户区在当前显示器上的归一化坐标 [0..1]，用于自算云母 (Mica) 屏幕空间壁纸采样
@@ -10907,24 +10919,28 @@ public:
     void set_os_popup_surface(bool enabled) noexcept { m_os_popup_surface = enabled; }
     [[nodiscard]] bool os_popup_surface() const noexcept { return m_os_popup_surface; }
 
-    // 视口级 Scroll-Blit 增量搬移提示 (供 CPU/GDI 后端在纯垂直滚动时通过 memmove 复用 95%+ 像素)
+    // 视口级 Scroll-Blit 增量搬移提示 (供 CPU/GDI 与 GPU 后端在纯垂直滚动时复用 95%+ 像素)
     struct ScrollBlitHint {
         Rect viewport_px{};
         int32_t dy_px{0};
         bool valid{false};
         bool blocked{false};
+        std::array<Rect, 2> extra_dirty_px{};
+        uint8_t extra_dirty_count{0};
     };
 
     void report_scroll_blit(Rect local_safe_viewport, int32_t dy_px) noexcept {
         if (m_scroll_blit.blocked || dy_px == 0 || m_has_transform || m_opacity < 0.999f) {
             m_scroll_blit.blocked = true;
             m_scroll_blit.valid = false;
+            m_scroll_blit.extra_dirty_count = 0;
             return;
         }
         if (m_scroll_blit.valid) {
             // 同帧出现多个独立滚动区移动时保守回退全量重绘
             m_scroll_blit.blocked = true;
             m_scroll_blit.valid = false;
+            m_scroll_blit.extra_dirty_count = 0;
             return;
         }
         Rect world{
@@ -10948,13 +10964,39 @@ public:
             std::floor(world.max_y * m_render_scale)
         };
         m_scroll_blit.dy_px = dy_px;
+        m_scroll_blit.extra_dirty_count = 0;
         m_scroll_blit.valid = (m_scroll_blit.viewport_px.max_x - m_scroll_blit.viewport_px.min_x >= 64.0f &&
                                m_scroll_blit.viewport_px.max_y - m_scroll_blit.viewport_px.min_y >= 64.0f);
+    }
+
+    void add_scroll_blit_extra_dirty(Rect local_dirty) noexcept {
+        if (!m_scroll_blit.valid || m_scroll_blit.blocked || m_scroll_blit.extra_dirty_count >= 2) return;
+        Rect world{
+            local_dirty.min_x + m_current_offset.x,
+            local_dirty.min_y + m_current_offset.y,
+            local_dirty.max_x + m_current_offset.x,
+            local_dirty.max_y + m_current_offset.y
+        };
+        if (!m_clip_stack.empty()) {
+            const Rect& c = m_clip_stack.back();
+            world.min_x = std::max(world.min_x, c.min_x);
+            world.min_y = std::max(world.min_y, c.min_y);
+            world.max_x = std::min(world.max_x, c.max_x);
+            world.max_y = std::min(world.max_y, c.max_y);
+        }
+        if (world.max_x <= world.min_x || world.max_y <= world.min_y) return;
+        m_scroll_blit.extra_dirty_px[m_scroll_blit.extra_dirty_count++] = Rect{
+            std::floor(world.min_x * m_render_scale),
+            std::floor(world.min_y * m_render_scale),
+            std::ceil(world.max_x * m_render_scale),
+            std::ceil(world.max_y * m_render_scale)
+        };
     }
 
     void disable_scroll_blit() noexcept {
         m_scroll_blit.blocked = true;
         m_scroll_blit.valid = false;
+        m_scroll_blit.extra_dirty_count = 0;
     }
 
     [[nodiscard]] const ScrollBlitHint& scroll_blit_hint() const noexcept {
@@ -19015,6 +19057,7 @@ public:
     [[nodiscard]] bool supports_os_popup() const noexcept;
     [[nodiscard]] bool should_use_os_popup(PopupPresentationMode entry_mode = PopupPresentationMode::Auto) const noexcept;
     [[nodiscard]] Rect monitor_work_area_in_window_coords() const;
+    [[nodiscard]] Rect monitor_work_area_in_window_coords_at(Vec2 window_pos) const;
     [[nodiscard]] bool find_os_popup_host_offset(const RenderBox* content, Vec2& out_host_pos) const noexcept;
     [[nodiscard]] bool has_dirty_os_popups() const noexcept;
     void render_dirty_os_popups();
@@ -30732,7 +30775,7 @@ struct MenuFlyout {
         float gx = window_pos.x;
         float gy = window_pos.y;
         if (use_os) {
-            const Rect sb = win->monitor_work_area_in_window_coords();
+            const Rect sb = win->monitor_work_area_in_window_coords_at(window_pos);
             gx = (window_pos.x + sz.x > sb.max_x - 4.0f) ? (window_pos.x - sz.x) : window_pos.x;
             gy = (window_pos.y + sz.y > sb.max_y - 4.0f) ? (window_pos.y - sz.y) : window_pos.y;
             gx = std::clamp(gx, sb.min_x + 4.0f, std::max(sb.min_x + 4.0f, sb.max_x - sz.x - 4.0f));

@@ -46,6 +46,7 @@ struct AppConfig {
     int gpu_view_mode = 0;
     std::string gpu_focus_engine = "3D";
     std::string perf_selected = "cpu";
+    std::vector<std::string> perf_sidebar_order;
     int startup_pivot_idx = 0;
     int settings_pivot_idx = 0;
     uint64_t app_history_reset_time_ft = 0;

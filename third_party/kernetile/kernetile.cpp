@@ -6299,6 +6299,17 @@ struct Tile {
 };
 static_assert(sizeof(Tile) == 16);
 
+struct ScrollBlitOp {
+    uint32_t vx0{0};
+    uint32_t vy0{0};
+    uint32_t vx1{0};
+    uint32_t vy1{0};
+    int32_t dy_px{0};
+    bool valid{false};
+    std::array<uint32_t, 8> extra_dirty_ltrb{};
+    uint8_t extra_dirty_count{0};
+};
+
 struct Frame {
     uint32_t width;
     uint32_t height;
@@ -6317,6 +6328,8 @@ struct Frame {
     uint32_t color_atlas_height{0};
     std::span<const atlas::RectU32> color_atlas_updates{};
     uint32_t render_flags{0};
+    ScrollBlitOp scroll_blit{};
+    bool full_frame{false};
 };
 
 class Backend {
@@ -6392,6 +6405,8 @@ public:
         m_scene_dirty_tracker.reset();
 #endif
         m_gpu_full_frame = true;
+        m_pending_gpu_scroll_blit = {};
+        m_prev_reveal_boxes.clear();
     }
 
     [[nodiscard]] bool has_atlas_overflowed() const noexcept override {
@@ -6413,6 +6428,8 @@ public:
         }
         m_dirty_tracker.reset();
         m_gpu_full_frame = true;
+        m_pending_gpu_scroll_blit = {};
+        m_prev_reveal_boxes.clear();
     }
 
     void begin_frame() override {
@@ -7374,6 +7391,33 @@ public:
         m_backend = m_config.force_cpu_fallback ? nullptr : compute::create(window, display, m_config.prefer_warp, m_config.transparent_swapchain);
         m_gpu_full_frame = true;
         m_gpu_active = false;
+        m_pending_gpu_scroll_blit = {};
+        m_prev_reveal_boxes.clear();
+    }
+
+    void set_gpu_scroll_blit(uint32_t vx0, uint32_t vy0, uint32_t vx1, uint32_t vy1, int32_t dy_px,
+                             const float* extra_dirty_ltrb = nullptr, uint32_t extra_dirty_count = 0) override {
+        if (vx1 > vx0 && vy1 > vy0 && dy_px != 0) {
+            m_pending_gpu_scroll_blit = compute::ScrollBlitOp{vx0, vy0, vx1, vy1, dy_px, true, {}, 0};
+            if (extra_dirty_ltrb && extra_dirty_count > 0) {
+                const uint32_t n = std::min<uint32_t>(extra_dirty_count, 2u);
+                for (uint32_t i = 0; i < n; ++i) {
+                    const float x0 = std::max(static_cast<float>(vx0), extra_dirty_ltrb[i * 4 + 0]);
+                    const float y0 = std::max(static_cast<float>(vy0), extra_dirty_ltrb[i * 4 + 1]);
+                    const float x1 = std::min(static_cast<float>(vx1), extra_dirty_ltrb[i * 4 + 2]);
+                    const float y1 = std::min(static_cast<float>(vy1), extra_dirty_ltrb[i * 4 + 3]);
+                    if (x1 > x0 && y1 > y0) {
+                        const uint8_t dst_idx = m_pending_gpu_scroll_blit.extra_dirty_count++;
+                        m_pending_gpu_scroll_blit.extra_dirty_ltrb[dst_idx * 4 + 0] = static_cast<uint32_t>(std::floor(x0));
+                        m_pending_gpu_scroll_blit.extra_dirty_ltrb[dst_idx * 4 + 1] = static_cast<uint32_t>(std::floor(y0));
+                        m_pending_gpu_scroll_blit.extra_dirty_ltrb[dst_idx * 4 + 2] = static_cast<uint32_t>(std::ceil(x1));
+                        m_pending_gpu_scroll_blit.extra_dirty_ltrb[dst_idx * 4 + 3] = static_cast<uint32_t>(std::ceil(y1));
+                    }
+                }
+            }
+        } else {
+            m_pending_gpu_scroll_blit = {};
+        }
     }
 
     bool compute_ready() const noexcept override {
@@ -7457,29 +7501,161 @@ public:
     compute::Frame build_compute_frame(bool force_all_tiles, bool consume_dirty) {
         m_compute_tiles.clear();
         const uint32_t total_tiles = m_grid.get_total_tiles();
+        bool has_backdrop_filter = false;
+        std::vector<math::Rect> cur_reveal_boxes;
+        for (const auto& p : m_primitives) {
+            if ((p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) {
+                has_backdrop_filter = true;
+            }
+            if ((p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsPointerReveal)) != 0 &&
+                p.shadow_blur > 0.001f) {
+                const float pad = p.shadow_blur + 2.0f;
+                cur_reveal_boxes.push_back(math::Rect{
+                    std::max(p.min_x, p.shadow_offset_x - pad),
+                    std::max(p.min_y, p.shadow_offset_y - pad),
+                    std::min(p.max_x, p.shadow_offset_x + pad),
+                    std::min(p.max_y, p.shadow_offset_y + pad)
+                });
+            }
+        }
+        const bool full_frame = force_all_tiles || m_gpu_full_frame || has_backdrop_filter;
+        compute::ScrollBlitOp active_scroll_blit{};
+        if (!full_frame && consume_dirty && m_gpu_active && m_pending_gpu_scroll_blit.valid &&
+            m_config.width > 0 && m_config.height > 0) {
+            active_scroll_blit = m_pending_gpu_scroll_blit;
+        }
+        m_pending_gpu_scroll_blit = {};
+
         if (m_last_binning.headers.size() == total_tiles) {
             auto append = [this](uint32_t x, uint32_t y, uint32_t id) {
                 const auto& tile = m_last_binning.headers[id];
                 m_compute_tiles.push_back({x, y, tile.primitive_offset, tile.primitive_count});
             };
-            bool has_backdrop_filter = false;
-            for (const auto& p : m_primitives) {
-                if ((p.flags & static_cast<uint16_t>(core::PrimitiveFlags::IsBackdropFilter)) != 0) {
-                    has_backdrop_filter = true;
-                    break;
-                }
-            }
-            if (force_all_tiles || m_gpu_full_frame || has_backdrop_filter) {
+            if (full_frame) {
                 for (uint32_t id = 0; id < total_tiles; ++id) {
                     const auto coord = m_grid.get_tile_coord(id);
                     append(coord.x, coord.y, id);
                 }
             } else if (consume_dirty) {
+                uint32_t skip_x0 = 0, skip_y0 = 0, skip_x1 = 0, skip_y1 = 0;
+                bool has_skip_rect = false;
+                if (active_scroll_blit.valid) {
+                    const uint32_t shift = static_cast<uint32_t>(std::abs(active_scroll_blit.dy_px));
+                    const uint32_t vh = active_scroll_blit.vy1 - active_scroll_blit.vy0;
+                    if (shift > 0 && shift < vh) {
+                        skip_x0 = active_scroll_blit.vx0;
+                        skip_x1 = active_scroll_blit.vx1;
+                        if (active_scroll_blit.dy_px < 0) {
+                            skip_y0 = active_scroll_blit.vy0;
+                            skip_y1 = active_scroll_blit.vy1 - shift;
+                        } else {
+                            skip_y0 = active_scroll_blit.vy0 + shift;
+                            skip_y1 = active_scroll_blit.vy1;
+                        }
+                        has_skip_rect = (skip_x1 > skip_x0 && skip_y1 > skip_y0);
+                    } else {
+                        active_scroll_blit = {};
+                    }
+                }
+                auto hits_reveal = [&](float px0, float py0, float px1, float py1) noexcept -> bool {
+                    for (const auto& rb : cur_reveal_boxes) {
+                        if (px1 > rb.min_x && px0 < rb.max_x && py1 > rb.min_y && py0 < rb.max_y) return true;
+                    }
+                    for (const auto& rb : m_prev_reveal_boxes) {
+                        if (px1 > rb.min_x && px0 < rb.max_x && py1 > rb.min_y && py0 < rb.max_y) return true;
+                    }
+                    return false;
+                };
+                auto hits_extra_dirty = [&](uint32_t px0, uint32_t py0, uint32_t px1, uint32_t py1) noexcept -> bool {
+                    if (!active_scroll_blit.valid || active_scroll_blit.extra_dirty_count == 0) return false;
+                    for (uint8_t i = 0; i < active_scroll_blit.extra_dirty_count; ++i) {
+                        const uint32_t ex0 = active_scroll_blit.extra_dirty_ltrb[i * 4 + 0];
+                        const uint32_t ey0 = active_scroll_blit.extra_dirty_ltrb[i * 4 + 1];
+                        const uint32_t ex1 = active_scroll_blit.extra_dirty_ltrb[i * 4 + 2];
+                        const uint32_t ey1 = active_scroll_blit.extra_dirty_ltrb[i * 4 + 3];
+                        if (px1 > ex0 && px0 < ex1 && py1 > ey0 && py0 < ey1) return true;
+                    }
+                    return false;
+                };
+                const bool has_extra_dirty = has_skip_rect && active_scroll_blit.extra_dirty_count > 0;
+                uint32_t dbg_kept_outside = 0, dbg_kept_straddle = 0, dbg_kept_reveal = 0, dbg_skipped = 0;
                 for (const auto& tile : m_last_dirty_result.dirty_tiles) {
+                    const uint32_t px0 = tile.tx * 16u;
+                    const uint32_t py0 = tile.ty * 16u;
+                    const uint32_t px1 = std::min(px0 + 16u, m_config.width);
+                    const uint32_t py1 = std::min(py0 + 16u, m_config.height);
+                    if (has_extra_dirty && hits_extra_dirty(px0, py0, px1, py1)) {
+                        // 交由下方去重补发通道统一强制发射（确保搬移带入的空列旧悬停色也一并覆写）
+                        continue;
+                    }
+                    if (has_skip_rect) {
+                        if (px0 >= skip_x0 && py0 >= skip_y0 && px1 <= skip_x1 && py1 <= skip_y1) {
+                            if (!hits_reveal(static_cast<float>(px0), static_cast<float>(py0),
+                                             static_cast<float>(px1), static_cast<float>(py1))) {
+                                ++dbg_skipped;
+                                continue;
+                            } else {
+                                ++dbg_kept_reveal;
+                            }
+                        } else if (px1 > skip_x0 && px0 < skip_x1 && py1 > skip_y0 && py0 < skip_y1) {
+                            ++dbg_kept_straddle;
+                        } else {
+                            ++dbg_kept_outside;
+                        }
+                    }
                     append(tile.tx, tile.ty, tile.tile_id);
+                }
+                if (std::getenv("KTM_TS_LOG") != nullptr) {
+                    static int s_b_cnt = 0;
+                    if (++s_b_cnt <= 120) {
+                        if (FILE* fp = std::fopen("C:\\Users\\admin\\AppData\\Local\\Temp\\ktm_gpu_ts.log", "a")) {
+                            std::fprintf(fp, "[BUILD] f=%d dirty=%zu emit=%zu skip=%u out=%u strad=%u rev=%u ex=%u prims=%zu idx=%zu sb=%d dy=%d vp=[%u,%u,%u,%u]\n",
+                                s_b_cnt, m_last_dirty_result.dirty_tiles.size(), m_compute_tiles.size(),
+                                dbg_skipped, dbg_kept_outside, dbg_kept_straddle, dbg_kept_reveal,
+                                active_scroll_blit.extra_dirty_count, m_primitives.size(), m_last_binning.indices.size(),
+                                active_scroll_blit.valid ? 1 : 0, active_scroll_blit.dy_px,
+                                active_scroll_blit.vx0, active_scroll_blit.vy0, active_scroll_blit.vx1, active_scroll_blit.vy1);
+                            std::fclose(fp);
+                        }
+                    }
+                }
+                if (has_extra_dirty) {
+                    const uint32_t tiles_x = m_grid.get_num_tiles_x();
+                    const uint32_t tiles_y = m_grid.get_num_tiles_y();
+                    if (tiles_x > 0 && tiles_y > 0) {
+                        std::vector<uint32_t> extra_tile_ids;
+                        for (uint8_t i = 0; i < active_scroll_blit.extra_dirty_count; ++i) {
+                            const uint32_t ex0 = active_scroll_blit.extra_dirty_ltrb[i * 4 + 0];
+                            const uint32_t ey0 = active_scroll_blit.extra_dirty_ltrb[i * 4 + 1];
+                            const uint32_t ex1 = std::min(m_config.width, active_scroll_blit.extra_dirty_ltrb[i * 4 + 2]);
+                            const uint32_t ey1 = std::min(m_config.height, active_scroll_blit.extra_dirty_ltrb[i * 4 + 3]);
+                            if (ex1 <= ex0 || ey1 <= ey0) continue;
+                            const uint32_t tx0 = std::min(ex0 / 16u, tiles_x - 1u);
+                            const uint32_t ty0 = std::min(ey0 / 16u, tiles_y - 1u);
+                            const uint32_t tx1 = std::min((ex1 + 15u) / 16u, tiles_x);
+                            const uint32_t ty1 = std::min((ey1 + 15u) / 16u, tiles_y);
+                            for (uint32_t ty = ty0; ty < ty1; ++ty) {
+                                for (uint32_t tx = tx0; tx < tx1; ++tx) {
+                                    extra_tile_ids.push_back(ty * tiles_x + tx);
+                                }
+                            }
+                        }
+                        if (!extra_tile_ids.empty()) {
+                            std::sort(extra_tile_ids.begin(), extra_tile_ids.end());
+                            extra_tile_ids.erase(std::unique(extra_tile_ids.begin(), extra_tile_ids.end()), extra_tile_ids.end());
+                            for (uint32_t id : extra_tile_ids) {
+                                if (id < total_tiles) {
+                                    const uint32_t tx = id % tiles_x;
+                                    const uint32_t ty = id / tiles_x;
+                                    append(tx, ty, id);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+        m_prev_reveal_boxes = std::move(cur_reveal_boxes);
         const uint32_t atlas_width = m_atlas.get_width();
         const uint32_t atlas_height = m_atlas.get_height();
         const uint32_t color_atlas_width = m_color_atlas ? m_color_atlas->get_width() : 0u;
@@ -7499,13 +7675,16 @@ public:
             {m_atlas.get_pixels(), size_t(atlas_width) * atlas_height}, atlas_width,
             atlas_height, m_atlas.get_dirty_rects(), m_mica_enabled, m_mica_grid,
             color_atlas_span, color_atlas_width, color_atlas_height, color_atlas_updates,
-            render_flags};
+            render_flags, active_scroll_blit, full_frame};
     }
 
     bool present_computed_frame(bool force_present) override {
         if (compute_ready()) {
             const auto& dirty = m_last_dirty_result.dirty_tiles;
-            if (!m_gpu_full_frame && dirty.empty() && !force_present) return m_gpu_active;
+            if (!m_gpu_full_frame && dirty.empty() && !force_present) {
+                m_pending_gpu_scroll_blit = {};
+                return m_gpu_active;
+            }
             const compute::Frame frame = build_compute_frame(false, true);
             const auto start = std::chrono::steady_clock::now();
             if (m_backend->submit(frame)) {
@@ -7523,6 +7702,8 @@ public:
                 m_backend.reset();
                 m_backend = compute::create(m_compute_window, m_compute_display, m_config.prefer_warp, m_config.transparent_swapchain);
                 m_gpu_full_frame = true;
+                m_pending_gpu_scroll_blit = {};
+                m_prev_reveal_boxes.clear();
                 if (m_backend && m_backend->ready()) {
                     const compute::Frame retry_frame = build_compute_frame(true, true);
                     if (m_backend->submit(retry_frame)) {
@@ -7536,6 +7717,8 @@ public:
                 }
             }
         }
+        m_pending_gpu_scroll_blit = {};
+        m_prev_reveal_boxes.clear();
         if (m_gpu_active) {
             m_dirty_tracker.reset();
             m_last_dirty_result = m_dirty_tracker.update(m_grid, m_last_binning.headers,
@@ -8285,6 +8468,8 @@ private:
     enum class ExternalOverlayMode { None, D3D12, D3D11, D3D9 };
 
     std::vector<compute::Tile> m_compute_tiles;
+    compute::ScrollBlitOp m_pending_gpu_scroll_blit{};
+    std::vector<math::Rect> m_prev_reveal_boxes{};
     std::vector<uint8_t> m_d3d9_rgba_buffer;
     bool m_gpu_full_frame = true;
     bool m_has_pending_gpu_frame = false;
@@ -9003,6 +9188,7 @@ public:
     Rect screen_bounds() const override;
     Vec2 client_to_screen_pos(Vec2 local_dip) const override;
     Rect monitor_work_area_in_client_dip() const override;
+    Rect monitor_work_area_for_client_dip(Vec2 local_dip) const override;
     Rect monitor_uv_rect() const override;
 
     void show() override;
@@ -18647,10 +18833,15 @@ int Application::run() {
             }
         }
         if (max_hz == 0) max_hz = 60;
-        // 纯 CPU/GDI 软件渲染同样按显示器原生刷新率驱动（最高 240Hz）：空闲时 0 帧 0 占用，
-        // 交互/滚动时已走局部直通与 Scroll-Blit，避免硬锁 60Hz 在 144Hz/165Hz 高刷屏上产生 2-3-2-3 抽帧卡顿。
-        (void)all_cpu_sw;
-        return std::clamp(max_hz, 30u, 240u);
+        uint32_t clamped = std::clamp(max_hz, 30u, 240u);
+        if (!all_cpu_sw && clamped > 75u) {
+            // 硬件加速模式在 120-240Hz 高刷屏下按整分频（<=75Hz，如 144->72Hz、120->60Hz、165->55Hz、240->60Hz）步进，
+            // 在不引入撕裂/抽帧的前提下把滚动与连续动画期间的 GPU 帧率与提交带宽压低 2~4 倍；CPU 模式仍保持原生高刷直通。
+            uint32_t div = 2;
+            while (clamped / div > 75u) ++div;
+            clamped = std::max(30u, clamped / div);
+        }
+        return clamped;
     };
 
     constexpr auto kFrameJitterTolerance = std::chrono::microseconds(500);
@@ -18669,11 +18860,10 @@ int Application::run() {
         auto elapsed_since_render = now - last_render_time;
 
         auto check_pending_render = [this]() -> bool {
-            if (AnimationManager::instance().has_active_animations()) {
-                return true;
-            }
+            bool any_visible = false;
             for (const auto& win : m_windows) {
-                if (win && !win->is_closed() && win->root_render_box()) {
+                if (win && !win->is_closed() && !win->is_minimized() && win->root_render_box()) {
+                    any_visible = true;
                     if (win->needs_redraw() ||
                         win->root_render_box()->needs_paint() ||
                         win->root_render_box()->needs_layout() || win->root_render_box()->child_needs_layout() ||
@@ -18682,7 +18872,7 @@ int Application::run() {
                     }
                 }
             }
-            return false;
+            return any_visible && AnimationManager::instance().has_active_animations();
         };
 
         bool has_pending_render = check_pending_render();
@@ -18700,7 +18890,7 @@ int Application::run() {
                 AnimationManager::instance().tick_all(FrameClock::global().dt());
                 auto wins = m_windows;
                 for (auto& win : wins) {
-                    if (win && !win->is_closed() && win->root_render_box()) {
+                    if (win && !win->is_closed() && !win->is_minimized() && win->root_render_box()) {
                         bool needs_paint = win->needs_redraw() ||
                             win->root_render_box()->needs_paint() ||
                             win->root_render_box()->needs_layout() || win->root_render_box()->child_needs_layout();
@@ -18782,9 +18972,11 @@ int Application::run() {
 
 uint32_t Application::compute_wait_timeout() const {
     bool has_dirty = false;
+    bool any_visible = false;
     uint32_t min_blink_wait = 0;
     for (const auto& win : m_windows) {
-        if (win && !win->is_closed()) {
+        if (win && !win->is_closed() && !win->is_minimized()) {
+            any_visible = true;
             if (win->needs_redraw()) {
                 has_dirty = true;
                 break;
@@ -18808,7 +19000,7 @@ uint32_t Application::compute_wait_timeout() const {
         }
     }
     if (m_dispatcher.has_pending_tasks()) return 1;
-    if (has_dirty || AnimationManager::instance().has_active_animations()) return 8; // 连续动效兜底，run() 中会按微秒级原生帧周期精确收窄
+    if (has_dirty || (any_visible && AnimationManager::instance().has_active_animations())) return 8; // 连续动效兜底，run() 中会按微秒级原生帧周期精确收窄
     if (min_blink_wait > 0) return min_blink_wait; // 精确休眠直到下次光标闪烁，0% CPU！
     return 0; // 完全闲置，平台消息队列彻底挂起休眠，0% CPU！
 }
@@ -19137,6 +19329,23 @@ bool Window::should_use_os_popup(PopupPresentationMode entry_mode) const noexcep
 Rect Window::monitor_work_area_in_window_coords() const {
     if (m_platform_window) {
         Rect r = m_platform_window->monitor_work_area_in_client_dip();
+        if (m_ui_scale != 1.0f) {
+            const float inv_s = 1.0f / m_ui_scale;
+            r.min_x *= inv_s;
+            r.min_y *= inv_s;
+            r.max_x *= inv_s;
+            r.max_y *= inv_s;
+        }
+        return r;
+    }
+    const Vec2 sz = size();
+    return Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
+}
+
+Rect Window::monitor_work_area_in_window_coords_at(Vec2 window_pos) const {
+    if (m_platform_window) {
+        Rect r = m_platform_window->monitor_work_area_for_client_dip(
+            Vec2{window_pos.x * m_ui_scale, window_pos.y * m_ui_scale});
         if (m_ui_scale != 1.0f) {
             const float inv_s = 1.0f / m_ui_scale;
             r.min_x *= inv_s;
@@ -19631,10 +19840,10 @@ void Window::ensure_renderer() {
     const bool is_transparent_os_popup = (m_owner_window != nullptr && m_transparent_background);
     const bool is_aux_window = (s_live_windows.size() > 1);
     const float phys_dpi_s = m_platform_window ? m_platform_window->dpi_scale() : 1.0f;
-    const bool want_cleartype = (!m_transparent_background && !is_transparent_os_popup && phys_dpi_s < 1.99f);
+    const bool want_cleartype = ((!m_transparent_background || is_transparent_os_popup) && phys_dpi_s < 1.99f);
     if (is_transparent_os_popup) {
         cfg.atlas_size = (m_render_scale >= 2.0f) ? 512u : 256u;
-        cfg.color_atlas_size = 64u;
+        cfg.color_atlas_size = want_cleartype ? 512u : 64u;
     } else {
         cfg.atlas_size = is_aux_window
             ? (m_render_scale >= 2.0f ? 1024u : 512u)
@@ -20187,7 +20396,7 @@ bool Window::prepare_external_frame() {
     {
         const float cur_dpi_s = m_platform_window ? m_platform_window->dpi_scale() : 1.0f;
         const bool is_tr_popup = (m_owner_window != nullptr && m_transparent_background);
-        m_renderer->set_cleartype_enabled(!m_transparent_background && !is_tr_popup && cur_dpi_s < 1.99f);
+        m_renderer->set_cleartype_enabled((!m_transparent_background || is_tr_popup) && cur_dpi_s < 1.99f);
     }
     if (m_renderer_w != w || m_renderer_h != h || m_render_scale != scale) {
         if (m_renderer_w != 0 && (m_renderer_w != w || m_renderer_h != h)) {
@@ -20295,7 +20504,7 @@ void Window::render_frame(bool force_full_present) {
     {
         const float cur_dpi_s = m_platform_window ? m_platform_window->dpi_scale() : 1.0f;
         const bool is_tr_popup = (m_owner_window != nullptr && m_transparent_background);
-        m_renderer->set_cleartype_enabled(!m_transparent_background && !is_tr_popup && cur_dpi_s < 1.99f);
+        m_renderer->set_cleartype_enabled((!m_transparent_background || is_tr_popup) && cur_dpi_s < 1.99f);
     }
     if (m_renderer_w != w || m_renderer_h != h || m_render_scale != scale) {
         if (m_renderer_w != 0 && (m_renderer_w != w || m_renderer_h != h)) {
@@ -20868,6 +21077,34 @@ void Window::render_frame(bool force_full_present) {
     }
 
     // 5. GPU 计算呈现或 CPU 软件回退呈现
+    if (m_compute_was_ready && !force_full_present && m_last_scroll_blit_safe_bg &&
+        m_last_scroll_blit.valid && !m_last_scroll_blit.blocked && m_last_scroll_blit.dy_px != 0 &&
+        !m_transparent_background &&
+        !m_transition_ctrl.is_ripple_active() && !m_transition_ctrl.is_crossfade_active() &&
+        !(m_window_focused && m_focus_manager.is_focus_visible())) {
+        int32_t vx0 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.min_x), 0, static_cast<int32_t>(w));
+        int32_t vy0 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.min_y), 0, static_cast<int32_t>(h));
+        int32_t vx1 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.max_x), vx0, static_cast<int32_t>(w));
+        int32_t vy1 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.max_y), vy0, static_cast<int32_t>(h));
+        // 保护无边框主窗 1px 外框不被 Scroll-Blit 搬移破坏
+        if (!is_decorated() && !m_owner_window) {
+            const int32_t border_guard = std::max<int32_t>(2, static_cast<int32_t>(std::ceil(scale * 1.5f)));
+            vx0 = std::min(vx1, std::max(vx0, border_guard));
+            vx1 = std::max(vx0, std::min(vx1, static_cast<int32_t>(w) - border_guard));
+            vy1 = std::max(vy0, std::min(vy1, static_cast<int32_t>(h) - border_guard));
+        }
+        const int32_t vw = vx1 - vx0;
+        const int32_t vh = vy1 - vy0;
+        const int32_t shift = std::abs(m_last_scroll_blit.dy_px);
+        if (vw >= 64 && vh >= 64 && shift > 0 && shift < (vh / 2)) {
+            m_renderer->set_gpu_scroll_blit(
+                static_cast<uint32_t>(vx0), static_cast<uint32_t>(vy0),
+                static_cast<uint32_t>(vx1), static_cast<uint32_t>(vy1),
+                m_last_scroll_blit.dy_px,
+                m_last_scroll_blit.extra_dirty_count > 0 ? &m_last_scroll_blit.extra_dirty_px[0].min_x : nullptr,
+                m_last_scroll_blit.extra_dirty_count);
+        }
+    }
     if (m_renderer->present_computed_frame(force_full_present)) {
         m_framebuffer.clear();
         return;
@@ -20891,7 +21128,8 @@ void Window::render_frame(bool force_full_present) {
     bool did_scroll_blit = false;
     uint32_t sb_x = 0, sb_y = 0, sb_w = 0, sb_h = 0;
     if (!force_full_present && m_last_scroll_blit_safe_bg &&
-        m_last_scroll_blit.valid && !m_last_scroll_blit.blocked && m_last_scroll_blit.dy_px != 0) {
+        m_last_scroll_blit.valid && !m_last_scroll_blit.blocked && m_last_scroll_blit.dy_px != 0 &&
+        m_last_scroll_blit.extra_dirty_count == 0) {
         const int32_t vx0 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.min_x), 0, static_cast<int32_t>(w));
         const int32_t vy0 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.min_y), 0, static_cast<int32_t>(h));
         const int32_t vx1 = std::clamp<int32_t>(static_cast<int32_t>(m_last_scroll_blit.viewport_px.max_x), vx0, static_cast<int32_t>(w));
@@ -32447,8 +32685,7 @@ void RenderDataGrid::paint(PaintContext& ctx) {
 
     if (pure_vscroll &&
         m_selected_orig_row == m_last_paint_selected_orig_row &&
-        m_selected_count == m_last_paint_selected_count &&
-        m_hovered_vis_row == m_last_paint_hovered_vis_row) {
+        m_selected_count == m_last_paint_selected_count) {
         const float row_h = std::max(24.0f, m_style_config.row_height);
         bool has_group_headers = false;
         for (const auto& rv : m_row_visuals) {
@@ -32470,6 +32707,21 @@ void RenderDataGrid::paint(PaintContext& ctx) {
         };
         if (safe_vp.width() >= 64.0f && safe_vp.height() >= 64.0f) {
             ctx.report_scroll_blit(safe_vp, -dpy_paint);
+            if (m_hovered_vis_row != m_last_paint_hovered_vis_row && ctx.scroll_blit_hint().valid) {
+                const float cur_scroll_log = m_scroll.offset();
+                auto mark_row_dirty = [&](int vi) {
+                    if (vi < 0 || static_cast<size_t>(vi) >= m_order.size()) return;
+                    const float top_log = row_top_y(static_cast<size_t>(vi));
+                    const float bot_log = row_bottom_y(static_cast<size_t>(vi));
+                    const float ry0 = std::max(safe_vp.min_y, body_vp.min_y + top_log - cur_scroll_log - 2.0f);
+                    const float ry1 = std::min(safe_vp.max_y, body_vp.min_y + bot_log - cur_scroll_log + 2.0f);
+                    if (ry1 > ry0) {
+                        ctx.add_scroll_blit_extra_dirty(Rect{safe_vp.min_x, ry0, safe_vp.max_x, ry1});
+                    }
+                };
+                mark_row_dirty(m_last_paint_hovered_vis_row);
+                mark_row_dirty(m_hovered_vis_row);
+            }
         }
     }
 
@@ -39637,7 +39889,7 @@ void RenderMenuFlyout::open_submenu_for(int idx) {
     float gx = my_pos.x + size().x - 4.0f;
     float gy = my_pos.y + (in_os_popup ? 0.0f : win->titlebar_height()) + row_y - 4.0f;
     if (use_os) {
-        const Rect bounds = win->monitor_work_area_in_window_coords();
+        const Rect bounds = win->monitor_work_area_in_window_coords_at(my_pos);
         if (gx + sub_sz.x > bounds.max_x - 4.0f) {
             gx = std::max(bounds.min_x + 4.0f, my_pos.x - sub_sz.x + 4.0f);
         }
@@ -47261,8 +47513,8 @@ void RenderScrollView::paint(PaintContext& ctx) {
             const int32_t dpy = phys_y - m_last_paint_phys_y;
             if (dpx == 0 && dpy != 0 && m_hscroll.max_scroll() <= 0.5f) {
                 const float sb_reserve = (m_scroll.max_scroll() > 0.5f) ? (WinUIScrollBar::kTrackWidth + 6.0f) : 0.0f;
-                const float top_pad = (m_edge_feather && m_scroll.offset() > 0.5f) ? (m_feather_size + 2.0f) : 0.0f;
-                const float bot_pad = (m_edge_feather && m_scroll.offset() < m_scroll.max_scroll() - 0.5f) ? (m_feather_size + 2.0f) : 0.0f;
+                const float top_pad = m_edge_feather ? (m_feather_size + 2.0f) : 0.0f;
+                const float bot_pad = m_edge_feather ? (m_feather_size + 2.0f) : 0.0f;
                 Rect safe_vp{
                     vp.min_x,
                     vp.min_y + top_pad,
@@ -77685,6 +77937,28 @@ Rect Win32Window::monitor_work_area_in_client_dip() const {
     return Rect{left, top, right, bottom};
 }
 
+Rect Win32Window::monitor_work_area_for_client_dip(Vec2 local_dip) const {
+    if (!m_hwnd) return Rect::from_xywh(0.0f, 0.0f, m_size.x, m_size.y);
+    POINT pt{0, 0};
+    ClientToScreen(m_hwnd, &pt);
+    const float scale = (m_dpi_scale > 0.0f) ? m_dpi_scale : 1.0f;
+    POINT target_pt{
+        pt.x + static_cast<LONG>(std::lround(local_dip.x * scale)),
+        pt.y + static_cast<LONG>(std::lround(local_dip.y * scale))
+    };
+    HMONITOR hmon = MonitorFromPoint(target_pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(hmon, &mi)) {
+        return monitor_work_area_in_client_dip();
+    }
+    const float inv_scale = 1.0f / scale;
+    const float left   = static_cast<float>(mi.rcWork.left   - pt.x) * inv_scale;
+    const float top    = static_cast<float>(mi.rcWork.top    - pt.y) * inv_scale;
+    const float right  = static_cast<float>(mi.rcWork.right  - pt.x) * inv_scale;
+    const float bottom = static_cast<float>(mi.rcWork.bottom - pt.y) * inv_scale;
+    return Rect{left, top, right, bottom};
+}
+
 Rect Win32Window::monitor_uv_rect() const {
     if (!m_hwnd) return Rect::from_xywh(0.0f, 0.0f, 1.0f, 1.0f);
     POINT pt_client{0, 0};
@@ -80519,6 +80793,7 @@ public:
 
     ~D3D11Backend() override {
         invalidate_device_objects();
+        m_swapchain1.Reset();
         m_swapchain.Reset();
     }
 
@@ -80537,13 +80812,119 @@ public:
         if (!ensure_swapchain(frame.width, frame.height)) return false;
         if (!ensure_output_textures(frame)) return false;
 
+        if (frame.tiles.empty() && !frame.scroll_blit.valid && !m_output_needs_clear &&
+            m_presented_once && m_full_copy_frames == 0u) {
+            return true;
+        }
+
+        const bool ts_on = (::GetEnvironmentVariableA("KTM_TS_LOG", nullptr, 0) > 0);
+        struct TsSlot {
+            ComPtr<ID3D11Query> disj, q0, q1, q2, q3;
+            size_t tiles{0};
+            bool sb{false};
+            bool active{false};
+        };
+        static TsSlot s_ts[6];
+        static int s_ts_idx = 0;
+        static int s_ts_logged = 0;
+        if (ts_on && s_ts_logged < 120) {
+            TsSlot& old = s_ts[s_ts_idx];
+            if (old.active) {
+                D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+                UINT64 t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+                if (m_ctx->GetData(old.disj.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+                    !dj.Disjoint && dj.Frequency > 0 &&
+                    m_ctx->GetData(old.q0.Get(), &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+                    m_ctx->GetData(old.q1.Get(), &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+                    m_ctx->GetData(old.q2.Get(), &t2, sizeof(t2), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+                    m_ctx->GetData(old.q3.Get(), &t3, sizeof(t3), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+                    const double f_us = 1000000.0 / static_cast<double>(dj.Frequency);
+                    if (FILE* fp = std::fopen("C:\\Users\\admin\\AppData\\Local\\Temp\\ktm_gpu_ts.log", "a")) {
+                        std::fprintf(fp, "[GPUTS] n=%d freq=%lluMHz tiles=%zu sb=%d sb_us=%.0f cs_us=%.0f bb_us=%.0f tot_us=%.0f\n",
+                            ++s_ts_logged, static_cast<unsigned long long>(dj.Frequency / 1000000ull),
+                            old.tiles, old.sb ? 1 : 0,
+                            (t1 - t0) * f_us, (t2 - t1) * f_us, (t3 - t2) * f_us, (t3 - t0) * f_us);
+                        std::fclose(fp);
+                    }
+                    old.active = false;
+                }
+            }
+            if (!old.disj) {
+                D3D11_QUERY_DESC qd_d{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+                D3D11_QUERY_DESC qd_t{D3D11_QUERY_TIMESTAMP, 0};
+                m_device->CreateQuery(&qd_d, &old.disj);
+                m_device->CreateQuery(&qd_t, &old.q0);
+                m_device->CreateQuery(&qd_t, &old.q1);
+                m_device->CreateQuery(&qd_t, &old.q2);
+                m_device->CreateQuery(&qd_t, &old.q3);
+            }
+        }
+        TsSlot* cur_ts = (ts_on && s_ts_logged < 120 && !s_ts[s_ts_idx].active && s_ts[s_ts_idx].disj) ? &s_ts[s_ts_idx] : nullptr;
+        if (cur_ts) {
+            m_ctx->Begin(cur_ts->disj.Get());
+            m_ctx->End(cur_ts->q0.Get());
+        }
+
+        const bool did_scroll_blit =
+            frame.scroll_blit.valid && !frame.full_frame && !m_output_needs_clear && m_presented_once
+            && perform_gpu_scroll_blit(frame.scroll_blit);
+        if (cur_ts) m_ctx->End(cur_ts->q1.Get());
+
         if (!frame.tiles.empty()) {
-            if (!compose(frame)) return false;
+            if (!compose(frame)) {
+                if (cur_ts) m_ctx->End(cur_ts->disj.Get());
+                return false;
+            }
             m_output_needs_clear = false;
         } else if (m_output_needs_clear && m_output_uav) {
             const float zeros[4]{0.0f, 0.0f, 0.0f, 0.0f};
             m_ctx->ClearUnorderedAccessViewFloat(m_output_uav.Get(), zeros);
             m_output_needs_clear = false;
+        }
+        if (cur_ts) m_ctx->End(cur_ts->q2.Get());
+
+        // 计算本帧实际脏矩形（供局部 BackBuffer 拷贝与 DXGI Present1 DWM 局部合成）
+        RECT curr_dirty{};
+        bool curr_has_dirty = false;
+        if (frame.full_frame || m_output_needs_clear) {
+            curr_dirty = RECT{0, 0, static_cast<LONG>(frame.width), static_cast<LONG>(frame.height)};
+            curr_has_dirty = true;
+        } else {
+            LONG dx0 = static_cast<LONG>(frame.width);
+            LONG dy0 = static_cast<LONG>(frame.height);
+            LONG dx1 = 0;
+            LONG dy1 = 0;
+            for (const auto& t : frame.tiles) {
+                const LONG tx0 = static_cast<LONG>(t.x * 16u);
+                const LONG ty0 = static_cast<LONG>(t.y * 16u);
+                const LONG tx1 = std::min<LONG>(tx0 + 16, static_cast<LONG>(frame.width));
+                const LONG ty1 = std::min<LONG>(ty0 + 16, static_cast<LONG>(frame.height));
+                if (tx1 > tx0 && ty1 > ty0) {
+                    dx0 = std::min(dx0, tx0);
+                    dy0 = std::min(dy0, ty0);
+                    dx1 = std::max(dx1, tx1);
+                    dy1 = std::max(dy1, ty1);
+                }
+            }
+            if (did_scroll_blit) {
+                dx0 = std::min(dx0, static_cast<LONG>(frame.scroll_blit.vx0));
+                dy0 = std::min(dy0, static_cast<LONG>(frame.scroll_blit.vy0));
+                dx1 = std::max(dx1, std::min<LONG>(static_cast<LONG>(frame.scroll_blit.vx1), static_cast<LONG>(frame.width)));
+                dy1 = std::max(dy1, std::min<LONG>(static_cast<LONG>(frame.scroll_blit.vy1), static_cast<LONG>(frame.height)));
+            }
+            if (dx1 > dx0 && dy1 > dy0) {
+                curr_dirty = RECT{
+                    std::max<LONG>(0, dx0),
+                    std::max<LONG>(0, dy0),
+                    std::min<LONG>(static_cast<LONG>(frame.width), dx1),
+                    std::min<LONG>(static_cast<LONG>(frame.height), dy1)
+                };
+                curr_has_dirty = (curr_dirty.right > curr_dirty.left && curr_dirty.bottom > curr_dirty.top);
+            }
+        }
+
+        if (!curr_has_dirty && m_presented_once && m_full_copy_frames == 0u) {
+            return true;
         }
 
         ComPtr<ID3D11Texture2D> back_buffer;
@@ -80552,18 +80933,85 @@ public:
             return false;
         }
 
-        if (m_output_w == frame.width && m_output_h == frame.height) {
-            m_ctx->CopyResource(back_buffer.Get(), m_output.Get());
-        } else {
-            D3D11_BOX box{0u, 0u, 0u, frame.width, frame.height, 1u};
-            m_ctx->CopySubresourceRegion(back_buffer.Get(), 0, 0, 0, 0, m_output.Get(), 0, &box);
-        }
-        back_buffer.Reset();
+        HRESULT hr = S_OK;
+        const bool can_partial_present =
+            (m_full_copy_frames == 0u) && m_supports_dirty_present && m_swapchain1 &&
+            m_has_prev_dirty_rect && curr_has_dirty &&
+            !(curr_dirty.left == 0 && curr_dirty.top == 0 &&
+              curr_dirty.right == static_cast<LONG>(frame.width) &&
+              curr_dirty.bottom == static_cast<LONG>(frame.height));
 
-        const HRESULT hr = m_swapchain->Present(0, 0);
+        if (can_partial_present) {
+            RECT copy_rect{
+                std::max<LONG>(0, std::min(m_prev_dirty_rect.left, curr_dirty.left)),
+                std::max<LONG>(0, std::min(m_prev_dirty_rect.top, curr_dirty.top)),
+                std::min<LONG>(static_cast<LONG>(frame.width), std::max(m_prev_dirty_rect.right, curr_dirty.right)),
+                std::min<LONG>(static_cast<LONG>(frame.height), std::max(m_prev_dirty_rect.bottom, curr_dirty.bottom))
+            };
+            if (copy_rect.right > copy_rect.left && copy_rect.bottom > copy_rect.top) {
+                D3D11_BOX box{
+                    static_cast<UINT>(copy_rect.left), static_cast<UINT>(copy_rect.top), 0u,
+                    static_cast<UINT>(copy_rect.right), static_cast<UINT>(copy_rect.bottom), 1u
+                };
+                m_ctx->CopySubresourceRegion(back_buffer.Get(), 0, box.left, box.top, 0, m_output.Get(), 0, &box);
+            }
+            back_buffer.Reset();
+
+            DXGI_PRESENT_PARAMETERS pp{};
+            pp.DirtyRectsCount = 1;
+            pp.pDirtyRects = &curr_dirty;
+            hr = m_swapchain1->Present1(0, 0, &pp);
+            if (FAILED(hr) && hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET) {
+                // 部分驱动或特殊虚拟显示不支持 DirtyRects Present1，安全回退全帧同步
+                m_supports_dirty_present = false;
+                m_full_copy_frames = 2u;
+                if (SUCCEEDED(m_swapchain->GetBuffer(0, IID_PPV_ARGS(&back_buffer))) && back_buffer) {
+                    if (m_output_w == frame.width && m_output_h == frame.height) {
+                        m_ctx->CopyResource(back_buffer.Get(), m_output.Get());
+                    } else {
+                        D3D11_BOX box{0u, 0u, 0u, frame.width, frame.height, 1u};
+                        m_ctx->CopySubresourceRegion(back_buffer.Get(), 0, 0, 0, 0, m_output.Get(), 0, &box);
+                    }
+                    back_buffer.Reset();
+                }
+                hr = m_swapchain->Present(0, 0);
+            }
+        } else {
+            if (m_output_w == frame.width && m_output_h == frame.height) {
+                m_ctx->CopyResource(back_buffer.Get(), m_output.Get());
+            } else {
+                D3D11_BOX box{0u, 0u, 0u, frame.width, frame.height, 1u};
+                m_ctx->CopySubresourceRegion(back_buffer.Get(), 0, 0, 0, 0, m_output.Get(), 0, &box);
+            }
+            back_buffer.Reset();
+            if (m_full_copy_frames > 0u) {
+                --m_full_copy_frames;
+            }
+            hr = m_swapchain->Present(0, 0);
+        }
+
+        if (cur_ts) {
+            m_ctx->End(cur_ts->q3.Get());
+            m_ctx->End(cur_ts->disj.Get());
+            cur_ts->tiles = frame.tiles.size();
+            cur_ts->sb = did_scroll_blit;
+            cur_ts->active = true;
+            s_ts_idx = (s_ts_idx + 1) % 6;
+        }
+
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             m_ready = false;
             return false;
+        }
+        if (SUCCEEDED(hr)) {
+            m_presented_once = true;
+            if (curr_has_dirty) {
+                m_prev_dirty_rect = curr_dirty;
+                m_has_prev_dirty_rect = true;
+            } else {
+                m_prev_dirty_rect = RECT{0, 0, static_cast<LONG>(frame.width), static_cast<LONG>(frame.height)};
+                m_has_prev_dirty_rect = true;
+            }
         }
 
         // 延迟至第 12 帧稳定后再调用 IDXGIDevice3::Trim()，避免第 1 帧 Present 后立即刷新驱逐驱动池拖慢冷启动
@@ -80585,8 +81033,12 @@ public:
         m_blur_a.Reset(); m_blur_a_uav.Reset(); m_blur_a_srv.Reset();
         m_blur_b.Reset(); m_blur_b_uav.Reset(); m_blur_b_srv.Reset();
         m_output.Reset(); m_output_uav.Reset(); m_output_srv.Reset();
+        m_scroll_scratch.Reset(); m_scroll_w = m_scroll_h = 0;
         m_atlas.Reset(); m_atlas_srv.Reset(); m_atlas_w = m_atlas_h = 0;
         m_color_atlas.Reset(); m_color_atlas_srv.Reset(); m_color_atlas_w = m_color_atlas_h = 0;
+        m_full_copy_frames = 2u;
+        m_has_prev_dirty_rect = false;
+        m_presented_once = false;
     }
 
     bool submit_external_d3d11(const Frame& frame, const ExternalD3D11DrawParams& params) override {
@@ -80778,9 +81230,57 @@ private:
         }
     }
 
+    bool perform_gpu_scroll_blit(const ScrollBlitOp& op) {
+        if (!op.valid || !m_output || m_output_w == 0 || m_output_h == 0) return false;
+        const uint32_t vx0 = std::min(op.vx0, m_output_w);
+        const uint32_t vx1 = std::min(op.vx1, m_output_w);
+        const uint32_t vy0 = std::min(op.vy0, m_output_h);
+        const uint32_t vy1 = std::min(op.vy1, m_output_h);
+        const uint32_t shift = static_cast<uint32_t>(std::abs(op.dy_px));
+        if (vx1 <= vx0 || vy1 <= vy0 || shift == 0u || shift >= (vy1 - vy0)) return false;
+
+        if (!m_scroll_scratch || m_scroll_w != m_output_w || m_scroll_h != m_output_h) {
+            m_scroll_scratch.Reset();
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = m_output_w;
+            td.Height = m_output_h;
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            if (!check_hr(m_device->CreateTexture2D(&td, nullptr, &m_scroll_scratch),
+                          "CreateTexture2D scroll scratch failed")) {
+                return false;
+            }
+            m_scroll_w = m_output_w;
+            m_scroll_h = m_output_h;
+        }
+
+        if (op.dy_px < 0) {
+            // 内容向上搬移 shift 行
+            D3D11_BOX src_box{vx0, vy0 + shift, 0u, vx1, vy1, 1u};
+            m_ctx->CopySubresourceRegion(m_scroll_scratch.Get(), 0, vx0, vy0, 0, m_output.Get(), 0, &src_box);
+            D3D11_BOX dst_box{vx0, vy0, 0u, vx1, vy1 - shift, 1u};
+            m_ctx->CopySubresourceRegion(m_output.Get(), 0, vx0, vy0, 0, m_scroll_scratch.Get(), 0, &dst_box);
+        } else {
+            // 内容向下搬移 shift 行
+            D3D11_BOX src_box{vx0, vy0, 0u, vx1, vy1 - shift, 1u};
+            m_ctx->CopySubresourceRegion(m_scroll_scratch.Get(), 0, vx0, vy0 + shift, 0, m_output.Get(), 0, &src_box);
+            D3D11_BOX dst_box{vx0, vy0 + shift, 0u, vx1, vy1, 1u};
+            m_ctx->CopySubresourceRegion(m_output.Get(), 0, vx0, vy0 + shift, 0, m_scroll_scratch.Get(), 0, &dst_box);
+        }
+        return true;
+    }
+
     bool ensure_swapchain(uint32_t width, uint32_t height) {
         if (!m_shared || !m_hwnd) return false;
         if (!m_swapchain) {
+            m_swapchain1.Reset();
+            m_supports_dirty_present = false;
+            m_full_copy_frames = 2u;
+            m_has_prev_dirty_rect = false;
+            m_presented_once = false;
             if (m_shared->factory2) {
                 DXGI_SWAP_CHAIN_DESC1 sd{};
                 sd.Width = width;
@@ -80790,10 +81290,11 @@ private:
                 sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
                 sd.BufferCount = 2;
                 sd.Scaling = DXGI_SCALING_NONE;
-                sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
                 sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
                 ComPtr<IDXGISwapChain1> sc1;
                 HRESULT hr = E_FAIL;
+                bool used_flip_sequential = true;
                 if (m_transparent_swapchain) {
                     using DCompCreateDeviceFn = HRESULT(WINAPI*)(IDXGIDevice*, REFIID, void**);
                     static HMODULE s_dcomp_mod = LoadLibraryW(L"dcomp.dll");
@@ -80805,6 +81306,12 @@ private:
                         sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
                         hr = m_shared->factory2->CreateSwapChainForComposition(
                             m_device.Get(), &sd, nullptr, &sc1);
+                        if (FAILED(hr)) {
+                            sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                            used_flip_sequential = false;
+                            hr = m_shared->factory2->CreateSwapChainForComposition(
+                                m_device.Get(), &sd, nullptr, &sc1);
+                        }
                         if (SUCCEEDED(hr) && sc1 &&
                             SUCCEEDED(m_dcomp_device->CreateTargetForHwnd(m_hwnd, TRUE, &m_dcomp_target)) &&
                             SUCCEEDED(m_dcomp_device->CreateVisual(&m_dcomp_visual)) &&
@@ -80824,17 +81331,28 @@ private:
                 if (FAILED(hr)) {
                     sd.Scaling = DXGI_SCALING_NONE;
                     sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+                    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+                    used_flip_sequential = true;
                     hr = m_shared->factory2->CreateSwapChainForHwnd(
                         m_device.Get(), m_hwnd, &sd, nullptr, nullptr, &sc1);
                     if (FAILED(hr)) {
+                        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                        used_flip_sequential = false;
+                        hr = m_shared->factory2->CreateSwapChainForHwnd(
+                            m_device.Get(), m_hwnd, &sd, nullptr, nullptr, &sc1);
+                    }
+                    if (FAILED(hr)) {
                         sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
                         sd.Scaling = DXGI_SCALING_STRETCH;
+                        used_flip_sequential = false;
                         hr = m_shared->factory2->CreateSwapChainForHwnd(
                             m_device.Get(), m_hwnd, &sd, nullptr, nullptr, &sc1);
                     }
                 }
                 if (SUCCEEDED(hr) && sc1) {
+                    m_swapchain1 = sc1;
                     m_swapchain = sc1;
+                    m_supports_dirty_present = used_flip_sequential;
                 }
             }
             if (!m_swapchain && m_shared->factory1) {
@@ -80871,6 +81389,9 @@ private:
             m_sc_w = width;
             m_sc_h = height;
             m_pending_trim = true;
+            m_full_copy_frames = 2u;
+            m_has_prev_dirty_rect = false;
+            m_presented_once = false;
         }
         return true;
     }
@@ -80987,6 +81508,11 @@ private:
             m_output_w = cap_w;
             m_output_h = cap_h;
             m_output_needs_clear = true;
+            m_full_copy_frames = 2u;
+            m_has_prev_dirty_rect = false;
+            m_presented_once = false;
+            m_scroll_scratch.Reset();
+            m_scroll_w = m_scroll_h = 0;
             m_scene.Reset(); m_scene_uav.Reset(); m_scene_srv.Reset();
         }
         const uint32_t bw = std::max(1u, (frame.width + 3u) / 4u);
@@ -81271,12 +81797,18 @@ private:
     bool m_transparent_swapchain{false};
     std::shared_ptr<SharedD3D11Device> m_shared;
     ComPtr<IDXGISwapChain> m_swapchain;
+    ComPtr<IDXGISwapChain1> m_swapchain1;
     ComPtr<IDCompositionDevice> m_dcomp_device;
     ComPtr<IDCompositionTarget> m_dcomp_target;
     ComPtr<IDCompositionVisual> m_dcomp_visual;
     uint32_t m_sc_w{0}, m_sc_h{0};
     bool m_trimmed_after_init{false};
     bool m_pending_trim{false};
+    bool m_supports_dirty_present{false};
+    bool m_has_prev_dirty_rect{false};
+    bool m_presented_once{false};
+    uint32_t m_full_copy_frames{2};
+    RECT m_prev_dirty_rect{};
     uint32_t m_frames_since_init{0};
 
     ComPtr<ID3D11Device> m_device;
@@ -81298,6 +81830,7 @@ private:
     uint32_t m_atlas_w{0}, m_atlas_h{0};
     uint32_t m_color_atlas_w{0}, m_color_atlas_h{0};
     uint32_t m_output_w{0}, m_output_h{0};
+    uint32_t m_scroll_w{0}, m_scroll_h{0};
     uint32_t m_blur_w{0}, m_blur_h{0};
     uint32_t m_blur_idle_frames{0};
     std::vector<CachedRtv> m_rtv_cache;

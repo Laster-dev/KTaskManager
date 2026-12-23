@@ -124,6 +124,7 @@ struct CpuPerformance {
     uint32_t p_cores = 0;
     uint32_t e_cores = 0;
     bool virtualization_enabled = false;
+    bool vbs_enabled = false;
     uint64_t l1_cache_bytes = 0;
     uint64_t l2_cache_bytes = 0;
     uint64_t l3_cache_bytes = 0;

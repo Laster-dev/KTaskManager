@@ -33,6 +33,7 @@
 {"Cores:", {"内核:", "核心：", "コア:", "코어:", "Cœurs :", "Kerne:", "Núcleos:"}},
 {"Logical processors:", {"逻辑处理器:", "邏輯處理器：", "論理プロセッサ:", "논리 프로세서:", "Processeurs logiques :", "Logische Prozessoren:", "Procesadores lógicos:"}},
 {"Virtualization:", {"虚拟化:", "虛擬化：", "仮想化:", "가상화:", "Virtualisation :", "Virtualisierung:", "Virtualización:"}},
+{"VBS:", {"VBS (基于虚拟化的安全):", "VBS (虛擬化型安全性):", "VBS:", "VBS:", "VBS :", "VBS:", "VBS:"}},
 {"L1 cache:", {"L1 缓存:", "L1 快取：", "L1 キャッシュ:", "L1 캐시:", "Cache L1 :", "L1-Cache:", "Caché L1:"}},
 {"L2 cache:", {"L2 缓存:", "L2 快取：", "L2 キャッシュ:", "L2 캐시:", "Cache L2 :", "L2-Cache:", "Caché L2:"}},
 {"L3 cache:", {"L3 缓存:", "L3 快取：", "L3 キャッシュ:", "L3 캐시:", "Cache L3 :", "L3-Cache:", "Caché L3:"}},

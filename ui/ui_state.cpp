@@ -1183,7 +1183,8 @@ void apply_ui_density(UiAppState& state, int density) noexcept {
     const int clamped = std::clamp(density, 0, 2);
     // Scale the entire UI uniformly across Compact / Normal / Comfortable so every control
     // (NavigationView, SettingsCard, buttons, inputs, tabs, etc.) responds to density changes.
-    static constexpr float kUiScales[3] = {0.96f, 1.12f, 1.26f};
+    // Keep Normal density at 1.00x so 100%/200% Windows DPI hits 1:1 pixel-aligned glyph rasterization.
+    static constexpr float kUiScales[3] = {0.92f, 1.00f, 1.12f};
     ktui::Window::set_global_ui_scale(kUiScales[clamped]);
     // Tie context menu scale directly to interface density (Compact / Normal / Comfortable)
     static constexpr float kMenuScales[3] = {0.85f, 1.0f, 1.15f};
@@ -1368,6 +1369,7 @@ void load_ui_config(UiAppState& state) {
     if (!cfg.perf_selected.empty()) {
         state.perf_selected.set(cfg.perf_selected);
     }
+    state.perf_sidebar_order = cfg.perf_sidebar_order;
     state.startup_pivot_idx.set(std::clamp(cfg.startup_pivot_idx, 0, 6));
     state.settings_pivot_idx.set(std::clamp(cfg.settings_pivot_idx, 0, 4));
     state.app_history_reset_time_ft = cfg.app_history_reset_time_ft;
@@ -1461,6 +1463,7 @@ void save_ui_config(UiAppState& state) {
     cfg.gpu_view_mode = state.gpu_view_mode.get();
     cfg.gpu_focus_engine = state.gpu_focus_engine.get();
     cfg.perf_selected = state.perf_selected.get();
+    cfg.perf_sidebar_order = state.perf_sidebar_order;
     cfg.startup_pivot_idx = std::clamp(state.startup_pivot_idx.get(), 0, 6);
     cfg.settings_pivot_idx = std::clamp(state.settings_pivot_idx.get(), 0, 4);
     cfg.app_history_reset_time_ft = state.app_history_reset_time_ft;

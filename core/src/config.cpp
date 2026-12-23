@@ -255,6 +255,20 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
     cfg.gpu_focus_engine = get_str("gpu_focus_engine", cfg.gpu_focus_engine);
     cfg.perf_selected = get_str("perf_selected", cfg.perf_selected);
+    if (auto it = kv.find("perf_sidebar_order"); it != kv.end() && !it->second.empty()) {
+        std::vector<std::string> order;
+        size_t pos = 0;
+        while (pos < it->second.size()) {
+            size_t comma = it->second.find(',', pos);
+            std::string tok = (comma == std::string::npos)
+                ? it->second.substr(pos)
+                : it->second.substr(pos, comma - pos);
+            if (!tok.empty()) order.push_back(std::move(tok));
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+        cfg.perf_sidebar_order = std::move(order);
+    }
     cfg.startup_pivot_idx = std::clamp(get_int("startup_pivot_idx", cfg.startup_pivot_idx), 0, 6);
     cfg.settings_pivot_idx = std::clamp(get_int("settings_pivot_idx", cfg.settings_pivot_idx), 0, 4);
     cfg.app_history_reset_time_ft = get_u64("app_history_reset_time_ft", cfg.app_history_reset_time_ft);
@@ -337,6 +351,14 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
     put("gpu_focus_engine", cfg.gpu_focus_engine);
     put("perf_selected", cfg.perf_selected);
+    if (!cfg.perf_sidebar_order.empty()) {
+        std::string joined;
+        for (size_t i = 0; i < cfg.perf_sidebar_order.size(); ++i) {
+            if (i > 0) joined += ',';
+            joined += cfg.perf_sidebar_order[i];
+        }
+        put("perf_sidebar_order", joined);
+    }
     put("startup_pivot_idx", std::to_string(cfg.startup_pivot_idx));
     put("settings_pivot_idx", std::to_string(cfg.settings_pivot_idx));
     put("app_history_reset_time_ft", std::to_string(cfg.app_history_reset_time_ft));

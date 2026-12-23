@@ -1237,7 +1237,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                     .spacing(10.0f)
             }
             .padding(14.0f, 24.0f)
-        }.reserve_scrollbar_space(true);
+        }.reserve_scrollbar_space(true).feather(true, 12.0f);
     };
 
     static constexpr float kSettingsControlWidth = 240.0f;
@@ -2022,7 +2022,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 .spacing(16.0f)
             }
             .padding(18.0f, 24.0f)
-        }.reserve_scrollbar_space(true);
+        }.reserve_scrollbar_space(true).feather(true, 12.0f);
     };
 
     return ktui::Box {

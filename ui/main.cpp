@@ -1406,21 +1406,23 @@ int main(int argc, char** argv) {
         });
     }
 
-    // 性能页平滑滚动节拍：只在性能页、且开启动画时运行，自动跟随当前显示器原生刷新率。
+    // 性能页平滑滚动节拍：只在性能页、且开启动画时运行。
+    // 性能曲线按 0.5s/1s/2s 推进一格，像素位移速度仅 ~15-50px/s，上限锁定 60Hz 即可保证逐像素平滑，
+    // 避免在 144Hz/165Hz/240Hz 高刷屏上触发冗余全树重绘与 GPU 合成负载。
     int display_hz = 60;
     {
         DEVMODEW dm{};
         dm.dmSize = sizeof(dm);
         if (::EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 30u) {
-            display_hz = std::clamp<int>(static_cast<int>(dm.dmDisplayFrequency), 30, 240);
+            display_hz = std::clamp<int>(static_cast<int>(dm.dmDisplayFrequency), 30, 60);
         }
     }
-    const LONGLONG scroll_frame_100ns = std::max<LONGLONG>(41666LL, 10000000LL / display_hz);
+    const LONGLONG scroll_frame_100ns = std::max<LONGLONG>(166666LL, 10000000LL / display_hz);
     auto scroll_running = std::make_shared<std::atomic<bool>>(true);
     auto scroll_pending = std::make_shared<std::atomic<bool>>(false);
-    std::thread scroll_thread([state, on_perf_page, scroll_running, scroll_pending, scroll_frame_100ns]() {
+    std::thread scroll_thread([state, main_hwnd, on_perf_page, scroll_running, scroll_pending, scroll_frame_100ns]() {
         // 使用 Windows 10 1803+ 高精度等待定时器（0.5ms 粒度，无全局功耗惩罚），避免 std::this_thread::sleep_for
-        // 被默认 15.6ms 系统时钟量化到 64Hz，确保 144Hz/165Hz/240Hz 显示器上性能曲线满帧丝滑推进。
+        // 被默认 15.6ms 系统时钟量化到 64Hz。
         HANDLE htimer = ::CreateWaitableTimerExW(
             nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!htimer) {
@@ -1428,7 +1430,9 @@ int main(int argc, char** argv) {
         }
         while (scroll_running->load(std::memory_order_relaxed)) {
             if (!on_perf_page->load(std::memory_order_relaxed) ||
-                !ktui::MotionSettings::animations_enabled()) {
+                !ktui::MotionSettings::animations_enabled() ||
+                state->in_tray_background.load(std::memory_order_relaxed) ||
+                (main_hwnd && ::IsIconic(main_hwnd))) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
