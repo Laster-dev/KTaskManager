@@ -81824,7 +81824,7 @@ private:
 
     StructuredBuf m_prim_buf, m_idx_buf, m_tile_buf, m_clip_buf;
     std::vector<core::ClipRect> m_last_clips_cache;
-    ComPtr<ID3D11Texture2D> m_atlas, m_color_atlas, m_output, m_scene, m_blur_a, m_blur_b;
+    ComPtr<ID3D11Texture2D> m_atlas, m_color_atlas, m_output, m_scroll_scratch, m_scene, m_blur_a, m_blur_b;
     ComPtr<ID3D11ShaderResourceView> m_atlas_srv, m_color_atlas_srv, m_output_srv, m_scene_srv, m_blur_a_srv, m_blur_b_srv;
     ComPtr<ID3D11UnorderedAccessView> m_output_uav, m_scene_uav, m_blur_a_uav, m_blur_b_uav;
     uint32_t m_atlas_w{0}, m_atlas_h{0};
