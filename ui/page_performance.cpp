@@ -2588,7 +2588,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 ktui::Canvas([&state](ktui::PaintContext& ctx, ktui::Vec2 sz) {
                     paint_win11_stats_panel(state, ctx, sz);
                 })
-                .height(166.0f)
+                .height(200.0f)
                 .corner_radius(0.0f)
                 .border_width(0.0f)
                 .background_color(ktui::Color::transparent())
