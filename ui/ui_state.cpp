@@ -203,6 +203,16 @@ const char* power_usage_label(ktm::PowerUsageLevel p) noexcept {
     return KTMT("Very low");
 }
 
+std::string power_usage_trend_label(ktm::PowerUsageLevel p, ktm::PowerUsageTrend t) {
+    std::string text = power_usage_label(p);
+    if (t == ktm::PowerUsageTrend::Rising) {
+        text += " \xE2\x86\x91"; // ↑
+    } else if (t == ktm::PowerUsageTrend::Falling) {
+        text += " \xE2\x86\x93"; // ↓
+    }
+    return text;
+}
+
 const char* arch_label(ktm::ProcessArchitecture a) noexcept {
     switch (a) {
         case ktm::ProcessArchitecture::X64: return "x64";
@@ -341,6 +351,37 @@ ktui::DataGridCellMeta efficiency_status_cell_meta(bool is_efficiency_mode) {
     };
 }
 
+ktui::DataGridCellMeta process_status_cell_meta(
+    ktm::ProcessStatus status,
+    bool is_efficiency_mode,
+    bool show_running_dot) {
+    if (status == ktm::ProcessStatus::NotResponding) {
+        // Red exclamation-circle alert icon
+        return ktui::DataGridCellMeta{
+            .icon_svg = "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z",
+            .icon_tint = ktui::Color{0.96f, 0.32f, 0.32f, 1.0f}
+        };
+    }
+    if (status == ktm::ProcessStatus::Suspended) {
+        // Win11 TaskMgr Suspended yellow pause-circle icon (#FCE100)
+        return ktui::DataGridCellMeta{
+            .icon_svg = "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z",
+            .icon_tint = ktui::Color{0.99f, 0.88f, 0.0f, 1.0f}
+        };
+    }
+    if (is_efficiency_mode) {
+        return efficiency_status_cell_meta(true);
+    }
+    if (show_running_dot && status == ktm::ProcessStatus::Running) {
+        // Compact green running indicator dot (Details page)
+        return ktui::DataGridCellMeta{
+            .icon_svg = "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z",
+            .icon_tint = ktui::Color{0.30f, 0.78f, 0.44f, 1.0f}
+        };
+    }
+    return ktui::DataGridCellMeta{};
+}
+
 void RealIconDataGridStyle::paint(
     ktui::PaintContext& ctx,
     ktui::Vec2 size,
@@ -431,6 +472,13 @@ void RealIconDataGridStyle::paint(
                                                 : nullptr;
         if (!rv || rv->is_group_header || rv->row_id.empty()) continue;
 
+        const float rscale = (ctx.render_scale() > 0.01f) ? ctx.render_scale() : 1.0f;
+        const float ui_s = std::max(0.5f, ktui::Window::global_ui_scale());
+        const float dpi_s = rscale / ui_s;
+        const float inv_r = 1.0f / rscale;
+        const float indent_px = static_cast<float>(rv->depth) * 18.0f;
+        const float cell_x = body_vp.min_x - std::round(state.scroll_x);
+
         const CachedRowIcon* ci = nullptr;
         bool is_avatar = false;
         if (avatars_ && !avatars_->empty()) {
@@ -442,30 +490,77 @@ void RealIconDataGridStyle::paint(
         }
         if (!ci) {
             auto it = icons_->find(rv->row_id);
-            if (it == icons_->end()) continue;
-            ci = &it->second;
+            if (it != icons_->end()) {
+                ci = &it->second;
+            }
         }
-        if (!ci->image || !ci->image->valid()) continue;
+        if (ci && ci->image && ci->image->valid()) {
+            const float target_px = std::round(16.0f * dpi_s);
+            const float draw_w = target_px * inv_r;
+            const float draw_h = target_px * inv_r;
+            const float slot_x = cell_x + 6.0f + indent_px + 20.0f;
+            const float icon_x = std::round((slot_x + (16.0f - draw_w) * 0.5f) * rscale) * inv_r;
+            const float icon_y = std::round((ry + (cur_rh - draw_h) * 0.5f) * rscale) * inv_r;
 
-        const float rscale = (ctx.render_scale() > 0.01f) ? ctx.render_scale() : 1.0f;
-        const float ui_s = std::max(0.5f, ktui::Window::global_ui_scale());
-        const float dpi_s = rscale / ui_s;
-        const float target_px = std::round(16.0f * dpi_s);
-        const float inv_r = 1.0f / rscale;
-        const float draw_w = target_px * inv_r;
-        const float draw_h = target_px * inv_r;
-        const float indent_px = static_cast<float>(rv->depth) * 18.0f;
-        const float slot_x = body_vp.min_x - std::round(state.scroll_x) + 6.0f + indent_px + 20.0f;
-        const float icon_x = std::round((slot_x + (16.0f - draw_w) * 0.5f) * rscale) * inv_r;
-        const float icon_y = std::round((ry + (cur_rh - draw_h) * 0.5f) * rscale) * inv_r;
+            ctx.draw_direct_image(
+                ci->cache_key,
+                ktui::Rect::from_xywh(icon_x, icon_y, draw_w, draw_h),
+                ci->image->width,
+                ci->image->height,
+                ci->image->pixels.data(),
+                is_avatar ? draw_w * 0.5f : 0.0f);
+        }
 
-        ctx.draw_direct_image(
-            ci->cache_key,
-            ktui::Rect::from_xywh(icon_x, icon_y, draw_w, draw_h),
-            ci->image->width,
-            ci->image->height,
-            ci->image->pixels.data(),
-            is_avatar ? draw_w * 0.5f : 0.0f);
+        if (trailing_badge_rows_ && !trailing_badge_rows_->empty() &&
+            trailing_badge_.image && trailing_badge_.image->valid() &&
+            trailing_badge_rows_->count(rv->row_id) > 0 &&
+            !state.col_widths.empty() && orig < state.rows.size() && !state.rows[orig].empty()) {
+            const float cw = state.col_widths[0];
+            const float text_left = cell_x + 6.0f + indent_px + 20.0f + (!rv->icon_svg.empty() ? 20.0f : 0.0f);
+            const float avail_w = std::max(0.0f, (cell_x + cw - 32.0f) - text_left);
+            const ktui::Vec2 ts = ktui::TextMeasure::measure(
+                state.rows[orig][0], 13.0f, ktui::FontWeight::Regular, false, "", config.tabular_nums);
+            const float drawn_text_w = std::min(ts.x, avail_w);
+            const float badge_px = std::round(14.0f * dpi_s);
+            const float badge_w = badge_px * inv_r;
+            const float badge_h = badge_w;
+            const float badge_x = std::round((text_left + drawn_text_w + 5.0f) * rscale) * inv_r;
+            const float badge_y = std::round((ry + (cur_rh - badge_h) * 0.5f) * rscale) * inv_r;
+            if (badge_x + badge_w <= cell_x + cw - 2.0f) {
+                ctx.draw_direct_image(
+                    trailing_badge_.cache_key,
+                    ktui::Rect::from_xywh(badge_x, badge_y, badge_w, badge_h),
+                    trailing_badge_.image->width,
+                    trailing_badge_.image->height,
+                    trailing_badge_.image->pixels.data(),
+                    0.0f);
+            }
+        }
+
+        // Non-column-0 native badge cells (e.g., Details page "Elevated" column marked with "M0 0")
+        if (trailing_badge_.image && trailing_badge_.image->valid() && !rv->cell_meta.empty()) {
+            float cx = cell_x;
+            for (size_t c = 0; c < state.col_widths.size(); ++c) {
+                const float cw = state.col_widths[c];
+                if (c > 0 && c < rv->cell_meta.size() && rv->cell_meta[c].icon_svg == "M0 0") {
+                    const float badge_px = std::round(14.0f * dpi_s);
+                    const float badge_w = badge_px * inv_r;
+                    const float badge_h = badge_w;
+                    const float badge_x = std::round((cx + cw - 23.0f) * rscale) * inv_r;
+                    const float badge_y = std::round((ry + (cur_rh - badge_h) * 0.5f) * rscale) * inv_r;
+                    if (badge_x >= cx + 2.0f && badge_x + badge_w <= cx + cw - 2.0f) {
+                        ctx.draw_direct_image(
+                            trailing_badge_.cache_key,
+                            ktui::Rect::from_xywh(badge_x, badge_y, badge_w, badge_h),
+                            trailing_badge_.image->width,
+                            trailing_badge_.image->height,
+                            trailing_badge_.image->pixels.data(),
+                            0.0f);
+                    }
+                }
+                cx += cw;
+            }
+        }
     }
 
     ctx.pop_clip();
@@ -912,9 +1007,35 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
         basic_rows.push_back(make_kv(KTMT("Package full name:"), p->package_full_name));
     }
 
+    auto make_kv_copyable = [&](const char* k, const std::string& v, const char* copy_tip) -> ktui::WidgetPtr {
+        return ktui::HStack {
+            ktui::Box {
+                ktui::Text(k).font_size(12.0f).color(sec_color)
+            }.width(120.0f),
+            ktui::Expanded {
+                ktui::Text(v.empty() ? "-" : v).font_size(12.0f).tabular_nums(true)
+            },
+            ktui::Tooltip(
+                copy_tip,
+                ktui::Button("")
+                    .variant(ktui::ButtonVariant::Subtle)
+                    .size(ktui::ButtonSize::Compact)
+                    .svg_path(menu_icons::kCopy)
+                    .image_size(13.0f)
+                    .height(24.0f)
+                    .padding(ktui::EdgeInsets(0.0f, 6.0f))
+                    .corner_radius(5.0f)
+                    .disabled(v.empty())
+                    .on_click([v]() {
+                        copy_text_to_clipboard(v);
+                    })
+            )
+        }.spacing(6.0f).align_items(ktui::AlignItems::Center);
+    };
+
     std::vector<ktui::WidgetPtr> image_rows;
-    image_rows.push_back(make_kv(KTMT("Image path:"), img_path));
-    image_rows.push_back(make_kv(KTMT("Command line:"), cmd_line));
+    image_rows.push_back(make_kv_copyable(KTMT("Image path:"), img_path, KTMT("Copy image path")));
+    image_rows.push_back(make_kv_copyable(KTMT("Command line:"), cmd_line, KTMT("Copy command line")));
 
     std::vector<ktui::WidgetPtr> mem_rows;
     mem_rows.push_back(make_kv(KTMT("Private working set:"), fmt_bytes(p->private_working_set_bytes) + KTMT("   (Working set: ") + fmt_bytes(p->working_set_bytes) + KTMT(", peak: ") + fmt_bytes(p->peak_working_set_bytes) + ")"));
@@ -976,29 +1097,11 @@ void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
             std::move(win_rows)));
     }
 
-    ktui::WidgetPtr body = ktui::VStack {
-        ktui::ScrollView {
-            ktui::VStack(std::move(sections))
-                .align_items(ktui::AlignItems::Stretch)
-                .spacing(8.0f)
-        }.max_height(420.0f).reserve_scrollbar_space(true),
-        ktui::HStack {
-            ktui::Button(KTMT("Copy command line"))
-                .variant(ktui::ButtonVariant::Subtle)
-                .disabled(cmd_line.empty())
-                .on_click([cmd_line]() {
-                    copy_text_to_clipboard(cmd_line);
-                }),
-            ktui::Button(KTMT("Copy image path"))
-                .variant(ktui::ButtonVariant::Subtle)
-                .disabled(img_path.empty())
-                .on_click([img_path]() {
-                    copy_text_to_clipboard(img_path);
-                })
-        }.spacing(8.0f)
-    }
-    .align_items(ktui::AlignItems::Stretch)
-    .spacing(10.0f);
+    ktui::WidgetPtr body = ktui::ScrollView {
+        ktui::VStack(std::move(sections))
+            .align_items(ktui::AlignItems::Stretch)
+            .spacing(8.0f)
+    }.max_height(450.0f).reserve_scrollbar_space(true);
 
     ktui::ContentDialog(KTMT("Process inspector — ") + p->name + " (PID " + std::to_string(p->pid) + ")")
         .content_widget(std::move(body))
@@ -1389,6 +1492,7 @@ void load_ui_config(UiAppState& state) {
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
     state.cpu_show_kernel_times.set(cfg.cpu_show_kernel_times);
     state.show_virtual_network_adapters.set(cfg.show_virtual_network_adapters);
+    state.highlight_unsigned_processes.set(cfg.highlight_unsigned_processes);
     for (size_t i = 0; i < static_cast<size_t>(kPerfColorCount) && i < cfg.perf_colors.size(); ++i) {
         state.perf_colors[i] = cfg.perf_colors[i] & 0xFFFFFFu;
     }
@@ -1492,6 +1596,7 @@ void save_ui_config(UiAppState& state) {
     cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();
     cfg.cpu_show_kernel_times = state.cpu_show_kernel_times.get();
     cfg.show_virtual_network_adapters = state.show_virtual_network_adapters.get();
+    cfg.highlight_unsigned_processes = state.highlight_unsigned_processes.get();
     set_perf_metric_colors(state.perf_colors);
     cfg.perf_colors.assign(state.perf_colors.begin(), state.perf_colors.end());
     cfg.gpu_view_mode = state.gpu_view_mode.get();
@@ -1731,13 +1836,6 @@ void start_check_for_updates(const std::shared_ptr<UiAppState>& state, bool manu
                     return;
                 }
 
-                if (!res.has_update) {
-                    st->update_stage.set(2);
-                    st->update_release_notes.set("");
-                    st->update_status_text.set(std::string(KTMT("You are up to date")) + " (v" + res.current_version + ")");
-                    return;
-                }
-
                 st->latest_release = res.release;
                 std::string normalized_notes;
                 normalized_notes.reserve(res.release.release_notes.size());
@@ -1745,6 +1843,13 @@ void start_check_for_updates(const std::shared_ptr<UiAppState>& state, bool manu
                     if (ch != '\r') normalized_notes.push_back(ch);
                 }
                 st->update_release_notes.set(std::move(normalized_notes));
+
+                if (!res.has_update) {
+                    st->update_stage.set(2);
+                    st->update_status_text.set(std::string(KTMT("You are up to date")) + " (v" + res.current_version + ")");
+                    return;
+                }
+
                 st->update_stage.set(3);
                 std::string status = std::string(KTMT("New version available")) + ": " + res.release.tag_name;
                 if (res.used_mirror) {
@@ -1917,18 +2022,10 @@ ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath) {
         });
 }
 
-void append_proc_dump_lock_items(
-    std::vector<ktui::MenuFlyoutItem>& items,
-    UiAppState& state,
-    uint32_t pid,
-    const std::string& pname,
-    const char* dump_label) {
-    items.push_back(ktui::MenuFlyoutItem(dump_label)
+ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname, const char* dump_label) {
+    return ktui::MenuFlyoutItem(dump_label)
         .svg(menu_icons::kDump)
-        .on_click([pid, pname]() { show_create_dump_flow(pid, pname); }));
-    items.push_back(ktui::MenuFlyoutItem(KTMT("File lock inspector..."))
-        .svg(menu_icons::kLock)
-        .on_click([&state]() { show_file_lock_inspector_flow(state); }));
+        .on_click([pid, pname]() { show_create_dump_flow(pid, pname); });
 }
 
 } // namespace ktm::ui

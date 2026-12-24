@@ -1,11 +1,14 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
+#include "win32_tray.hpp"
 #include "ktm/win_utils.hpp"
 
 #include <Windows.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <thread>
 #include <unordered_map>
 
 namespace ktm::ui {
@@ -25,6 +28,7 @@ enum class ProcColId : uint8_t {
     Disk,
     Network,
     Gpu,
+    GpuEngine,
     PowerUsage
 };
 
@@ -41,7 +45,7 @@ constexpr ProcColMeta kProcCols[] = {
     {ProcColId::Name,        "Name",         250.0f, false, false, true},
     {ProcColId::Pid,         "PID",           74.0f, true,  false, false},
     {ProcColId::Type,        "Type",          92.0f, false, false, false},
-    {ProcColId::Status,      "Status",         100.0f, false, false, true},
+    {ProcColId::Status,      "Status",          52.0f, false, false, true},
     {ProcColId::Publisher,   "Publisher",       156.0f, false, false, false},
     {ProcColId::ImageName,   "Process name",     146.0f, false, false, false},
     {ProcColId::CommandLine, "Command line",       240.0f, false, false, false},
@@ -50,7 +54,8 @@ constexpr ProcColMeta kProcCols[] = {
     {ProcColId::Disk,        "Disk",          94.0f, true,  true,  true},
     {ProcColId::Network,     "Network",          94.0f, true,  true,  true},
     {ProcColId::Gpu,         "GPU",           80.0f, true,  true,  true},
-    {ProcColId::PowerUsage,  "Power usage", 100.0f, false, false, true},
+    {ProcColId::GpuEngine,   "GPU engine",   152.0f, false, false, true},
+    {ProcColId::PowerUsage,  "Power usage", 118.0f, false, false, true},
 };
 
 constexpr size_t kProcColCount = sizeof(kProcCols) / sizeof(kProcCols[0]);
@@ -127,7 +132,18 @@ ktm::ProcessSortColumn map_proc_col_id(ProcColId cid) noexcept {
 bool needs_custom_group_sort(ProcColId cid) noexcept {
     return cid == ProcColId::Type || cid == ProcColId::Publisher ||
            cid == ProcColId::ImageName || cid == ProcColId::CommandLine ||
-           cid == ProcColId::PowerUsage;
+           cid == ProcColId::GpuEngine || cid == ProcColId::PowerUsage;
+}
+
+int cmp_power_trend(ktm::PowerUsageLevel la, ktm::PowerUsageTrend ta,
+                    ktm::PowerUsageLevel lb, ktm::PowerUsageTrend tb) noexcept {
+    if (la != lb) return (la < lb) ? -1 : 1;
+    auto rank = [](ktm::PowerUsageTrend t) noexcept {
+        return t == ktm::PowerUsageTrend::Falling ? 0 : (t == ktm::PowerUsageTrend::Rising ? 2 : 1);
+    };
+    const int ra = rank(ta);
+    const int rb = rank(tb);
+    return (ra < rb) ? -1 : ((ra > rb) ? 1 : 0);
 }
 
 int cmp_proc_info_extra(const ktm::ProcessInfo* a, const ktm::ProcessInfo* b, ProcColId cid) {
@@ -140,8 +156,9 @@ int cmp_proc_info_extra(const ktm::ProcessInfo* a, const ktm::ProcessInfo* b, Pr
         case ProcColId::Publisher:   return cmp_str(a->publisher, b->publisher);
         case ProcColId::ImageName:   return cmp_str(a->name, b->name);
         case ProcColId::CommandLine: return cmp_str(a->command_line, b->command_line);
+        case ProcColId::GpuEngine:   return cmp_str(a->gpu_engine, b->gpu_engine);
         case ProcColId::PowerUsage:
-            return (a->power_usage < b->power_usage) ? -1 : ((a->power_usage > b->power_usage) ? 1 : 0);
+            return cmp_power_trend(a->power_usage, a->power_usage_trend, b->power_usage, b->power_usage_trend);
         default: return 0;
     }
 }
@@ -346,28 +363,17 @@ void build_group_cells(
         (g->group_key.rfind("pfn:", 0) == 0 || g->group_key.rfind("aumid:", 0) == 0);
     const bool is_aggregator = (g->child_pids.size() > 1 || is_pkg_agg);
 
-    // Exact Win11 Taskmgr AtmViewItem::SetStatusColumnTextAndIcon (0x140038288):
-    // When *(int*)(r15 + 0x598) != 0 (aggregator parent row, including multi-process groups
-    // and single-process UWP package aggregators like Settings), Status text is empty ""
-    // and only the status icon (green leaf or yellow pause) is shown.
-    std::string status_str;
-    if (g->any_not_responding) {
-        status_str = KTMT("Not responding");
-    } else if (!is_aggregator) {
-        if (g->all_efficiency_mode) status_str = KTMT("Efficiency mode");
-        else if (g->any_suspended) status_str = KTMT("Suspended");
-    }
-
+    // Compact icon-only Status column (matching Win11 TaskMgr):
+    // Not responding -> red alert circle, Efficiency mode -> green leaf, Suspended -> yellow pause circle.
     auto group_status_meta = [&]() -> ktui::DataGridCellMeta {
-        if (g->any_efficiency_mode) {
-            return efficiency_status_cell_meta(true);
+        if (g->any_not_responding) {
+            return process_status_cell_meta(ktm::ProcessStatus::NotResponding, false, false);
         }
-        if (is_aggregator && g->any_suspended) {
-            // Win11 TaskMgr Suspended aggregator yellow pause-circle icon (#FCE100).
-            return ktui::DataGridCellMeta{
-                .icon_svg = "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z",
-                .icon_tint = ktui::Color{0.99f, 0.88f, 0.0f, 1.0f}
-            };
+        if (g->any_efficiency_mode) {
+            return process_status_cell_meta(ktm::ProcessStatus::Running, true, false);
+        }
+        if (g->any_suspended) {
+            return process_status_cell_meta(ktm::ProcessStatus::Suspended, false, false);
         }
         return ktui::DataGridCellMeta{};
     };
@@ -395,7 +401,7 @@ void build_group_cells(
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
             case ProcColId::Status:
-                out_cells.push_back(status_str);
+                out_cells.push_back("");
                 out_meta.push_back(group_status_meta());
                 break;
             case ProcColId::Publisher:
@@ -430,8 +436,12 @@ void build_group_cells(
                 out_cells.push_back(fmt_percent(g->gpu_percent));
                 out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(g->gpu_percent)});
                 break;
+            case ProcColId::GpuEngine:
+                out_cells.push_back(g->gpu_engine);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
             case ProcColId::PowerUsage:
-                out_cells.push_back(power_usage_label(g->power_usage));
+                out_cells.push_back(power_usage_trend_label(g->power_usage, g->power_usage_trend));
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
         }
@@ -446,9 +456,6 @@ void build_process_cells(
     bool detailed_heat,
     std::vector<std::string>& out_cells,
     std::vector<ktui::DataGridCellMeta>& out_meta) {
-    std::string cstat = p->is_efficiency_mode
-                            ? KTMT("Efficiency mode")
-                            : (p->status == ktm::ProcessStatus::Running ? "" : proc_status_label(p->status));
     const double mem_pct = (snap.performance.memory.total_physical_bytes > 0)
                                ? (static_cast<double>(p->private_working_set_bytes) * 100.0 /
                                   static_cast<double>(snap.performance.memory.total_physical_bytes))
@@ -471,8 +478,8 @@ void build_process_cells(
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
             case ProcColId::Status:
-                out_cells.push_back(cstat);
-                out_meta.push_back(efficiency_status_cell_meta(p->is_efficiency_mode));
+                out_cells.push_back("");
+                out_meta.push_back(process_status_cell_meta(p->status, p->is_efficiency_mode, false));
                 break;
             case ProcColId::Publisher:
                 out_cells.push_back(p->publisher);
@@ -506,8 +513,12 @@ void build_process_cells(
                 out_cells.push_back(fmt_percent(p->gpu_percent));
                 out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(p->gpu_percent)});
                 break;
+            case ProcColId::GpuEngine:
+                out_cells.push_back(p->gpu_engine);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
             case ProcColId::PowerUsage:
-                out_cells.push_back(power_usage_label(p->power_usage));
+                out_cells.push_back(power_usage_trend_label(p->power_usage, p->power_usage_trend));
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
         }
@@ -522,6 +533,7 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
     ktui::DataGridSortDirection sort_dir) {
     state.proc_row_pids.clear();
     state.proc_row_icons->clear();
+    state.proc_elevated_rows->clear();
 
     std::unordered_map<uint32_t, const ktm::ProcessInfo*> pid_map;
     pid_map.reserve(snap.processes.size());
@@ -550,8 +562,10 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
             int ord = 0;
             if (sort_id == ProcColId::Type) {
                 ord = (a->category < b->category) ? -1 : ((a->category > b->category) ? 1 : 0);
+            } else if (sort_id == ProcColId::GpuEngine) {
+                ord = ktm::win::compare_strings_native(a->gpu_engine, b->gpu_engine);
             } else if (sort_id == ProcColId::PowerUsage) {
-                ord = (a->power_usage < b->power_usage) ? -1 : ((a->power_usage > b->power_usage) ? 1 : 0);
+                ord = cmp_power_trend(a->power_usage, a->power_usage_trend, b->power_usage, b->power_usage_trend);
             } else {
                 auto ia = pid_map.find(a->primary_pid);
                 auto ib = pid_map.find(b->primary_pid);
@@ -611,9 +625,17 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         std::vector<std::string> cells;
         std::vector<ktui::DataGridCellMeta> metas;
         build_group_cells(g, primary, title_override, snap, active_cols, cells, metas);
+        std::string grp_id = "grp:" + g->group_key;
+        if (!metas.empty()) {
+            auto sig_meta = unsigned_binary_name_cell_meta(state, g->primary_image_path);
+            if (sig_meta.text_color) metas[0].text_color = sig_meta.text_color;
+            if (primary && primary->is_elevated && primary->integrity == ktm::IntegrityLevel::High) {
+                metas[0].icon_svg = "M0 0";
+                state.proc_elevated_rows->insert(grp_id);
+            }
+        }
 
         ktui::DataGridRow row(std::move(cells));
-        std::string grp_id = "grp:" + g->group_key;
         row.id(grp_id);
         row.icon_svg("M0 0");
         if (primary && !primary->is_immersive_broker && !primary->package_full_name.empty()) {
@@ -729,9 +751,17 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                 std::vector<std::string> ccells;
                 std::vector<ktui::DataGridCellMeta> cmetas;
                 build_process_cells(cp, ce.display_name, snap, active_cols, false, ccells, cmetas);
+                std::string cid = "pid:" + std::to_string(cp->pid);
+                if (!cmetas.empty()) {
+                    auto sig_meta = unsigned_binary_name_cell_meta(state, cp->image_path);
+                    if (sig_meta.text_color) cmetas[0].text_color = sig_meta.text_color;
+                    if (cp->is_elevated && cp->integrity == ktm::IntegrityLevel::High) {
+                        cmetas[0].icon_svg = "M0 0";
+                        state.proc_elevated_rows->insert(cid);
+                    }
+                }
 
                 ktui::DataGridRow crow(std::move(ccells));
-                std::string cid = "pid:" + std::to_string(cp->pid);
                 crow.id(cid);
                 crow.icon_svg("M0 0");
                 if (cp->work_unit_kind != 0) {
@@ -789,7 +819,7 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                     if (kProcCols[active_cols[ci]].id == ProcColId::Name) {
                         wcells[ci] = winfo.title;
                     } else if (kProcCols[active_cols[ci]].id == ProcColId::Status && !winfo.is_responding) {
-                        wcells[ci] = KTMT("Not responding");
+                        wmetas[ci] = process_status_cell_meta(ktm::ProcessStatus::NotResponding, false, false);
                     }
                 }
                 ktui::DataGridRow wrow(std::move(wcells));
@@ -916,6 +946,7 @@ std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
     ktui::DataGridSortDirection sort_dir) {
     state.proc_row_pids.clear();
     state.proc_row_icons->clear();
+    state.proc_elevated_rows->clear();
 
     const bool has_sort = (sort_col >= 0 && static_cast<size_t>(sort_col) < active_cols.size() &&
                            sort_dir != ktui::DataGridSortDirection::None);
@@ -955,9 +986,17 @@ std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
         std::vector<std::string> cells;
         std::vector<ktui::DataGridCellMeta> metas;
         build_process_cells(p, title, snap, active_cols, true, cells, metas);
+        std::string tid = "tree:" + std::to_string(p->pid);
+        if (!metas.empty()) {
+            auto sig_meta = unsigned_binary_name_cell_meta(state, p->image_path);
+            if (sig_meta.text_color) metas[0].text_color = sig_meta.text_color;
+            if (p->is_elevated && p->integrity == ktm::IntegrityLevel::High) {
+                metas[0].icon_svg = "M0 0";
+                state.proc_elevated_rows->insert(tid);
+            }
+        }
 
         ktui::DataGridRow row(std::move(cells));
-        std::string tid = "tree:" + std::to_string(p->pid);
         row.id(tid);
         row.icon_svg("M0 0");
         (*state.proc_row_icons)[tid] = resolve_row_icon_async(state.engine.icon_cache(), p->image_path);
@@ -1089,9 +1128,81 @@ void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool a
     }
 
     // Native Task Manager parity: holding Ctrl temporarily freezes row sorting and row additions/removals
+    const bool has_pending_pick = (state.pending_select_proc_pid != 0);
     const bool ctrl_held = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    if (allow_freeze && ctrl_held && !cols_changed && !state.proc_row_pids.empty()) {
+    if (allow_freeze && ctrl_held && !cols_changed && !has_pending_pick && !state.proc_row_pids.empty()) {
         return;
+    }
+
+    std::string pick_primary_id;
+    std::string pick_fallback_id;
+    const uint32_t target_pick_pid = state.pending_select_proc_pid;
+    if (target_pick_pid != 0) {
+        const ktm::ProcessInfo* target_proc = nullptr;
+        std::unordered_map<uint32_t, const ktm::ProcessInfo*> all_by_pid;
+        all_by_pid.reserve(snap.processes.size());
+        for (const auto& p : snap.processes) {
+            all_by_pid.emplace(p.pid, &p);
+            if (p.pid == target_pick_pid) target_proc = &p;
+        }
+        if (target_proc) {
+            // If current search filter hides the picked process, clear it so the row is guaranteed visible
+            const std::string q = lower_copy(state.search_query.get());
+            if (!q.empty()) {
+                const bool matched =
+                    lower_copy(target_proc->display_name).find(q) != std::string::npos ||
+                    lower_copy(target_proc->name).find(q) != std::string::npos ||
+                    lower_copy(target_proc->publisher).find(q) != std::string::npos ||
+                    lower_copy(target_proc->command_line).find(q) != std::string::npos ||
+                    std::to_string(target_proc->pid).find(q) != std::string::npos;
+                if (!matched) {
+                    state.search_query.set("");
+                }
+            }
+
+            if (state.proc_view_mode.get() == 1) {
+                std::unordered_set<uint32_t> seen;
+                uint32_t cur_pid = target_proc->parent_pid;
+                while (cur_pid != 0 && seen.insert(cur_pid).second) {
+                    state.collapsed_tree_pids.erase(cur_pid);
+                    auto it = all_by_pid.find(cur_pid);
+                    if (it == all_by_pid.end()) break;
+                    cur_pid = it->second->parent_pid;
+                }
+                pick_primary_id = "tree:" + std::to_string(target_pick_pid);
+            } else {
+                for (const auto& g : snap.process_groups) {
+                    bool in_group = (g.primary_pid == target_pick_pid);
+                    if (!in_group) {
+                        for (uint32_t cpid : g.child_pids) {
+                            if (cpid == target_pick_pid) { in_group = true; break; }
+                        }
+                    }
+                    if (!in_group) continue;
+
+                    if (g.category == ktm::ProcessCategory::App) {
+                        state.collapsed_categories.erase("cat:apps");
+                    } else if (g.category == ktm::ProcessCategory::Background) {
+                        state.collapsed_categories.erase("cat:bg");
+                    } else {
+                        state.collapsed_categories.erase("cat:win");
+                    }
+
+                    const bool is_packaged_aggregator =
+                        (g.group_key.rfind("pfn:", 0) == 0 || g.group_key.rfind("aumid:", 0) == 0);
+                    const bool has_children =
+                        (g.child_pids.size() > 1 || (is_packaged_aggregator && !g.child_pids.empty()));
+                    if (has_children) {
+                        state.expanded_groups.insert(g.group_key);
+                        pick_primary_id = "pid:" + std::to_string(target_pick_pid);
+                        pick_fallback_id = "grp:" + g.group_key;
+                    } else {
+                        pick_primary_id = "grp:" + g.group_key;
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     if (state.proc_view_mode.get() == 1) {
@@ -1099,6 +1210,311 @@ void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool a
     } else {
         grid.set_tree_rows(build_process_tree_rows(state, snap, active_cols, grid.sorted_column(), grid.sort_direction()));
     }
+
+    if (target_pick_pid != 0) {
+        bool selected = false;
+        if (!pick_primary_id.empty()) {
+            selected = grid.select_row_by_id(pick_primary_id, true);
+        }
+        if (!selected && !pick_fallback_id.empty()) {
+            selected = grid.select_row_by_id(pick_fallback_id, true);
+        }
+        if (selected) {
+            state.selected_proc_pid.set(target_pick_pid);
+        }
+        state.pending_select_proc_pid = 0;
+    }
+}
+
+struct WindowPickHit {
+    HWND hwnd = nullptr;
+    RECT rect{};
+    HWND cap_hwnd = nullptr;
+    HWND hl_hwnd = nullptr;
+    POINT pt{};
+};
+
+BOOL CALLBACK enum_pick_window_proc(HWND hwnd, LPARAM lparam) {
+    auto* hit = reinterpret_cast<WindowPickHit*>(lparam);
+    if (!hit || hwnd == hit->cap_hwnd || hwnd == hit->hl_hwnd) return TRUE;
+    if (!::IsWindowVisible(hwnd) || ::IsIconic(hwnd)) return TRUE;
+
+    DWORD cloaked = 0;
+    if (SUCCEEDED(::DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+        return TRUE;
+    }
+
+    const LONG_PTR ex = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((ex & WS_EX_LAYERED) && (ex & WS_EX_TRANSPARENT)) {
+        return TRUE;
+    }
+
+    RECT rc{};
+    if (FAILED(::DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
+        if (!::GetWindowRect(hwnd, &rc)) return TRUE;
+    }
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return TRUE;
+    if (!::PtInRect(&rc, hit->pt)) return TRUE;
+
+    // Skip invisible Program Manager / desktop worker if another window wasn't hit yet only at the end
+    hit->hwnd = hwnd;
+    hit->rect = rc;
+    return FALSE;
+}
+
+uint32_t resolve_picked_window_pid(HWND hwnd) {
+    if (!hwnd || !::IsWindow(hwnd)) return 0;
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(hwnd, &pid);
+
+    wchar_t cls[128] = {};
+    if (::GetClassNameW(hwnd, cls, 128) > 0 && std::wcscmp(cls, L"ApplicationFrameWindow") == 0) {
+        struct UwpChildCtx {
+            DWORD host_pid = 0;
+            DWORD core_pid = 0;
+            DWORD any_child_pid = 0;
+        } ctx{pid, 0, 0};
+
+        ::EnumChildWindows(hwnd, [](HWND child, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<UwpChildCtx*>(lp);
+            DWORD cpid = 0;
+            ::GetWindowThreadProcessId(child, &cpid);
+            if (cpid != 0 && cpid != c->host_pid) {
+                wchar_t ccls[128] = {};
+                if (::GetClassNameW(child, ccls, 128) > 0 && std::wcscmp(ccls, L"Windows.UI.Core.CoreWindow") == 0) {
+                    c->core_pid = cpid;
+                    return FALSE;
+                }
+                if (c->any_child_pid == 0) c->any_child_pid = cpid;
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&ctx));
+
+        if (ctx.core_pid != 0) return static_cast<uint32_t>(ctx.core_pid);
+        if (ctx.any_child_pid != 0) return static_cast<uint32_t>(ctx.any_child_pid);
+    }
+
+    return static_cast<uint32_t>(pid);
+}
+
+struct WindowPickerSession {
+    HWND cap_hwnd = nullptr;
+    HWND hl_hwnd = nullptr;
+    HWND hovered_hwnd = nullptr;
+    RECT hovered_rect{};
+    uint32_t picked_pid = 0;
+    COLORREF border_color = RGB(96, 205, 255);
+    bool done = false;
+};
+
+constexpr COLORREF kPickerColorKey = RGB(255, 0, 255);
+
+LRESULT CALLBACK picker_highlight_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_PAINT) {
+        auto* sess = reinterpret_cast<WindowPickerSession*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        PAINTSTRUCT ps{};
+        HDC hdc = ::BeginPaint(hwnd, &ps);
+        RECT rc{};
+        ::GetClientRect(hwnd, &rc);
+        HBRUSH key_br = ::CreateSolidBrush(kPickerColorKey);
+        ::FillRect(hdc, &rc, key_br);
+        ::DeleteObject(key_br);
+
+        const COLORREF col = sess ? sess->border_color : RGB(96, 205, 255);
+        HBRUSH border_br = ::CreateSolidBrush(col);
+        constexpr int kThickness = 3;
+        RECT top_r{rc.left, rc.top, rc.right, std::min(rc.bottom, rc.top + kThickness)};
+        RECT bot_r{rc.left, std::max(rc.top, rc.bottom - kThickness), rc.right, rc.bottom};
+        RECT left_r{rc.left, rc.top, std::min(rc.right, rc.left + kThickness), rc.bottom};
+        RECT right_r{std::max(rc.left, rc.right - kThickness), rc.top, rc.right, rc.bottom};
+        ::FillRect(hdc, &top_r, border_br);
+        ::FillRect(hdc, &bot_r, border_br);
+        ::FillRect(hdc, &left_r, border_br);
+        ::FillRect(hdc, &right_r, border_br);
+        ::DeleteObject(border_br);
+        ::EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT CALLBACK picker_capture_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* sess = reinterpret_cast<WindowPickerSession*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_SETCURSOR:
+            ::SetCursor(::LoadCursorW(nullptr, IDC_CROSS));
+            return TRUE;
+        case WM_MOUSEMOVE: {
+            if (!sess) return 0;
+            POINT pt{};
+            ::GetCursorPos(&pt);
+            WindowPickHit hit{};
+            hit.cap_hwnd = sess->cap_hwnd;
+            hit.hl_hwnd = sess->hl_hwnd;
+            hit.pt = pt;
+            ::EnumWindows(enum_pick_window_proc, reinterpret_cast<LPARAM>(&hit));
+            if (hit.hwnd != sess->hovered_hwnd ||
+                !::EqualRect(&hit.rect, &sess->hovered_rect)) {
+                sess->hovered_hwnd = hit.hwnd;
+                sess->hovered_rect = hit.rect;
+                if (hit.hwnd && sess->hl_hwnd) {
+                    const int w = hit.rect.right - hit.rect.left;
+                    const int h = hit.rect.bottom - hit.rect.top;
+                    ::SetWindowPos(sess->hl_hwnd, HWND_TOPMOST,
+                                   hit.rect.left, hit.rect.top, w, h,
+                                   SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    ::InvalidateRect(sess->hl_hwnd, nullptr, TRUE);
+                } else if (sess->hl_hwnd) {
+                    ::ShowWindow(sess->hl_hwnd, SW_HIDE);
+                }
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            if (sess) {
+                POINT pt{};
+                ::GetCursorPos(&pt);
+                WindowPickHit hit{};
+                hit.cap_hwnd = sess->cap_hwnd;
+                hit.hl_hwnd = sess->hl_hwnd;
+                hit.pt = pt;
+                ::EnumWindows(enum_pick_window_proc, reinterpret_cast<LPARAM>(&hit));
+                if (hit.hwnd) {
+                    sess->picked_pid = resolve_picked_window_pid(hit.hwnd);
+                }
+                sess->done = true;
+                ::PostQuitMessage(0);
+            }
+            return 0;
+        }
+        case WM_RBUTTONDOWN:
+        case WM_CANCELMODE:
+        case WM_CAPTURECHANGED: {
+            if (sess && !sess->done) {
+                sess->picked_pid = 0;
+                sess->done = true;
+                ::PostQuitMessage(0);
+            }
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            if (wp == VK_ESCAPE && sess && !sess->done) {
+                sess->picked_pid = 0;
+                sess->done = true;
+                ::PostQuitMessage(0);
+            }
+            return 0;
+        }
+        default:
+            return ::DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void start_window_picker(UiAppState& state) {
+    if (state.window_picker_active.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    HWND main_hwnd = nullptr;
+    if (state.window && state.window->platform_window()) {
+        main_hwnd = static_cast<HWND>(state.window->platform_window()->get_native_handle());
+    }
+    const bool was_maximized = (main_hwnd && ::IsWindow(main_hwnd) && ::IsZoomed(main_hwnd));
+    if (main_hwnd && ::IsWindow(main_hwnd)) {
+        ::ShowWindow(main_hwnd, SW_HIDE);
+    }
+    const bool is_dark = state.is_dark.get();
+    auto st = state.shared_from_this();
+
+    std::thread([st, main_hwnd, was_maximized, is_dark]() {
+        const HINSTANCE hinst = ::GetModuleHandleW(nullptr);
+        static constexpr const wchar_t* kCapClass = L"KTM_WindowPickerCapture";
+        static constexpr const wchar_t* kHlClass = L"KTM_WindowPickerHighlight";
+
+        static std::once_flag s_reg_once;
+        std::call_once(s_reg_once, [hinst]() {
+            WNDCLASSEXW wc_cap{};
+            wc_cap.cbSize = sizeof(wc_cap);
+            wc_cap.lpfnWndProc = picker_capture_wndproc;
+            wc_cap.hInstance = hinst;
+            wc_cap.hCursor = ::LoadCursorW(nullptr, IDC_CROSS);
+            wc_cap.lpszClassName = kCapClass;
+            ::RegisterClassExW(&wc_cap);
+
+            WNDCLASSEXW wc_hl{};
+            wc_hl.cbSize = sizeof(wc_hl);
+            wc_hl.lpfnWndProc = picker_highlight_wndproc;
+            wc_hl.hInstance = hinst;
+            wc_hl.lpszClassName = kHlClass;
+            ::RegisterClassExW(&wc_hl);
+        });
+
+        WindowPickerSession sess{};
+        sess.border_color = is_dark ? RGB(96, 205, 255) : RGB(0, 120, 212);
+
+        const int vx = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int vy = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const int vw = std::max(1, ::GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        const int vh = std::max(1, ::GetSystemMetrics(SM_CYVIRTUALSCREEN));
+
+        sess.hl_hwnd = ::CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            kHlClass, L"", WS_POPUP,
+            0, 0, 1, 1,
+            nullptr, nullptr, hinst, nullptr);
+        if (sess.hl_hwnd) {
+            ::SetWindowLongPtrW(sess.hl_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&sess));
+            ::SetLayeredWindowAttributes(sess.hl_hwnd, kPickerColorKey, 0, LWA_COLORKEY);
+        }
+
+        sess.cap_hwnd = ::CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            kCapClass, L"", WS_POPUP,
+            vx, vy, vw, vh,
+            nullptr, nullptr, hinst, nullptr);
+        if (sess.cap_hwnd) {
+            ::SetWindowLongPtrW(sess.cap_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&sess));
+            ::SetLayeredWindowAttributes(sess.cap_hwnd, 0, 1, LWA_ALPHA);
+            ::ShowWindow(sess.cap_hwnd, SW_SHOW);
+            ::SetForegroundWindow(sess.cap_hwnd);
+            ::SetFocus(sess.cap_hwnd);
+            ::SetCapture(sess.cap_hwnd);
+            ::SetCursor(::LoadCursorW(nullptr, IDC_CROSS));
+
+            MSG msg{};
+            while (!sess.done && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                ::TranslateMessage(&msg);
+                ::DispatchMessageW(&msg);
+            }
+
+            if (::GetCapture() == sess.cap_hwnd) {
+                ::ReleaseCapture();
+            }
+            ::DestroyWindow(sess.cap_hwnd);
+            sess.cap_hwnd = nullptr;
+        }
+        if (sess.hl_hwnd) {
+            ::DestroyWindow(sess.hl_hwnd);
+            sess.hl_hwnd = nullptr;
+        }
+
+        const uint32_t picked = sess.picked_pid;
+        st->window_picker_active.store(false, std::memory_order_release);
+
+        st->post_to_ui([st, main_hwnd, was_maximized, picked]() {
+            if (main_hwnd && ::IsWindow(main_hwnd)) {
+                ::ShowWindow(main_hwnd, was_maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+                ktm::win32_tray::activate_window_foreground(main_hwnd);
+            }
+            if (picked != 0) {
+                st->pending_select_proc_pid = picked;
+                if (st->nav_selected.get() != "processes") {
+                    st->nav_selected.set("processes");
+                }
+                st->rev.set(st->rev.get() + 1);
+            }
+        });
+    }).detach();
 }
 
 } // namespace
@@ -1115,7 +1531,11 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
         .row_height(density_row_height(state))
         .tabular_nums(true)
         .show_border(false)
-        .style(RealIconDataGridStyle(state.proc_row_icons))
+        .style(RealIconDataGridStyle(
+            state.proc_row_icons,
+            nullptr,
+            state.proc_elevated_rows,
+            CachedRowIcon{0xB000000000000010ULL, state.engine.icon_cache().uac_shield_icon(false)}))
         .on_row_selected([&state, grid_ptr](size_t idx) {
             if (auto* g = *grid_ptr; g && idx < g->row_visuals().size()) {
                 const std::string& rid = g->row_visuals()[idx].row_id;
@@ -1233,17 +1653,12 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             std::string pname = proc ? proc->name : ("PID " + std::to_string(pid));
             std::string ppath = proc ? proc->image_path : "";
             bool is_eff = proc ? proc->is_efficiency_mode : false;
+            bool is_suspended = (proc && proc->status == ktm::ProcessStatus::Suspended);
             uint64_t hwnd = (proc && !proc->windows.empty()) ? proc->windows.front().hwnd : 0;
 
             std::vector<ktui::MenuFlyoutItem> items;
-            append_proc_terminate_items(items, pid);
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Restart"))
-                .svg(menu_icons::kRestart)
-                .on_click([pid]() {
-                    auto r = ktm::ProcessController::restart_process(pid);
-                    notify_status(KTMT("Restart process"), r.status);
-                }));
 
+            // 1. Window actions (top, when the process owns a visible window)
             if (hwnd != 0) {
                 auto win_item = [hwnd](const char* label, const char* icon, const char* status_title,
                                        ktm::Status (*fn)(uint64_t)) {
@@ -1251,7 +1666,6 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                         notify_status(status_title, fn(hwnd));
                     });
                 };
-                items.push_back(ktui::MenuFlyoutItem::separator());
                 items.push_back(ktui::MenuFlyoutItem(KTMT("Switch to"))
                     .svg(menu_icons::kWindowSwitch)
                     .sub_items({
@@ -1263,22 +1677,36 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                         ktui::MenuFlyoutItem::separator(),
                         win_item(KTMT("Close"), menu_icons::kClose, KTMT("Close window"), ktm::ProcessController::close_window)
                     }));
+                items.push_back(ktui::MenuFlyoutItem::separator());
             }
 
+            // 2. Process lifecycle & execution state control
+            append_proc_terminate_items(items, pid);
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Restart"))
+                .svg(menu_icons::kRestart)
+                .on_click([pid]() {
+                    auto r = ktm::ProcessController::restart_process(pid);
+                    notify_status(KTMT("Restart process"), r.status);
+                }));
+            if (is_suspended) {
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Resume process"))
+                    .svg(menu_icons::kPlay)
+                    .on_click([pid]() {
+                        notify_status(KTMT("Resume process"), ktm::ProcessController::resume_process(pid));
+                    }));
+            } else {
+                items.push_back(ktui::MenuFlyoutItem(KTMT("Suspend process"))
+                    .svg(menu_icons::kPause)
+                    .on_click([pid]() {
+                        notify_status(KTMT("Suspend process"), ktm::ProcessController::suspend_process(pid));
+                    }));
+            }
+            items.push_back(make_proc_efficiency_item(pid, is_eff));
+
+            // 3. Diagnostics & monitoring
             items.push_back(ktui::MenuFlyoutItem::separator());
             append_proc_inspect_items(items, state, pid);
-            items.push_back(make_proc_go_to_details_item(state, pid));
-            items.push_back(make_proc_efficiency_item(pid, is_eff));
-            items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(make_proc_open_location_item(ppath));
-            items.push_back(make_proc_properties_item(ppath));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Search online"))
-                .svg(menu_icons::kSearch)
-                .on_click([pname]() {
-                    ktm::SystemController::search_online(pname);
-                }));
-            items.push_back(ktui::MenuFlyoutItem::separator());
-            append_proc_dump_lock_items(items, state, pid, pname, KTMT("Create memory dump"));
+            items.push_back(make_proc_dump_item(pid, pname, KTMT("Create memory dump")));
             {
                 std::string lp = pname;
                 for (char& ch : lp) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
@@ -1310,14 +1738,20 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                         }));
                 }
             }
+
+            // 4. Navigation & file lookup
             items.push_back(ktui::MenuFlyoutItem::separator());
-            const int vm = state.proc_view_mode.get();
-            items.push_back(ktui::MenuFlyoutItem(KTMT("View mode"))
-                .svg(menu_icons::kViewMode)
-                .sub_items({
-                    ktui::MenuFlyoutItem(KTMT("Grouped by app")).radio(true).checked(vm == 0).on_click([&state]() { state.proc_view_mode.set(0); }),
-                    ktui::MenuFlyoutItem(KTMT("Process tree (parent/child)")).radio(true).checked(vm == 1).on_click([&state]() { state.proc_view_mode.set(1); })
+            items.push_back(make_proc_go_to_details_item(state, pid));
+            items.push_back(make_proc_open_location_item(ppath));
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Search online"))
+                .svg(menu_icons::kSearch)
+                .on_click([pname]() {
+                    ktm::SystemController::search_online(pname);
                 }));
+
+            // 5. Properties (always at bottom)
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(make_proc_properties_item(ppath));
             return items;
         });
     struct ProcBindGuard {
@@ -1335,6 +1769,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
         const std::string& cur_q = state.search_query.get();
         const uint64_t cur_cols = state.proc_cols_rev;
         if (bind_guard->initialized &&
+            state.pending_select_proc_pid == 0 &&
             bind_guard->rev == cur_rev &&
             bind_guard->view_mode == cur_vm &&
             bind_guard->query == cur_q &&
@@ -1359,8 +1794,53 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             refresh_if_needed(n, false);
         });
 
-    auto node = std::move(grid);
-    return node;
+    auto view_mode_seg = ktui::Tooltip(
+        KTMT("View mode: Grouped by app / Process tree"),
+        ktui::SegmentedControl({
+            ktui::SegmentedItem("", menu_icons::kViewGrouped),
+            ktui::SegmentedItem("", menu_icons::kProcessTree),
+        })
+        .selected_index(state.proc_view_mode.get())
+        .width(76.0f)
+        .on_change([&state](int idx) {
+            state.proc_view_mode.set(idx);
+        })
+        .bind(state.proc_view_mode, [](ktui::RenderSegmentedControl& sc, int vm) {
+            sc.set_selected_index(vm);
+        })
+    );
+
+    auto pick_win_btn = ktui::Tooltip(
+        KTMT("Pick window to locate process"),
+        ktui::Button("")
+            .svg_path(menu_icons::kPickWindow)
+            .variant(ktui::ButtonVariant::Subtle)
+            .size(ktui::ButtonSize::Compact)
+            .height(32.0f)
+            .padding(ktui::EdgeInsets(0.0f, 8.0f))
+            .corner_radius(6.0f)
+            .on_click([&state]() {
+                start_window_picker(state);
+            })
+    );
+
+    auto cmd_bar = ktui::Box {
+        ktui::HStack {
+            ktui::Spacer(),
+            std::move(pick_win_btn),
+            std::move(view_mode_seg)
+        }
+        .align_items(ktui::AlignItems::Center)
+        .spacing(6.0f)
+    }
+    .padding(ktui::EdgeInsets(6.0f, 10.0f, 4.0f, 10.0f));
+
+    return ktui::VStack {
+        std::move(cmd_bar),
+        ktui::Expanded { std::move(grid) }
+    }
+    .align_items(ktui::AlignItems::Stretch)
+    .spacing(0.0f);
 }
 
 } // namespace ktm::ui

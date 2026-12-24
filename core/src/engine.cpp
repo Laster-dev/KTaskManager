@@ -30,6 +30,7 @@ struct TaskManagerEngine::Impl {
     ConnectionCollector connection_collector;
     ProcessNetworkMonitor net_monitor;
     IconCache icons;
+    BinarySignatureCache signatures;
 
     std::mutex sample_mutex;
     uint64_t sequence_id = 0;
@@ -217,18 +218,20 @@ struct TaskManagerEngine::Impl {
                 known_pids.empty() ? nullptr : &known_pids);
         }
 
-        if (want_procs && !gpu_by_pid.empty()) {
-            for (auto& p : cached_procs) {
-                auto it = gpu_by_pid.find(p.pid);
-                if (it != gpu_by_pid.end()) {
-                    p.gpu_percent = it->second.gpu_percent;
-                    p.gpu_dedicated_bytes = it->second.dedicated_bytes;
-                    p.gpu_shared_bytes = it->second.shared_bytes;
-                    p.gpu_engine = it->second.top_engine;
-                    p.power_usage = ProcessCollector::estimate_power_usage(
-                        p.cpu_percent, p.gpu_percent, p.disk_total_bytes_per_sec);
+        if (want_procs) {
+            if (!gpu_by_pid.empty()) {
+                for (auto& p : cached_procs) {
+                    auto it = gpu_by_pid.find(p.pid);
+                    if (it != gpu_by_pid.end()) {
+                        p.gpu_percent = it->second.gpu_percent;
+                        p.gpu_dedicated_bytes = it->second.dedicated_bytes;
+                        p.gpu_shared_bytes = it->second.shared_bytes;
+                        p.gpu_engine = it->second.top_engine;
+                    }
                 }
             }
+            // Recomputes power_usage / power_usage_trend for all processes (including CPU-only ones).
+            process_collector.update_power_trends(cached_procs);
             cached_groups = ProcessCollector::build_process_groups(cached_procs);
             ProcessCollector::append_system_pseudo_groups(
                 cached_groups, process_collector.last_dpc_isr_cpu_percent());
@@ -430,6 +433,10 @@ SnapshotPtr TaskManagerEngine::latest_snapshot() const {
 
 IconCache& TaskManagerEngine::icon_cache() noexcept {
     return impl_->icons;
+}
+
+BinarySignatureCache& TaskManagerEngine::signature_cache() noexcept {
+    return impl_->signatures;
 }
 
 bool TaskManagerEngine::is_network_etw_active() const noexcept {

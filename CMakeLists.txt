@@ -86,6 +86,7 @@ file(GLOB KTM_CORE_HEADERS CONFIGURE_DEPENDS
 set(KTM_CORE_SOURCES
     core/src/win_utils.cpp
     core/src/icon_cache.cpp
+    core/src/signature_cache.cpp
     core/src/network_monitor.cpp
     core/src/process_etw_monitor.cpp
     core/src/process_collector.cpp

@@ -238,12 +238,16 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
 
     // Processes page state
     ktui::State<uint32_t> selected_proc_pid{0};
+    uint32_t pending_select_proc_pid = 0;
+    std::atomic<bool> window_picker_active{false};
     ktui::State<int> proc_view_mode{0}; // 0=应用分组, 1=进程树
     std::unordered_set<std::string> collapsed_categories;
     std::unordered_set<std::string> expanded_groups;
     std::unordered_set<uint32_t> collapsed_tree_pids;
     std::vector<uint32_t> proc_row_pids;
     std::shared_ptr<RowIconMap> proc_row_icons = std::make_shared<RowIconMap>();
+    std::shared_ptr<std::unordered_set<std::string>> proc_elevated_rows =
+        std::make_shared<std::unordered_set<std::string>>();
     std::vector<bool> proc_visible_cols;
     uint64_t proc_cols_rev = 1;
     uint64_t proc_applied_cols_rev = 0;
@@ -292,6 +296,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<bool> cpu_show_logical_cores{false};
     ktui::State<bool> cpu_show_kernel_times{true};
     ktui::State<bool> show_virtual_network_adapters{true};
+    ktui::State<bool> highlight_unsigned_processes{true};
     ktui::State<int> gpu_view_mode{0}; // 0=网格, 1=焦点, 2=列表
     ktui::State<std::string> gpu_focus_engine{"3D"};
     std::vector<std::string> gpu_slot_engines;
@@ -348,6 +353,7 @@ std::string fmt_uptime(uint64_t seconds);
 std::string fmt_cpu_time(uint64_t time_100ns);
 const char* proc_status_label(ktm::ProcessStatus s) noexcept;
 const char* power_usage_label(ktm::PowerUsageLevel p) noexcept;
+std::string power_usage_trend_label(ktm::PowerUsageLevel p, ktm::PowerUsageTrend t);
 const char* arch_label(ktm::ProcessArchitecture a) noexcept;
 const char* integrity_label(ktm::IntegrityLevel i) noexcept;
 const char* service_state_label(ktm::ServiceState s) noexcept;
@@ -360,16 +366,53 @@ CachedRowIcon resolve_row_icon_sized(ktm::IconCache& cache, const std::string& p
 // Non-blocking: returns the cached icon, or the generic app icon while the real one is extracted
 // on IconCache's background worker (for large cold path sets such as App History / SRUM).
 CachedRowIcon resolve_row_icon_async(ktm::IconCache& cache, const std::string& path);
+
+// Returns optional highlight color for a PE signature status:
+// Unsigned -> amber yellow, Invalid/forged -> alert red, Signed/Unknown -> std::nullopt.
+inline std::optional<ktui::Color> signature_status_text_color(bool is_dark, ktm::SignatureStatus st) noexcept {
+    if (st == ktm::SignatureStatus::Invalid) {
+        return is_dark
+            ? ktui::Color{0.99f, 0.42f, 0.42f, 1.0f}
+            : ktui::Color{0.80f, 0.14f, 0.14f, 1.0f};
+    }
+    if (st == ktm::SignatureStatus::Unsigned) {
+        return is_dark
+            ? ktui::Color{0.98f, 0.80f, 0.20f, 1.0f}
+            : ktui::Color{0.71f, 0.35f, 0.02f, 1.0f};
+    }
+    return std::nullopt;
+}
+
+// Returns Name-column text_color metadata for unsigned (yellow) or invalid/forged (red) binaries.
+// No-op when the Settings toggle is disabled.
+inline ktui::DataGridCellMeta unsigned_binary_name_cell_meta(UiAppState& state, const std::string& image_path) {
+    ktui::DataGridCellMeta meta{};
+    if (!state.highlight_unsigned_processes.get() || image_path.empty()) {
+        return meta;
+    }
+    const auto st = state.engine.signature_cache().query_async(image_path);
+    meta.text_color = signature_status_text_color(state.is_dark.get(), st);
+    return meta;
+}
 // Account picture (avatar) for the Users page, keyed by the account picture file path.
 CachedRowIcon resolve_user_avatar(ktm::IconCache& cache, const std::string& path, int pixel_size = 32);
 ktui::DataGridCellMeta efficiency_status_cell_meta(bool is_efficiency_mode);
+ktui::DataGridCellMeta process_status_cell_meta(
+    ktm::ProcessStatus status,
+    bool is_efficiency_mode,
+    bool show_running_dot = false);
 
 // Pluggable KTUI v2.3 DataGrid style that draws pre-resolved Windows EXE/App RGBA icons (zero lock/Win32 during paint)
 class RealIconDataGridStyle : public ktui::FluentDataGridStyle {
 public:
     explicit RealIconDataGridStyle(std::shared_ptr<RowIconMap> icons,
-                                   std::shared_ptr<RowIconMap> avatars = nullptr)
-        : icons_(std::move(icons)), avatars_(std::move(avatars)) {}
+                                   std::shared_ptr<RowIconMap> avatars = nullptr,
+                                   std::shared_ptr<std::unordered_set<std::string>> trailing_badge_rows = nullptr,
+                                   CachedRowIcon trailing_badge = {})
+        : icons_(std::move(icons)),
+          avatars_(std::move(avatars)),
+          trailing_badge_rows_(std::move(trailing_badge_rows)),
+          trailing_badge_(std::move(trailing_badge)) {}
 
     void paint(ktui::PaintContext& ctx,
                ktui::Vec2 size,
@@ -381,6 +424,8 @@ public:
 private:
     std::shared_ptr<RowIconMap> icons_;
     std::shared_ptr<RowIconMap> avatars_; // Optional round account pictures drawn in the icon slot
+    std::shared_ptr<std::unordered_set<std::string>> trailing_badge_rows_;
+    CachedRowIcon trailing_badge_;        // Optional badge (e.g. UAC shield) drawn after column-0 text
 };
 
 // Shared interactive dialogs
@@ -480,12 +525,7 @@ ktui::MenuFlyoutItem make_proc_efficiency_item(uint32_t pid, bool is_eff);
 ktui::MenuFlyoutItem make_proc_go_to_details_item(UiAppState& state, uint32_t pid);
 ktui::MenuFlyoutItem make_proc_open_location_item(const std::string& ppath);
 ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath);
-void append_proc_dump_lock_items(
-    std::vector<ktui::MenuFlyoutItem>& items,
-    UiAppState& state,
-    uint32_t pid,
-    const std::string& pname,
-    const char* dump_label);
+ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname, const char* dump_label);
 
 void clear_chart_inspect(UiAppState& state);
 void begin_or_update_chart_inspect(

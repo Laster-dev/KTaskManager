@@ -292,6 +292,7 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
     cfg.cpu_show_kernel_times = get_bool("cpu_show_kernel_times", cfg.cpu_show_kernel_times);
     cfg.show_virtual_network_adapters = get_bool("show_virtual_network_adapters", cfg.show_virtual_network_adapters);
+    cfg.highlight_unsigned_processes = get_bool("highlight_unsigned_processes", cfg.highlight_unsigned_processes);
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
     cfg.gpu_focus_engine = get_str("gpu_focus_engine", cfg.gpu_focus_engine);
     if (auto it = kv.find("perf_colors"); it != kv.end() && !it->second.empty()) {
@@ -396,6 +397,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("cpu_show_logical_cores", cfg.cpu_show_logical_cores ? "1" : "0");
     put("cpu_show_kernel_times", cfg.cpu_show_kernel_times ? "1" : "0");
     put("show_virtual_network_adapters", cfg.show_virtual_network_adapters ? "1" : "0");
+    put("highlight_unsigned_processes", cfg.highlight_unsigned_processes ? "1" : "0");
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
     put("gpu_focus_engine", cfg.gpu_focus_engine);
     if (!cfg.perf_colors.empty()) put("perf_colors", serialize_colors(cfg.perf_colors));

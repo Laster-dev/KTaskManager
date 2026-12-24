@@ -5,6 +5,7 @@
 #include "ktm/icon_cache.hpp"
 #include "ktm/models.hpp"
 #include "ktm/query.hpp"
+#include "ktm/signature_cache.hpp"
 #include "ktm/types.hpp"
 
 #include <cstdint>
@@ -44,6 +45,9 @@ public:
 
     // Shared icon cache for Processes / Startup / Window RGBA bitmaps
     [[nodiscard]] IconCache& icon_cache() noexcept;
+
+    // Shared async PE binary signature cache (embedded Authenticode + Windows Catalog)
+    [[nodiscard]] BinarySignatureCache& signature_cache() noexcept;
 
     // Whether ETW per-process network tracking is active (requires admin)
     [[nodiscard]] bool is_network_etw_active() const noexcept;

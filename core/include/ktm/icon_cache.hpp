@@ -76,6 +76,9 @@ public:
     // Returns the cached Windows Service dual-gear icon (filemgmt.dll #236).
     RgbaImagePtr service_icon(bool large_icon = false);
 
+    // Returns the cached Windows UAC administrator shield icon (SIID_SHIELD / imageres.dll #78).
+    RgbaImagePtr uac_shield_icon(bool large_icon = false);
+
     void clear();
     [[nodiscard]] std::size_t cached_count() const;
 

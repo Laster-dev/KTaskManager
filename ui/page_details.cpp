@@ -66,7 +66,7 @@ struct DetailColumnDef {
 constexpr DetailColumnDef kDetailCols[] = {
     {DetailColId::Name,              "Name",                    190.0f, false, true},
     {DetailColId::Pid,               "PID",                      68.0f, true,  true},
-    {DetailColId::Status,            "Status",                     82.0f, false, true},
+    {DetailColId::Status,            "Status",                     56.0f, false, true},
     {DetailColId::UserName,          "User name",                  135.0f, false, true},
     {DetailColId::SessionId,         "Session ID",                  68.0f, true,  false},
     {DetailColId::ParentPid,         "Parent PID",                   72.0f, true,  false},
@@ -96,7 +96,7 @@ constexpr DetailColumnDef kDetailCols[] = {
     {DetailColId::GpuShared,         "Shared GPU memory",           116.0f, true,  false},
     {DetailColId::Arch,              "Architecture",                 72.0f, false, true},
     {DetailColId::Integrity,         "Integrity",                   82.0f, false, true},
-    {DetailColId::Elevated,          "Elevated",                   68.0f, false, false},
+    {DetailColId::Elevated,          "Elevated",                   54.0f, false, false},
     {DetailColId::UacVirtualization, "UAC virtualization",               90.0f, false, false},
     {DetailColId::DepEnabled,        "Data Execution Prevention",            100.0f, false, false},
     {DetailColId::PackageName,       "Package name",              220.0f, false, false},
@@ -185,7 +185,7 @@ std::string format_detail_cell(const ktm::ProcessInfo& p, DetailColId id) {
         case DetailColId::Pid:               return std::to_string(p.pid);
         case DetailColId::ParentPid:         return std::to_string(p.parent_pid);
         case DetailColId::SessionId:         return std::to_string(p.session_id);
-        case DetailColId::Status:            return proc_status_label(p.status);
+        case DetailColId::Status:            return "";
         case DetailColId::UserName:          return short_user_name(p.user_name);
         case DetailColId::Cpu:
             std::snprintf(buf, sizeof(buf), "%02d", static_cast<int>(p.cpu_percent + 0.5));
@@ -215,7 +215,7 @@ std::string format_detail_cell(const ktm::ProcessInfo& p, DetailColId id) {
         case DetailColId::GpuShared:         return fmt_bytes(p.gpu_shared_bytes);
         case DetailColId::Arch:              return arch_label(p.arch);
         case DetailColId::Integrity:         return integrity_label(p.integrity);
-        case DetailColId::Elevated:          return p.is_elevated ? KTMT("Yes") : KTMT("No");
+        case DetailColId::Elevated:          return "";
         case DetailColId::UacVirtualization: return p.is_uac_virtualized ? KTMT("Enabled") : KTMT("Disabled");
         case DetailColId::DepEnabled:        return p.dep_enabled ? KTMT("Enabled") : KTMT("Disabled");
         case DetailColId::PackageName:       return p.package_full_name;
@@ -389,13 +389,28 @@ void update_details_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool all
         (*state.detail_row_icons)[rid] = resolve_row_icon_async(state.engine.icon_cache(), p->image_path);
 
         std::vector<std::string> cells;
+        std::vector<ktui::DataGridCellMeta> metas;
         cells.reserve(active_cols.size());
+        metas.reserve(active_cols.size());
         for (size_t cidx : active_cols) {
-            cells.push_back(format_detail_cell(*p, kDetailCols[cidx].id));
+            const DetailColId cid = kDetailCols[cidx].id;
+            cells.push_back(format_detail_cell(*p, cid));
+            if (cid == DetailColId::Name) {
+                metas.push_back(unsigned_binary_name_cell_meta(state, p->image_path));
+            } else if (cid == DetailColId::Status) {
+                metas.push_back(process_status_cell_meta(p->status, p->is_efficiency_mode, true));
+            } else if (cid == DetailColId::Elevated && p->is_elevated) {
+                ktui::DataGridCellMeta m{};
+                m.icon_svg = "M0 0"; // Native Windows UAC shield drawn by RealIconDataGridStyle
+                metas.push_back(std::move(m));
+            } else {
+                metas.push_back(ktui::DataGridCellMeta{});
+            }
         }
         ktui::DataGridRow r(std::move(cells));
         r.id(std::move(rid));
         r.icon_svg("M0 0");
+        r.cell_meta(std::move(metas));
         rows.push_back(std::move(r));
     }
 
@@ -422,7 +437,11 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
         .columns(build_detail_grid_columns(state))
         .row_height(density_row_height(state))
         .tabular_nums(true)
-        .style(RealIconDataGridStyle(state.detail_row_icons))
+        .style(RealIconDataGridStyle(
+            state.detail_row_icons,
+            nullptr,
+            nullptr,
+            CachedRowIcon{0xB000000000000010ULL, state.engine.icon_cache().uac_shield_icon(false)}))
         .on_row_selected([&state](size_t idx) {
             if (idx < state.detail_row_pids.size()) {
                 state.selected_detail_pid.set(state.detail_row_pids[idx]);
@@ -477,27 +496,21 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
             };
 
             std::vector<ktui::MenuFlyoutItem> items;
+
+            // 1. Process lifecycle control
             append_proc_terminate_items(items, pid);
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Suspend"))
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Suspend process"))
                 .svg(menu_icons::kPause)
                 .on_click([pid]() {
                     notify_status(KTMT("Suspend process"), ktm::ProcessController::suspend_process(pid));
                 }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Resume"))
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Resume process"))
                 .svg(menu_icons::kPlay)
                 .on_click([pid]() {
                     notify_status(KTMT("Resume process"), ktm::ProcessController::resume_process(pid));
                 }));
-            items.push_back(ktui::MenuFlyoutItem::separator());
-            append_proc_inspect_items(items, state, pid);
-            items.push_back(make_proc_open_location_item(ppath));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Go to service"))
-                .svg(menu_icons::kGoTo)
-                .on_click([&state, pid]() {
-                    state.pending_select_service_pid = pid;
-                    state.nav_selected.set("services");
-                }));
-            items.push_back(make_proc_properties_item(ppath));
+
+            // 2. Scheduling & execution policy
             items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(ktui::MenuFlyoutItem(KTMT("Set priority"))
                 .svg(menu_icons::kPriority)
@@ -519,11 +532,28 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                 .on_click([pid, is_uac]() {
                     notify_status(KTMT("UAC virtualization"), ktm::ProcessController::set_uac_virtualization(pid, !is_uac));
                 }));
+
+            // 3. Diagnostics & monitoring
             items.push_back(ktui::MenuFlyoutItem::separator());
+            append_proc_inspect_items(items, state, pid);
             items.push_back(ktui::MenuFlyoutItem(KTMT("Analyze wait chain"))
                 .svg(menu_icons::kWaitChain)
                 .on_click([pid, pname]() { show_wait_chain_dialog(pid, pname); }));
-            append_proc_dump_lock_items(items, state, pid, pname, KTMT("Create dump file"));
+            items.push_back(make_proc_dump_item(pid, pname, KTMT("Create dump file")));
+
+            // 4. Navigation & file lookup
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(ktui::MenuFlyoutItem(KTMT("Go to service"))
+                .svg(menu_icons::kGoTo)
+                .on_click([&state, pid]() {
+                    state.pending_select_service_pid = pid;
+                    state.nav_selected.set("services");
+                }));
+            items.push_back(make_proc_open_location_item(ppath));
+
+            // 5. Properties (always at bottom)
+            items.push_back(ktui::MenuFlyoutItem::separator());
+            items.push_back(make_proc_properties_item(ppath));
             return items;
         });
 

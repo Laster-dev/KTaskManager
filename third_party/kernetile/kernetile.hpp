@@ -1911,7 +1911,7 @@ struct RendererConfig {
     uint32_t width{1920};
     uint32_t height{1080};
     uint32_t atlas_size{1024};           // 动态字形/蒙版图集边长 (默认 1024x1024 仅 1MB，溢出自动驱逐；辅助/浮动窗可设为 512)
-    uint32_t color_atlas_size{256};      // 彩色 RGBA8 位图图集初始边长 (按需惰性分配，初始 256x256 仅 256KB，超容自动扩容)
+    uint32_t color_atlas_size{512};      // 彩色 RGBA8 位图/ClearType 图集初始边长 (按需惰性分配，初始 512x512 仅 1MB，超容自动扩容至 2048)
     bool prefer_warp{false};             // 是否优先使用 D3D12 WARP 软件适配器
     bool force_cpu_fallback{false};      // 是否强制使用纯 CPU 瓦片光栅器
     bool enable_occlusion_culling{true}; // 是否启用前端实心矩形遮挡剔除
@@ -4815,6 +4815,10 @@ public:
     // 标记当前节点排版已脏
     // 核心契约：当抵达重排边界 (Relayout Boundary) 时，严格阻断向上冒泡，不打扰上层祖先！
     virtual void mark_needs_layout() {
+        ++m_dirty_gen;
+        for (RenderNode* p = m_parent; p != nullptr; p = p->m_parent) {
+            ++p->m_dirty_gen;
+        }
         if (m_needs_layout) return;
         m_needs_layout = true;
 
@@ -4833,6 +4837,10 @@ public:
     // 标记当前节点视觉绘制已脏 (不引发重新布局排版)
     // RepaintBoundary 阻断机制：抵达重绘边界时停止标脏祖先 m_needs_paint，仅向上设置轻量级 m_child_needs_paint
     virtual void mark_needs_paint() {
+        ++m_dirty_gen;
+        for (RenderNode* p = m_parent; p != nullptr; p = p->m_parent) {
+            ++p->m_dirty_gen;
+        }
         if (m_needs_paint) return;
         m_needs_paint = true;
         if (m_is_repaint_boundary || m_parent == nullptr) {
@@ -4845,6 +4853,8 @@ public:
             m_parent->mark_needs_paint();
         }
     }
+
+    [[nodiscard]] uint64_t dirty_gen() const noexcept { return m_dirty_gen; }
 
     [[nodiscard]] bool needs_layout() const noexcept { return m_needs_layout; }
     [[nodiscard]] bool child_needs_layout() const noexcept { return m_child_needs_layout; }
@@ -4890,6 +4900,7 @@ protected:
     size_t m_child_count{0};
 
     mutable std::shared_ptr<bool> m_alive;
+    uint64_t m_dirty_gen{0};
 
     bool m_needs_layout{true};
     bool m_child_needs_layout{false};
@@ -45723,11 +45734,12 @@ enum class DataGridCellOverflow : uint8_t {
     Clip     = 1  // 列宽不足时直接硬裁剪
 };
 
-// 单元格富视觉元数据（任务管理器级热力图底色 + 单元格图标，如效率模式绿叶）
+// 单元格富视觉元数据（任务管理器级热力图底色 + 单元格图标，如效率模式绿叶 + 自定义文本色）
 struct DataGridCellMeta {
     float heat{-1.0f};                   ///< 热力图强度（< 0 = 无底色，0.0~1.0 按梯度绘制系统强调色热力底色）
     std::string icon_svg;                ///< 可选单元格内嵌 SVG 图标路径
     std::optional<Color> icon_tint;      ///< 可选图标自定义着色（未指定时默认跟随正文色）
+    std::optional<Color> text_color;     ///< 可选单元格文本自定义颜色（未指定时默认跟随正文色）
 };
 
 // 树形多列行描述符（TreeDataGrid / 任务管理器进程树行模型）
@@ -50235,10 +50247,13 @@ private:
     std::vector<std::pair<std::string, std::string>> m_search_map;
     std::chrono::steady_clock::time_point m_last_anim_time;
     float m_last_render_scale{1.0f};
+    bool m_has_painted_once{false};
     bool m_pane_slide_active{false};
     bool m_pane_slide_can_blit{false};
     float m_pane_slide_locked_w{0.0f};
     int32_t m_prev_content_left_px{-1};
+    uint64_t m_last_content_dirty_gen{0};
+    bool m_has_last_content_dirty_gen{false};
 };
 
 } // namespace ktui

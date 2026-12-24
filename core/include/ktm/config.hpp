@@ -43,6 +43,7 @@ struct AppConfig {
     bool cpu_show_logical_cores = false;
     bool cpu_show_kernel_times = false;
     bool show_virtual_network_adapters = true;
+    bool highlight_unsigned_processes = true;
     int gpu_view_mode = 0;
     std::string gpu_focus_engine = "3D";
     std::vector<uint32_t> perf_colors; // 性能曲线自定义颜色（RGB，最多 8 项；空表示默认色）

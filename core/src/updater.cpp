@@ -1012,9 +1012,9 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
     const bool use_mirror = (proxy_cfg.mirror_mode != UpdateMirrorMode::Direct) &&
                             !mirror_prefix_for(proxy_cfg).empty();
 
-    auto try_web_redirect = [&](bool via_mirror) -> bool {
-        const std::string req_url = via_mirror ? apply_mirror_url(latest_web_url, proxy_cfg) : latest_web_url;
-        HttpResponse r = http_get_text(req_url, proxy_cfg, false, nullptr, 0, cancel);
+    auto try_web_redirect = [&](bool via_mirror, const UpdateProxyConfig& cfg_override) -> bool {
+        const std::string req_url = via_mirror ? apply_mirror_url(latest_web_url, cfg_override) : latest_web_url;
+        HttpResponse r = http_get_text(req_url, cfg_override, false, nullptr, 0, cancel);
         if (!r.ok) {
             result.error_message = r.error;
             return false;
@@ -1085,17 +1085,29 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
     if (use_mirror) {
         // When mirror acceleration is configured, check via mirror redirect first (fast & reliable in CN),
         // then fall back to GitHub API / direct redirect.
-        fetched = try_web_redirect(true);
+        fetched = try_web_redirect(true, proxy_cfg);
         if (!fetched) {
             fetched = try_github_api();
         }
         if (!fetched) {
-            fetched = try_web_redirect(false);
+            fetched = try_web_redirect(false, proxy_cfg);
         }
     } else {
         fetched = try_github_api();
         if (!fetched) {
-            fetched = try_web_redirect(false);
+            fetched = try_web_redirect(false, proxy_cfg);
+        }
+    }
+    if (!fetched && !(cancel && cancel->load(std::memory_order_relaxed))) {
+        // Auto-fallback to built-in mirrors if configured source & direct GitHub both fail
+        for (UpdateMirrorMode m : {UpdateMirrorMode::GhProxy, UpdateMirrorMode::GhFast}) {
+            if (use_mirror && proxy_cfg.mirror_mode == m) continue;
+            UpdateProxyConfig mcfg = proxy_cfg;
+            mcfg.mirror_mode = m;
+            if (try_web_redirect(true, mcfg)) {
+                fetched = true;
+                break;
+            }
         }
     }
 
@@ -1122,8 +1134,9 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
     result.ok = true;
     result.error_message.clear();
     result.has_update = is_newer_version(result.release.tag_name, result.current_version);
-    if (result.has_update && result.release.release_notes.empty()) {
-        // Best-effort enrichment of release notes / asset size / SHA-256 when redirect fallback found a new tag
+    if (result.release.release_notes.empty()) {
+        // Best-effort enrichment of release notes / asset size / SHA-256 (even when already up to date,
+        // so the user can view historical release notes for the current/latest version).
         const bool was_mirror = result.used_mirror;
         if (!github_api_tried) {
             UpdateReleaseInfo saved = result.release;
@@ -1148,13 +1161,35 @@ UpdateCheckResult Updater::check_for_updates(const UpdateProxyConfig& proxy_cfg,
             }
         }
         // When GitHub API is rate-limited (HTTP 403 on shared proxy/VPN IPs), fall back to releases.atom
-        if (result.has_update && result.release.release_notes.empty()) {
+        if (result.release.release_notes.empty()) {
             bool got_notes = false;
             if (use_mirror) {
                 got_notes = try_atom_release_notes(true);
             }
             if (!got_notes) {
-                (void)try_atom_release_notes(false);
+                got_notes = try_atom_release_notes(false);
+            }
+            if (!got_notes && !use_mirror) {
+                // Auto-try built-in mirrors when direct releases.atom fetch fails
+                for (UpdateMirrorMode m : {UpdateMirrorMode::GhProxy, UpdateMirrorMode::GhFast}) {
+                    UpdateProxyConfig mcfg = proxy_cfg;
+                    mcfg.mirror_mode = m;
+                    const std::string req_url = apply_mirror_url(atom_feed_url, mcfg);
+                    HttpResponse r = http_get_text(
+                        req_url,
+                        mcfg,
+                        true,
+                        L"Accept: application/atom+xml, application/xml, text/xml",
+                        512 * 1024,
+                        cancel);
+                    if (r.ok && r.status_code >= 200 && r.status_code < 300 && !r.body.empty()) {
+                        std::string notes = extract_release_notes_from_atom(r.body, result.release.tag_name);
+                        if (!notes.empty()) {
+                            result.release.release_notes = std::move(notes);
+                            break;
+                        }
+                    }
+                }
             }
         }
         result.used_mirror = was_mirror;
@@ -1238,16 +1273,42 @@ UpdateDownloadResult Updater::download_release(const UpdateReleaseInfo& release,
     std::string expected_sha = to_lower_ascii(release.expected_sha256);
     const bool use_mirror = (proxy_cfg.mirror_mode != UpdateMirrorMode::Direct) &&
                             !mirror_prefix_for(proxy_cfg).empty();
-    if (expected_sha.empty() && !release.sha256_url.empty()) {
-        const std::string sums_url = use_mirror ? apply_mirror_url(release.sha256_url, proxy_cfg)
-                                                : release.sha256_url;
-        HttpResponse sr = http_get_text(sums_url, proxy_cfg, true, nullptr, 64 * 1024, cancel);
-        if ((!sr.ok || sr.status_code < 200 || sr.status_code >= 300) && use_mirror) {
-            sr = http_get_text(release.sha256_url, proxy_cfg, true, nullptr, 64 * 1024, cancel);
+    // Build ordered candidate URLs with automatic mirror fallback:
+    // - If a mirror is configured: configured mirror -> direct GitHub -> remaining built-in mirrors.
+    // - If direct mode is configured: direct GitHub -> built-in mirrors (GhProxy, GhFast).
+    auto build_fallback_candidates = [&](const std::string& github_url) -> std::vector<std::pair<std::string, bool>> {
+        std::vector<std::pair<std::string, bool>> list;
+        auto push_unique = [&](std::string u, bool mirrored) {
+            if (u.empty()) return;
+            for (const auto& item : list) {
+                if (item.first == u) return;
+            }
+            list.emplace_back(std::move(u), mirrored);
+        };
+        if (use_mirror) {
+            push_unique(apply_mirror_url(github_url, proxy_cfg), true);
+            push_unique(github_url, false);
+        } else {
+            push_unique(github_url, false);
         }
-        if (sr.ok && sr.status_code >= 200 && sr.status_code < 300) {
-            const std::string asset = release.asset_name.empty() ? kDefaultAssetName : release.asset_name;
-            expected_sha = parse_sha256_from_sums(sr.body, asset);
+        for (UpdateMirrorMode m : {UpdateMirrorMode::GhProxy, UpdateMirrorMode::GhFast}) {
+            UpdateProxyConfig mcfg = proxy_cfg;
+            mcfg.mirror_mode = m;
+            push_unique(apply_mirror_url(github_url, mcfg), true);
+        }
+        return list;
+    };
+
+    if (expected_sha.empty() && !release.sha256_url.empty()) {
+        for (const auto& [cand_url, is_mir] : build_fallback_candidates(release.sha256_url)) {
+            if (cancel && cancel->load(std::memory_order_relaxed)) break;
+            (void)is_mir;
+            HttpResponse sr = http_get_text(cand_url, proxy_cfg, true, nullptr, 64 * 1024, cancel);
+            if (sr.ok && sr.status_code >= 200 && sr.status_code < 300) {
+                const std::string asset = release.asset_name.empty() ? kDefaultAssetName : release.asset_name;
+                expected_sha = parse_sha256_from_sums(sr.body, asset);
+                if (!expected_sha.empty()) break;
+            }
         }
     }
 
@@ -1275,21 +1336,20 @@ UpdateDownloadResult Updater::download_release(const UpdateReleaseInfo& release,
         }
     }
 
-    // 3. Download binary (prefer mirror if configured, auto-fallback to direct GitHub URL)
+    // 3. Download binary with automatic mirror fallback
     std::string err;
     bool dl_ok = false;
-    if (use_mirror) {
-        const std::string mirrored = apply_mirror_url(release.download_url, proxy_cfg);
-        dl_ok = http_download_to_file(mirrored, part_wpath, proxy_cfg, release.asset_size, on_progress, cancel, &err);
-        if (dl_ok) {
-            res.used_mirror = true;
-        } else if (!(cancel && cancel->load(std::memory_order_relaxed))) {
-            err.clear();
-            dl_ok = http_download_to_file(release.download_url, part_wpath, proxy_cfg, release.asset_size, on_progress, cancel, &err);
-            res.used_mirror = false;
+    for (const auto& [cand_url, is_mir] : build_fallback_candidates(release.download_url)) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            err = KTMT("Download cancelled");
+            break;
         }
-    } else {
-        dl_ok = http_download_to_file(release.download_url, part_wpath, proxy_cfg, release.asset_size, on_progress, cancel, &err);
+        err.clear();
+        dl_ok = http_download_to_file(cand_url, part_wpath, proxy_cfg, release.asset_size, on_progress, cancel, &err);
+        if (dl_ok) {
+            res.used_mirror = is_mir;
+            break;
+        }
     }
 
     if (!dl_ok) {

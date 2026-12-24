@@ -7,6 +7,7 @@
 #include "ktm/performance_collector.hpp"
 #include "ktm/process_collector.hpp"
 #include "ktm/query.hpp"
+#include "ktm/signature_cache.hpp"
 #include "ktm/types.hpp"
 #include "ktm/updater.hpp"
 
@@ -346,6 +347,70 @@ static void test_process_grouping() {
     KTM_EXPECT_TRUE(tmp_grp != nullptr);
     if (tmp_grp) {
         KTM_EXPECT_NEAR(tmp_grp->cpu_percent, 0.0, 1e-6);
+    }
+}
+
+static void test_power_trend_and_gpu_engine_aggregation() {
+    KTM_EXPECT_NEAR(ProcessCollector::estimate_power_score(10.0, 5.0, 0.0), 14.0, 1e-6);
+    KTM_EXPECT_NEAR(ProcessCollector::estimate_power_score(0.0, 0.0, 10.0 * 1024.0 * 1024.0), 1.5, 1e-6);
+
+    ProcessCollector collector;
+    std::vector<ProcessInfo> procs(1);
+    procs[0].pid = 4242;
+    procs[0].create_time_100ns = 1234;
+    procs[0].cpu_percent = 5.0;
+    collector.update_power_trends(procs);
+    KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Stable);
+    KTM_EXPECT_EQ(procs[0].power_usage, PowerUsageLevel::Moderate);
+
+    procs[0].cpu_percent = 60.0;
+    collector.update_power_trends(procs);
+    KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Rising);
+    KTM_EXPECT_EQ(procs[0].power_usage, PowerUsageLevel::VeryHigh);
+
+    procs[0].cpu_percent = 0.0;
+    collector.update_power_trends(procs);
+    KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Falling);
+    KTM_EXPECT_EQ(procs[0].power_usage, PowerUsageLevel::VeryLow);
+
+    for (int i = 0; i < 30; ++i) {
+        collector.update_power_trends(procs);
+    }
+    KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Stable);
+
+    std::vector<ProcessInfo> members;
+    ProcessInfo parent;
+    parent.pid = 500;
+    parent.name = "app.exe";
+    parent.display_name = "App";
+    parent.create_time_100ns = 100;
+    parent.cpu_percent = 2.0;
+    parent.gpu_percent = 4.0;
+    parent.gpu_engine = "GPU 0 - 3D";
+    parent.power_usage_trend = PowerUsageTrend::Stable;
+    members.push_back(parent);
+
+    ProcessInfo child;
+    child.pid = 501;
+    child.parent_pid = 500;
+    child.name = "app.exe";
+    child.display_name = "App";
+    child.create_time_100ns = 200;
+    child.cpu_percent = 80.0;
+    child.gpu_percent = 35.0;
+    child.gpu_engine = "GPU 0 - Video Decode";
+    child.power_usage_trend = PowerUsageTrend::Rising;
+    members.push_back(child);
+
+    auto groups = ProcessCollector::build_process_groups(members);
+    const ProcessGroup* grp = nullptr;
+    for (const auto& g : groups) {
+        if (g.child_pids.size() == 2) grp = &g;
+    }
+    KTM_EXPECT_TRUE(grp != nullptr);
+    if (grp) {
+        KTM_EXPECT_TRUE(grp->gpu_engine == "GPU 0 - Video Decode");
+        KTM_EXPECT_EQ(grp->power_usage_trend, PowerUsageTrend::Rising);
     }
 }
 
@@ -836,11 +901,74 @@ static void test_disk_bus_label_and_perf_colors() {
     ::DeleteFileW(cfg_path_w);
 }
 
+static void test_binary_signature_inspection() {
+    // Empty and non-existent paths must return Unknown (never misclassified as Unsigned/Invalid)
+    KTM_EXPECT_EQ(BinarySignatureCache::inspect_file_sync(""), SignatureStatus::Unknown);
+    KTM_EXPECT_EQ(BinarySignatureCache::inspect_file_sync("C:\\non_existent_ktm_binary_12345.exe"), SignatureStatus::Unknown);
+
+    // Windows system binary (Catalog-signed) must pass real WinVerifyTrust verification as Signed
+    KTM_EXPECT_EQ(BinarySignatureCache::inspect_file_sync("C:\\Windows\\System32\\svchost.exe"), SignatureStatus::Signed);
+
+    // Current unit-test executable (locally built without Authenticode signature) must be Unsigned
+    wchar_t self_w[MAX_PATH]{};
+    KTM_EXPECT_TRUE(::GetModuleFileNameW(nullptr, self_w, MAX_PATH) > 0);
+    char self_u8[MAX_PATH * 3]{};
+    ::WideCharToMultiByte(CP_UTF8, 0, self_w, -1, self_u8, sizeof(self_u8), nullptr, nullptr);
+    KTM_EXPECT_EQ(BinarySignatureCache::inspect_file_sync(self_u8), SignatureStatus::Unsigned);
+
+    // Construct a copy of self with a forged/bogus WIN_CERTIFICATE security directory:
+    // must NOT be accepted as Signed, must be flagged as Invalid (red).
+    wchar_t tmp_dir[MAX_PATH]{};
+    KTM_EXPECT_TRUE(::GetTempPathW(MAX_PATH, tmp_dir) > 0);
+    wchar_t forged_w[MAX_PATH]{};
+    ::swprintf(forged_w, MAX_PATH, L"%sktm_forged_sig_%lu.exe", tmp_dir, ::GetCurrentProcessId());
+    if (::CopyFileW(self_w, forged_w, FALSE)) {
+        HANDLE hf = ::CreateFileW(forged_w, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        KTM_EXPECT_TRUE(hf != INVALID_HANDLE_VALUE);
+        if (hf != INVALID_HANDLE_VALUE) {
+            IMAGE_DOS_HEADER dos{};
+            DWORD rw = 0;
+            ::ReadFile(hf, &dos, sizeof(dos), &rw, nullptr);
+            LARGE_INTEGER end_pos{};
+            ::SetFilePointerEx(hf, LARGE_INTEGER{}, &end_pos, FILE_END);
+            // Append bogus WIN_CERTIFICATE blob (length=32, revision=0x0200, type=PKCS_SIGNED_DATA=2)
+            uint8_t fake_cert[32]{};
+            uint32_t clen = 32;
+            uint16_t crev = 0x0200;
+            uint16_t ctype = 0x0002;
+            std::memcpy(fake_cert + 0, &clen, 4);
+            std::memcpy(fake_cert + 4, &crev, 2);
+            std::memcpy(fake_cert + 6, &ctype, 2);
+            ::WriteFile(hf, fake_cert, sizeof(fake_cert), &rw, nullptr);
+
+            // Patch PE64 OptionalHeader DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY]
+            const LONG sec_dir_off = dos.e_lfanew + 4 + static_cast<LONG>(sizeof(IMAGE_FILE_HEADER)) +
+                                     static_cast<LONG>(offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory)) +
+                                     static_cast<LONG>(IMAGE_DIRECTORY_ENTRY_SECURITY * sizeof(IMAGE_DATA_DIRECTORY));
+            IMAGE_DATA_DIRECTORY dir{};
+            dir.VirtualAddress = static_cast<DWORD>(end_pos.QuadPart);
+            dir.Size = sizeof(fake_cert);
+            LARGE_INTEGER patch_pos{};
+            patch_pos.QuadPart = sec_dir_off;
+            ::SetFilePointerEx(hf, patch_pos, nullptr, FILE_BEGIN);
+            ::WriteFile(hf, &dir, sizeof(dir), &rw, nullptr);
+            ::CloseHandle(hf);
+
+            char forged_u8[MAX_PATH * 3]{};
+            ::WideCharToMultiByte(CP_UTF8, 0, forged_w, -1, forged_u8, sizeof(forged_u8), nullptr, nullptr);
+            KTM_EXPECT_EQ(BinarySignatureCache::inspect_file_sync(forged_u8), SignatureStatus::Invalid);
+        }
+        ::DeleteFileW(forged_w);
+    }
+}
+
 int main() {
     ktm::test::run_test("DiskBusLabelAndPerfColors", test_disk_bus_label_and_perf_colors);
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);
     ktm::test::run_test("ProcessGrouping", test_process_grouping);
+    ktm::test::run_test("PowerTrendAndGpuEngineAggregation", test_power_trend_and_gpu_engine_aggregation);
+    ktm::test::run_test("BinarySignatureInspection", test_binary_signature_inspection);
     ktm::test::run_test("SnapshotQuerySortAndSearch", test_snapshot_query_sort_and_search);
     ktm::test::run_test("AppConfigRoundTrip", test_app_config_roundtrip);
     ktm::test::run_test("AppHistoryAndUacApi", test_app_history_and_uac_api);

@@ -39,6 +39,7 @@ struct ProcessInfo {
     ProcessArchitecture arch = ProcessArchitecture::Unknown;
     IntegrityLevel integrity = IntegrityLevel::Unknown;
     PowerUsageLevel power_usage = PowerUsageLevel::VeryLow;
+    PowerUsageTrend power_usage_trend = PowerUsageTrend::Stable;
 
     bool has_visible_window = false;
     bool is_elevated = false;
@@ -105,7 +106,9 @@ struct ProcessGroup {
     double disk_bytes_per_sec = 0.0;
     double network_bytes_per_sec = 0.0;
     double gpu_percent = 0.0;
+    std::string gpu_engine;
     PowerUsageLevel power_usage = PowerUsageLevel::VeryLow;
+    PowerUsageTrend power_usage_trend = PowerUsageTrend::Stable;
     bool any_suspended = false;
     bool any_not_responding = false;
     bool any_efficiency_mode = false;

@@ -673,16 +673,13 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
             std::vector<ktui::DataGridRow> children;
             children.reserve(u_procs.size());
             for (const auto* p : u_procs) {
-                std::string st_str = p->is_efficiency_mode
-                                         ? KTMT("Efficiency mode")
-                                         : (p->status == ktm::ProcessStatus::Running ? "" : proc_status_label(p->status));
                 double pm_pct = (perf.memory.total_physical_bytes > 0)
                                     ? (static_cast<double>(p->private_working_set_bytes) * 100.0 /
                                        static_cast<double>(perf.memory.total_physical_bytes))
                                     : 0.0;
                 ktui::DataGridRow crow({
                     p->display_name,
-                    st_str,
+                    "",
                     fmt_percent(p->cpu_percent),
                     fmt_bytes(p->private_working_set_bytes),
                     fmt_rate_mb(p->disk_io_bytes_per_sec),
@@ -695,8 +692,8 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 crow.icon_svg("M0 0");
                 (*state.user_row_icons)[uid] = resolve_row_icon(state.engine.icon_cache(), p->image_path);
                 crow.cell_meta({
-                    ktui::DataGridCellMeta{},
-                    efficiency_status_cell_meta(p->is_efficiency_mode),
+                    unsigned_binary_name_cell_meta(state, p->image_path),
+                    process_status_cell_meta(p->status, p->is_efficiency_mode, false),
                     ktui::DataGridCellMeta{.heat = heat_from_percent(p->cpu_percent)},
                     ktui::DataGridCellMeta{.heat = heat_from_percent(pm_pct * 2.5)},
                     ktui::DataGridCellMeta{.heat = heat_from_percent(p->disk_io_bytes_per_sec / (1024.0 * 1024.0) * 4.0)},
@@ -806,22 +803,35 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                 const auto* proc = state.snapshot ? ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid) : nullptr;
                 std::string ppath = proc ? proc->image_path : "";
                 bool is_eff = proc ? proc->is_efficiency_mode : false;
+                bool is_suspended = (proc && proc->status == ktm::ProcessStatus::Suspended);
                 return {
                     ktui::MenuFlyoutItem(KTMT("End task"))
                         .svg(menu_icons::kEndTask)
                         .on_click([pid]() {
                             notify_status(KTMT("End task"), ktm::ProcessController::terminate_process(pid));
                         }),
+                    is_suspended
+                        ? ktui::MenuFlyoutItem(KTMT("Resume process"))
+                            .svg(menu_icons::kPlay)
+                            .on_click([pid]() {
+                                notify_status(KTMT("Resume process"), ktm::ProcessController::resume_process(pid));
+                            })
+                        : ktui::MenuFlyoutItem(KTMT("Suspend process"))
+                            .svg(menu_icons::kPause)
+                            .on_click([pid]() {
+                                notify_status(KTMT("Suspend process"), ktm::ProcessController::suspend_process(pid));
+                            }),
+                    make_proc_efficiency_item(pid, is_eff),
                     ktui::MenuFlyoutItem::separator(),
                     ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                         .svg(menu_icons::kInspector)
                         .on_click([&state, pid]() {
                             show_process_inspector_dialog(state, pid);
                         }),
-                    make_proc_efficiency_item(pid, is_eff),
-                    make_proc_go_to_details_item(state, pid),
                     ktui::MenuFlyoutItem::separator(),
+                    make_proc_go_to_details_item(state, pid),
                     make_proc_open_location_item(ppath),
+                    ktui::MenuFlyoutItem::separator(),
                     make_proc_properties_item(ppath)
                 };
             })
@@ -1064,41 +1074,64 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
                         run_file_lock_check(state, p);
                     })
             },
-            ktui::Button(KTMT("Browse..."))
-                .variant(ktui::ButtonVariant::Standard)
-                .svg_path(menu_icons::kFolderOpen)
-                .image_size(14.0f)
-                .on_click([&state]() {
-                    ktui::FileDialogOptions opt;
-                    opt.title = KTMT("Select a file to check for locking processes");
-                    opt.filters = {{KTMT("All files (*.*)"), "*.*"}};
-                    opt.allow_in_use_files = true;
-                    if (state.window && state.window->platform_window()) {
-                        opt.owner_window_handle = state.window->platform_window()->get_native_handle();
-                    }
-                    ktui::FileDialog::open_file(opt, [&state](const ktui::FileDialogResult& res) {
-                        if (!res.accepted) return;
-                        const std::string path = res.first_path();
-                        if (!path.empty()) {
-                            run_file_lock_check(state, path);
+            ktui::Tooltip(
+                KTMT("Browse..."),
+                ktui::Button("")
+                    .variant(ktui::ButtonVariant::Standard)
+                    .size(ktui::ButtonSize::Compact)
+                    .svg_path(menu_icons::kFolderOpen)
+                    .image_size(14.0f)
+                    .height(30.0f)
+                    .padding(ktui::EdgeInsets(0.0f, 8.0f))
+                    .corner_radius(6.0f)
+                    .on_click([&state]() {
+                        ktui::FileDialogOptions opt;
+                        opt.title = KTMT("Select a file to check for locking processes");
+                        opt.filters = {{KTMT("All files (*.*)"), "*.*"}};
+                        opt.allow_in_use_files = true;
+                        if (state.window && state.window->platform_window()) {
+                            opt.owner_window_handle = state.window->platform_window()->get_native_handle();
                         }
-                    });
-                }),
-            ktui::Button(KTMT("Check now"))
-                .variant(ktui::ButtonVariant::Accent)
-                .svg_path(menu_icons::kSearch)
-                .image_size(14.0f)
-                .on_click([&state]() {
-                    run_file_lock_check(state, state.file_lock_path.get());
-                }),
-            ktui::Button(KTMT("Clear"))
-                .variant(ktui::ButtonVariant::Subtle)
-                .on_click([&state]() {
-                    run_file_lock_check(state, "");
-                })
+                        ktui::FileDialog::open_file(opt, [&state](const ktui::FileDialogResult& res) {
+                            if (!res.accepted) return;
+                            const std::string path = res.first_path();
+                            if (!path.empty()) {
+                                run_file_lock_check(state, path);
+                            }
+                        });
+                    })
+            ),
+            ktui::Tooltip(
+                KTMT("Check now"),
+                ktui::Button("")
+                    .variant(ktui::ButtonVariant::Accent)
+                    .size(ktui::ButtonSize::Compact)
+                    .svg_path(menu_icons::kSearch)
+                    .image_size(14.0f)
+                    .height(30.0f)
+                    .padding(ktui::EdgeInsets(0.0f, 8.0f))
+                    .corner_radius(6.0f)
+                    .on_click([&state]() {
+                        run_file_lock_check(state, state.file_lock_path.get());
+                    })
+            ),
+            ktui::Tooltip(
+                KTMT("Clear"),
+                ktui::Button("")
+                    .variant(ktui::ButtonVariant::Subtle)
+                    .size(ktui::ButtonSize::Compact)
+                    .svg_path(menu_icons::kTrash)
+                    .image_size(14.0f)
+                    .height(30.0f)
+                    .padding(ktui::EdgeInsets(0.0f, 8.0f))
+                    .corner_radius(6.0f)
+                    .on_click([&state]() {
+                        run_file_lock_check(state, "");
+                    })
+            )
         }
         .align_items(ktui::AlignItems::Center)
-        .spacing(8.0f),
+        .spacing(6.0f),
 
         ktui::HStack {
             ktui::Expanded {
@@ -1109,34 +1142,52 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
                         t.set_text(s);
                     })
             },
-            ktui::Button(KTMT("Process details"))
-                .variant(ktui::ButtonVariant::Subtle)
-                .disabled(state.selected_file_lock_pid.get() == 0)
-                .bind(state.selected_file_lock_pid, [](ktui::RenderButton& b, uint32_t pid) {
-                    b.set_disabled(pid == 0);
-                })
-                .on_click([&state]() {
-                    const uint32_t pid = state.selected_file_lock_pid.get();
-                    if (pid != 0) show_process_inspector_dialog(state, pid);
-                }),
-            ktui::Button(KTMT("End locking process"))
-                .variant(ktui::ButtonVariant::Standard)
-                .disabled(state.selected_file_lock_pid.get() == 0)
-                .bind(state.selected_file_lock_pid, [](ktui::RenderButton& b, uint32_t pid) {
-                    b.set_disabled(pid == 0);
-                })
-                .on_click([&state]() {
-                    const uint32_t pid = state.selected_file_lock_pid.get();
-                    if (pid == 0) return;
-                    auto st = ktm::ProcessController::terminate_process(pid);
-                    notify_status(KTMT("End locking process"), st);
-                    if (st.ok() && !state.file_lock_path.get().empty()) {
-                        run_file_lock_check(state, state.file_lock_path.get());
-                    }
-                })
+            ktui::Tooltip(
+                KTMT("Process details"),
+                ktui::Button("")
+                    .variant(ktui::ButtonVariant::Subtle)
+                    .size(ktui::ButtonSize::Compact)
+                    .svg_path(menu_icons::kInspector)
+                    .image_size(14.0f)
+                    .height(30.0f)
+                    .padding(ktui::EdgeInsets(0.0f, 8.0f))
+                    .corner_radius(6.0f)
+                    .disabled(state.selected_file_lock_pid.get() == 0)
+                    .bind(state.selected_file_lock_pid, [](ktui::RenderButton& b, uint32_t pid) {
+                        b.set_disabled(pid == 0);
+                    })
+                    .on_click([&state]() {
+                        const uint32_t pid = state.selected_file_lock_pid.get();
+                        if (pid != 0) show_process_inspector_dialog(state, pid);
+                    })
+            ),
+            ktui::Tooltip(
+                KTMT("End locking process"),
+                ktui::Button("")
+                    .variant(ktui::ButtonVariant::Standard)
+                    .size(ktui::ButtonSize::Compact)
+                    .svg_path(menu_icons::kEndTask)
+                    .image_size(14.0f)
+                    .height(30.0f)
+                    .padding(ktui::EdgeInsets(0.0f, 8.0f))
+                    .corner_radius(6.0f)
+                    .disabled(state.selected_file_lock_pid.get() == 0)
+                    .bind(state.selected_file_lock_pid, [](ktui::RenderButton& b, uint32_t pid) {
+                        b.set_disabled(pid == 0);
+                    })
+                    .on_click([&state]() {
+                        const uint32_t pid = state.selected_file_lock_pid.get();
+                        if (pid == 0) return;
+                        auto st = ktm::ProcessController::terminate_process(pid);
+                        notify_status(KTMT("End locking process"), st);
+                        if (st.ok() && !state.file_lock_path.get().empty()) {
+                            run_file_lock_check(state, state.file_lock_path.get());
+                        }
+                    })
+            )
         }
         .align_items(ktui::AlignItems::Center)
-        .spacing(8.0f)
+        .spacing(6.0f)
     }
     .align_items(ktui::AlignItems::Stretch)
     .spacing(10.0f);
@@ -1488,27 +1539,80 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                     state.rebuild_ui();
                 }
             }));
+        ktui::WidgetPtr backdrop_card;
+        if (hw_active) {
+            backdrop_card = make_combo_card(
+                "Window backdrop", "Adjust Windows 11 native Mica and solid background effects",
+                {ktui::ComboBoxItem(KTMT("Mica")), ktui::ComboBoxItem(KTMT("Mica Alt")), ktui::ComboBoxItem(KTMT("Acrylic")), ktui::ComboBoxItem(KTMT("Solid color"))},
+                state.backdrop_idx,
+                [&state](int idx) {
+                    static constexpr ktui::WindowBackdrop kMap[] = {
+                        ktui::WindowBackdrop::Mica, ktui::WindowBackdrop::MicaAlt,
+                        ktui::WindowBackdrop::Acrylic, ktui::WindowBackdrop::None
+                    };
+                    if (state.window && idx >= 0 && idx < 4) state.window->set_backdrop(kMap[idx]);
+                });
+        } else {
+            // CPU software rendering mode: omit Acrylic option (indices: 0=Mica, 1=MicaAlt, 2=Solid color -> backdrop_idx 3)
+            const auto to_cpu_idx = [](int bd) -> int {
+                if (bd == 1) return 1;
+                if (bd == 3) return 2;
+                return 0;
+            };
+            const auto from_cpu_idx = [](int idx) -> int {
+                if (idx == 1) return 1;
+                if (idx == 2) return 3;
+                return 0;
+            };
+            backdrop_card = ktui::SettingsCard(KTMT("Window backdrop"))
+                .description(KTMT("Adjust Windows 11 native Mica and solid background effects"))
+                .child(
+                    ktui::ComboBox({
+                        ktui::ComboBoxItem(KTMT("Mica")),
+                        ktui::ComboBoxItem(KTMT("Mica Alt")),
+                        ktui::ComboBoxItem(KTMT("Solid color")),
+                    })
+                    .selected_index(to_cpu_idx(state.backdrop_idx.get()))
+                    .width(kSettingsControlWidth)
+                    .on_change([&state, from_cpu_idx](int idx, const std::string&) {
+                        const int bd = from_cpu_idx(idx);
+                        state.backdrop_idx.set(bd);
+                        static constexpr ktui::WindowBackdrop kMap[] = {
+                            ktui::WindowBackdrop::Mica, ktui::WindowBackdrop::MicaAlt,
+                            ktui::WindowBackdrop::Acrylic, ktui::WindowBackdrop::None
+                        };
+                        if (state.window && bd >= 0 && bd < 4) state.window->set_backdrop(kMap[bd]);
+                        save_ui_config(state);
+                    })
+                    .bind(state.backdrop_idx, [to_cpu_idx](ktui::RenderComboBox& cb, int bd) {
+                        cb.set_selected_index(to_cpu_idx(bd));
+                    })
+                );
+        }
         cards.push_back(
             ktui::SettingsExpander(KTMT("Theme & backdrop"))
                 .description(KTMT("Customize application theme and Windows 11 backdrop material"))
                 .expanded(true)
                 .items({
-                    make_combo_card(
-                        "App theme", "Choose follow system, light, or dark Fluent 2 theme",
-                        {ktui::ComboBoxItem(KTMT("Follow system")), ktui::ComboBoxItem(KTMT("Light")), ktui::ComboBoxItem(KTMT("Dark"))},
-                        state.theme_mode,
-                        [&state](int idx) { apply_theme_mode(state, idx); }),
-                    make_combo_card(
-                        "Window backdrop", "Adjust Windows 11 native Mica and solid background effects",
-                        {ktui::ComboBoxItem(KTMT("Mica")), ktui::ComboBoxItem(KTMT("Mica Alt")), ktui::ComboBoxItem(KTMT("Acrylic")), ktui::ComboBoxItem(KTMT("Solid color"))},
-                        state.backdrop_idx,
-                        [&state](int idx) {
-                            static constexpr ktui::WindowBackdrop kMap[] = {
-                                ktui::WindowBackdrop::Mica, ktui::WindowBackdrop::MicaAlt,
-                                ktui::WindowBackdrop::Acrylic, ktui::WindowBackdrop::None
-                            };
-                            if (state.window && idx >= 0 && idx < 4) state.window->set_backdrop(kMap[idx]);
-                        })
+                    ktui::SettingsCard(KTMT("App theme"))
+                        .description(KTMT("Choose follow system, light, or dark Fluent 2 theme"))
+                        .child(
+                            ktui::SegmentedControl({
+                                ktui::SegmentedItem(KTMT("Follow system")),
+                                ktui::SegmentedItem(KTMT("Light")),
+                                ktui::SegmentedItem(KTMT("Dark")),
+                            })
+                            .selected_index(std::clamp(state.theme_mode.get(), 0, 2))
+                            .width(kSettingsControlWidth)
+                            .on_change([&state](int idx) {
+                                apply_theme_mode(state, idx);
+                                save_ui_config(state);
+                            })
+                            .bind(state.theme_mode, [](ktui::RenderSegmentedControl& sc, int mode) {
+                                sc.set_selected_index(std::clamp(mode, 0, 2));
+                            })
+                        ),
+                    std::move(backdrop_card)
                 })
         );
         {
@@ -1804,6 +1908,13 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 state.rev.set(state.rev.get() + 1);
             }));
         cards.push_back(make_toggle_card(
+            "Highlight unsigned or invalid binaries",
+            "Show unsigned processes in yellow and binaries with invalid or forged signatures in red",
+            state.highlight_unsigned_processes,
+            [&state](bool) {
+                state.rev.set(state.rev.get() + 1);
+            }));
+        cards.push_back(make_toggle_card(
             "Always on top", "Keep the Task Manager window above other windows",
             state.always_on_top,
             [&state](bool on) {
@@ -2043,7 +2154,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
             })
         );
 
-        // Release notes card shown when a new version is available, downloading, or ready to install
+        // Release notes card shown whenever release info is available (including when already up to date)
         cards.push_back(
             ktui::Visibility {
                 ktui::SettingsExpander(KTMT("Release notes"))
@@ -2064,9 +2175,10 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .padding(12.0f, 10.0f)
                     })
             }
-            .visible(state.update_stage.get() == 3 || state.update_stage.get() == 4 || state.update_stage.get() == 5)
+            .visible(state.update_stage.get() == 2 || state.update_stage.get() == 3 ||
+                     state.update_stage.get() == 4 || state.update_stage.get() == 5)
             .bind(state.update_stage, [](ktui::RenderVisibility& v, int stage) {
-                v.set_visible(stage == 3 || stage == 4 || stage == 5);
+                v.set_visible(stage == 2 || stage == 3 || stage == 4 || stage == 5);
             })
         );
 

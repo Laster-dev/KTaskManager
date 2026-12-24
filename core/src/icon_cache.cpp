@@ -542,6 +542,8 @@ struct IconCache::Impl {
     RgbaImagePtr service_host_large;
     RgbaImagePtr service_small;
     RgbaImagePtr service_large;
+    RgbaImagePtr uac_shield_small;
+    RgbaImagePtr uac_shield_large;
 
     // Background icon extraction queue (guarded by async_mutex, independent of the cache mutex)
     std::mutex async_mutex;
@@ -599,6 +601,33 @@ struct IconCache::Impl {
             slot = load_system_dll_icon(L"filemgmt.dll", 236, dim);
             if (!slot) {
                 slot = get_service_host_locked(large_icon);
+            }
+        }
+        return slot;
+    }
+
+    RgbaImagePtr get_uac_shield_locked(bool large_icon) {
+        auto& slot = large_icon ? uac_shield_large : uac_shield_small;
+        if (!slot) {
+            const int dim = large_icon
+                ? std::max(32, ::GetSystemMetrics(SM_CXICON))
+                : std::max(16, ::GetSystemMetrics(SM_CXSMICON));
+            SHSTOCKICONINFO sii{};
+            sii.cbSize = sizeof(sii);
+            const UINT flags = SHGSI_ICON | (large_icon ? SHGSI_LARGEICON : SHGSI_SMALLICON);
+            if (SUCCEEDED(::SHGetStockIconInfo(SIID_SHIELD, flags, &sii)) && sii.hIcon) {
+                slot = hicon_to_rgba(sii.hIcon, dim);
+                ::DestroyIcon(sii.hIcon);
+            }
+            if (!slot) {
+                slot = load_system_dll_icon(L"imageres.dll", 78, dim);
+            }
+            if (!slot) {
+                HICON h = static_cast<HICON>(::LoadImageW(
+                    nullptr, IDI_SHIELD, IMAGE_ICON, dim, dim, LR_SHARED));
+                if (h) {
+                    slot = hicon_to_rgba(h, dim);
+                }
             }
         }
         return slot;
@@ -1028,6 +1057,11 @@ RgbaImagePtr IconCache::service_host_icon(bool large_icon) {
 RgbaImagePtr IconCache::service_icon(bool large_icon) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->get_service_locked(large_icon);
+}
+
+RgbaImagePtr IconCache::uac_shield_icon(bool large_icon) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->get_uac_shield_locked(large_icon);
 }
 
 void IconCache::clear() {

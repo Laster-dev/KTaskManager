@@ -592,7 +592,11 @@ int main(int argc, char** argv) {
         ktui::WindowBackdrop::Acrylic,
         ktui::WindowBackdrop::None
     };
-    const int bd_idx = std::clamp(state->backdrop_idx.get(), 0, 3);
+    int bd_idx = std::clamp(state->backdrop_idx.get(), 0, 3);
+    if (!win->is_hardware_accelerated() && bd_idx == 2) {
+        // CPU software rendering mode does not use Acrylic backdrop
+        bd_idx = 0;
+    }
     win->set_backdrop(kBackdropMap[bd_idx]);
     if (state->always_on_top.get()) {
         win->set_always_on_top(true);

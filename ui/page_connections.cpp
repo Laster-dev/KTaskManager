@@ -99,6 +99,10 @@ ktui::WidgetPtr build_connections_page(UiAppState& state) {
             });
             r.id(std::move(rid));
             r.icon_svg("M0 0");
+            auto sig_meta = unsigned_binary_name_cell_meta(state, c->process_image_path);
+            if (sig_meta.text_color) {
+                r.cell_meta({std::move(sig_meta)});
+            }
             rows.push_back(std::move(r));
         }
 
