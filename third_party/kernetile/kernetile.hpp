@@ -10393,16 +10393,17 @@ public:
         return instance;
     }
 
-    // 真实帧开始采样 (在 Window::render_frame 顶部调用一次)
-    void begin_frame() noexcept {
+    // 真实帧开始采样 (在 Application::run / Window::render_frame 顶部调用一次)
+    void begin_frame(float nominal_dt_sec = 0.0f) noexcept {
         if (m_virtual_mode) return;
         auto now = std::chrono::steady_clock::now();
+        const float fallback_dt = (nominal_dt_sec > 0.001f) ? nominal_dt_sec : (1.0f / 60.0f);
         if (!m_started) {
             m_origin = now;
             m_last = now;
             m_started = true;
             m_time_sec = 0.0;
-            m_dt_sec = 1.0f / 60.0f;
+            m_dt_sec = fallback_dt;
             m_frame_index = 1;
             return;
         }
@@ -10410,7 +10411,14 @@ public:
         float dt = static_cast<float>(std::chrono::duration<double>(now - m_last).count());
         m_last = now;
         m_time_sec = elapsed;
-        m_dt_sec = std::clamp(dt, 0.0f, 0.1f);
+        // 空闲唤醒时本帧为新动效起点而非掉帧，步长回落至单帧名义时长，
+        // 避免 100~180ms 控件微动效在首帧被过大的 dt 直接跳完。
+        const float idle_threshold = std::max(0.05f, fallback_dt * 3.0f);
+        if (dt > idle_threshold) {
+            m_dt_sec = fallback_dt;
+        } else {
+            m_dt_sec = std::clamp(dt, 0.0f, 0.0334f);
+        }
         ++m_frame_index;
     }
 
