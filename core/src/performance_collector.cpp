@@ -2228,7 +2228,10 @@ struct PerformanceCollector::Impl {
                                     static_cast<double>(cur - prev_it->second) * 100.0 / static_cast<double>(dt_100ns),
                                     0.0, 100.0);
                                 if (pct > 0.0) {
-                                    pid_eng_sums[pid][node.engine_name] += pct;
+                                    // Task Manager format: "GPU 0 - 3D" / "NPU 0 - ..."
+                                    const char* dev_prefix = g.state.is_npu ? "NPU " : "GPU ";
+                                    pid_eng_sums[pid][std::string(dev_prefix) + std::to_string(g.state.index) +
+                                                       " - " + node.engine_name] += pct;
                                 }
                             }
                         }
