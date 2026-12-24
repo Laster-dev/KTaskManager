@@ -77623,6 +77623,7 @@ void apply_frameless_dwm_chrome(HWND hwnd, bool maximized, bool dark_mode_enable
         constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
         constexpr DWORD kDwmwaWindowCornerPreference = 33;
         constexpr DWORD kDwmwaBorderColor = 34;
+        constexpr DWORD kDwmwaCaptionColor = 35;
         constexpr DWORD kDwmwcpDoNotRound = 1;
         constexpr DWORD kDwmwcpRound = 2;
         constexpr COLORREF kDwmwaColorNone = 0xFFFFFFFE;
@@ -77631,6 +77632,10 @@ void apply_frameless_dwm_chrome(HWND hwnd, bool maximized, bool dark_mode_enable
         DWORD pref = maximized ? kDwmwcpDoNotRound : kDwmwcpRound;
         set_attr(hwnd, kDwmwaWindowCornerPreference, &pref, sizeof(pref));
         set_attr(hwnd, kDwmwaBorderColor, &kDwmwaColorNone, sizeof(kDwmwaColorNone));
+        // 阻止「在标题栏和窗口边框上显示强调色」(ColorPrevalence=1) 时用系统强调色染标题栏：
+        // 自绘标题栏前景色按主题硬编码（浅色主题为深色），若 DWM 叠加亮强调色会导致文字/搜索框/窗口按钮对比度不足。
+        // 显式设为 DWMWA_COLOR_NONE 让标题栏透出 Mica/主题底色，与原生 Win11 任务管理器一致。
+        set_attr(hwnd, kDwmwaCaptionColor, &kDwmwaColorNone, sizeof(kDwmwaColorNone));
     }
     if (auto extend_fn = reinterpret_cast<DwmExtendFrameFn>(GetProcAddress(dwm, "DwmExtendFrameIntoClientArea"))) {
         // 对齐 CUI.Core Window::UpdateDwmChrome():
