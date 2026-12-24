@@ -42,19 +42,6 @@ const char* service_state_str(ServiceState st) noexcept {
     }
 }
 
-const char* media_type_str(DiskMediaType t) noexcept {
-    switch (t) {
-        case DiskMediaType::NVMe: return "SSD (NVMe)";
-        case DiskMediaType::SSD: return "SSD";
-        case DiskMediaType::HDD: return "HDD";
-        case DiskMediaType::Removable: return "Removable";
-        case DiskMediaType::RemovableUSB: return "Removable (USB)";
-        case DiskMediaType::RemovableSD: return "Removable (SD)";
-        case DiskMediaType::RemovableMMC: return "Removable (MMC)";
-        case DiskMediaType::Virtual: return "Virtual";
-        default: return "Unknown";
-    }
-}
 
 void print_summary(const SystemSnapshot& s) {
     const auto& cpu = s.performance.cpu;
@@ -106,8 +93,8 @@ void print_performance(const SystemSnapshot& s) {
                 format_bytes(perf.cpu.l3_cache_bytes).c_str());
 
     for (const auto& d : perf.disks) {
-        std::printf("Disk: %-18s | %-28.28s | %-8s | %10s | PF:%s | Active %5.1f%% | R:%s/s W:%s/s\n",
-                    d.name.c_str(), d.model.c_str(), media_type_str(d.media_type),
+        std::printf("Disk: %-18s | %-28.28s | %-15s | %10s | PF:%s | Active %5.1f%% | R:%s/s W:%s/s\n",
+                    d.name.c_str(), d.model.c_str(), disk_media_bus_label(d).c_str(),
                     format_bytes(d.capacity_bytes).c_str(), d.has_page_file ? "Y" : "N",
                     d.active_time_percent,
                     format_bytes(static_cast<uint64_t>(d.read_bytes_per_sec)).c_str(),

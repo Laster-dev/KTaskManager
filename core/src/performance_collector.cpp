@@ -8,6 +8,8 @@
 #include <cstring>
 #include <intrin.h>
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -829,32 +831,44 @@ void query_physical_disk_hardware(uint32_t disk_index, DiskPerformance& disk,
                 disk.model = std::move(vendor);
             }
         }
+        disk.bus_type = static_cast<uint8_t>(desc->BusType);
         const bool is_removable = (desc->RemovableMedia != 0) || has_removable_vol;
+        // 总线类型优先级高于 RMB 可移动标志：许多 U 盘 / 移动硬盘盒 RMB=0（不可弹出），
+        // 旧逻辑要求 BusTypeUsb && is_removable 才认 USB，导致这类 U 盘退化为普通 SSD/HDD。
         if (desc->BusType == BusTypeSd) {
             disk.media_type = DiskMediaType::RemovableSD;
         } else if (desc->BusType == BusTypeMmc) {
             disk.media_type = DiskMediaType::RemovableMMC;
-        } else if (desc->BusType == BusTypeUsb && is_removable) {
-            disk.media_type = DiskMediaType::RemovableUSB;
+        } else if (desc->BusType == BusTypeNvme || desc->BusType == BusTypeNvmeof) {
+            disk.media_type = DiskMediaType::NVMe;
+        } else if (desc->BusType == BusTypeVirtual || desc->BusType == BusTypeFileBackedVirtual ||
+                   desc->BusType == BusTypeSpaces) {
+            disk.media_type = DiskMediaType::Virtual;
+        } else if (desc->BusType == BusTypeUsb) {
+            disk.media_type = DiskMediaType::RemovableUSB; // 下方再用寻道特性识别 USB 机械硬盘
         } else if (is_removable) {
             disk.media_type = DiskMediaType::Removable;
-        } else if (desc->BusType == BusTypeNvme) {
-            disk.media_type = DiskMediaType::NVMe;
-        } else if (desc->BusType == BusTypeVirtual || desc->BusType == BusTypeFileBackedVirtual) {
-            disk.media_type = DiskMediaType::Virtual;
         }
     } else if (has_removable_vol) {
         disk.media_type = DiskMediaType::Removable;
     }
 
-    if (disk.media_type == DiskMediaType::Unknown) {
+    // SATA/ATA/SCSI/SAS 及非可移动 USB 统一用寻道惩罚区分 HDD 与 SSD
+    const bool need_seek_probe = (disk.media_type == DiskMediaType::Unknown) ||
+                                 (disk.media_type == DiskMediaType::RemovableUSB);
+    if (need_seek_probe) {
         STORAGE_PROPERTY_QUERY seek_q{};
         seek_q.PropertyId = StorageDeviceSeekPenaltyProperty;
         seek_q.QueryType = PropertyStandardQuery;
         DEVICE_SEEK_PENALTY_DESCRIPTOR seek_desc{};
         if (::DeviceIoControl(h.get(), IOCTL_STORAGE_QUERY_PROPERTY, &seek_q, sizeof(seek_q),
-                              &seek_desc, sizeof(seek_desc), &bytes, nullptr)) {
-            disk.media_type = seek_desc.IncursSeekPenalty ? DiskMediaType::HDD : DiskMediaType::SSD;
+                              &seek_desc, sizeof(seek_desc), &bytes, nullptr) &&
+            bytes >= sizeof(DEVICE_SEEK_PENALTY_DESCRIPTOR)) {
+            if (seek_desc.IncursSeekPenalty) {
+                disk.media_type = DiskMediaType::HDD;
+            } else if (disk.media_type != DiskMediaType::RemovableUSB) {
+                disk.media_type = DiskMediaType::SSD;
+            }
         }
     }
 
@@ -1502,44 +1516,91 @@ struct PerformanceCollector::Impl {
         }
     }
 
-    void init_disks() {
-        auto letters_map = map_drive_letters_by_disk();
-        auto friendly_names = query_disk_friendly_names();
-        int consecutive_misses = 0;
-        for (uint32_t disk_idx = 0; disk_idx < 16 && consecutive_misses < 4; ++disk_idx) {
+    // 探测单个物理磁盘；handle 参数为已打开的 \\.\PhysicalDriveN 句柄（所有权仍归调用方）
+    std::optional<CachedDisk> probe_disk(uint32_t disk_idx, HANDLE h,
+                                         const std::map<uint32_t, DiskVolumeInfo>& letters_map,
+                                         const std::unordered_map<uint32_t, std::string>& friendly_names) {
+        if (h == INVALID_HANDLE_VALUE) return std::nullopt;
+        CachedDisk cd;
+        cd.state.index = disk_idx;
+        bool has_removable_vol = false;
+        auto lit = letters_map.find(disk_idx);
+        if (lit != letters_map.end()) {
+            cd.state.drive_letters = lit->second.letters;
+            has_removable_vol = lit->second.has_removable;
+        }
+        cd.state.name = "Disk " + std::to_string(disk_idx) +
+                        (cd.state.drive_letters.empty() ? "" : " (" + cd.state.drive_letters + ")");
+        cd.state.is_system_disk = (cd.state.drive_letters.find("C:") != std::string::npos);
+        auto fn_it = friendly_names.find(disk_idx);
+        query_physical_disk_hardware(disk_idx, cd.state, pagefile_drives, has_removable_vol,
+                                     (fn_it != friendly_names.end()) ? fn_it->second : std::string{});
+
+        DISK_PERFORMANCE dp{};
+        DWORD br = 0;
+        if (::DeviceIoControl(h, IOCTL_DISK_PERFORMANCE, nullptr, 0, &dp, sizeof(dp), &br, nullptr)) {
+            cd.prev_perf = dp;
+            cd.has_prev = true;
+        }
+        return cd;
+    }
+
+    static std::vector<uint32_t> enumerate_present_disk_indices() {
+        std::vector<uint32_t> present;
+        for (uint32_t disk_idx = 0; disk_idx < 32; ++disk_idx) {
             wchar_t path[64]{};
             std::swprintf(path, 64, L"\\\\.\\PhysicalDrive%u", disk_idx);
             HANDLE h = ::CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-            if (h == INVALID_HANDLE_VALUE) {
-                ++consecutive_misses;
-                continue;
+            if (h != INVALID_HANDLE_VALUE) {
+                present.push_back(disk_idx);
+                ::CloseHandle(h);
             }
-            consecutive_misses = 0;
+        }
+        return present;
+    }
 
-            CachedDisk cd;
-            cd.state.index = disk_idx;
-            bool has_removable_vol = false;
-            auto lit = letters_map.find(disk_idx);
-            if (lit != letters_map.end()) {
-                cd.state.drive_letters = lit->second.letters;
-                has_removable_vol = lit->second.has_removable;
-            }
-            cd.state.name = "Disk " + std::to_string(disk_idx) +
-                            (cd.state.drive_letters.empty() ? "" : " (" + cd.state.drive_letters + ")");
-            cd.state.is_system_disk = (cd.state.drive_letters.find("C:") != std::string::npos);
-            auto fn_it = friendly_names.find(disk_idx);
-            query_physical_disk_hardware(disk_idx, cd.state, pagefile_drives, has_removable_vol,
-                                         (fn_it != friendly_names.end()) ? fn_it->second : std::string{});
-
-            DISK_PERFORMANCE dp{};
-            DWORD br = 0;
-            if (::DeviceIoControl(h, IOCTL_DISK_PERFORMANCE, nullptr, 0, &dp, sizeof(dp), &br, nullptr)) {
-                cd.prev_perf = dp;
-                cd.has_prev = true;
-            }
+    void init_disks() {
+        const auto present = enumerate_present_disk_indices();
+        auto letters_map = map_drive_letters_by_disk();
+        auto friendly_names = query_disk_friendly_names();
+        for (uint32_t disk_idx : present) {
+            wchar_t path[64]{};
+            std::swprintf(path, 64, L"\\\\.\\PhysicalDrive%u", disk_idx);
+            HANDLE h = ::CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            auto cd = probe_disk(disk_idx, h, letters_map, friendly_names);
             ::CloseHandle(h);
+            if (cd) disk_states.emplace(disk_idx, std::move(*cd));
+        }
+    }
 
-            disk_states.emplace(disk_idx, std::move(cd));
+    // U 盘等外接存储热插拔：仅在物理磁盘编号集合变化时才重算盘符/友好名并增量增删
+    void refresh_disk_hotplug() {
+        if (!hw_ready.load(std::memory_order_acquire)) return;
+        const auto present_vec = enumerate_present_disk_indices();
+        const std::set<uint32_t> present(present_vec.begin(), present_vec.end());
+        std::set<uint32_t> cached;
+        for (const auto& [idx, cd] : disk_states) cached.insert(idx);
+        if (present == cached) return;
+
+        auto letters_map = map_drive_letters_by_disk();
+        auto friendly_names = query_disk_friendly_names();
+        for (auto it = disk_states.begin(); it != disk_states.end(); ) {
+            if (present.find(it->first) == present.end()) {
+                it = disk_states.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (uint32_t disk_idx : present_vec) {
+            if (disk_states.find(disk_idx) != disk_states.end()) continue;
+            wchar_t path[64]{};
+            std::swprintf(path, 64, L"\\\\.\\PhysicalDrive%u", disk_idx);
+            HANDLE h = ::CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            auto cd = probe_disk(disk_idx, h, letters_map, friendly_names);
+            ::CloseHandle(h);
+            if (cd) disk_states.emplace(disk_idx, std::move(*cd));
         }
     }
 
@@ -1937,6 +1998,9 @@ struct PerformanceCollector::Impl {
         const std::vector<uint32_t>* known_pids = nullptr) {
         out_gpu_by_pid.clear();
         const bool poll_slow = (++slow_sensor_tick % 4 == 0);
+        if (poll_slow) {
+            refresh_disk_hotplug();
+        }
 
         // ---- Disks (Zero-PDH IOCTL_DISK_PERFORMANCE, < 0.3ms!) ----
         for (auto& [idx, cd] : disk_states) {

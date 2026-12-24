@@ -129,6 +129,23 @@ std::string fmt_net_mbps(double bps) {
     return buf;
 }
 
+namespace {
+uint32_t g_perf_metric_colors[kPerfColorCount] = {
+    0x117DBB, 0x8B12AE, 0x4D9A06, 0xA74F01, 0x9B4DCA, 0x008575, 0x52B748, 0x0082FC
+};
+} // namespace
+
+uint32_t perf_metric_color(int slot) noexcept {
+    if (slot < 0 || slot >= kPerfColorCount) return 0x117DBB;
+    return g_perf_metric_colors[static_cast<size_t>(slot)];
+}
+
+void set_perf_metric_colors(const std::array<uint32_t, kPerfColorCount>& colors) noexcept {
+    for (int i = 0; i < kPerfColorCount; ++i) {
+        g_perf_metric_colors[static_cast<size_t>(i)] = colors[static_cast<size_t>(i)] & 0xFFFFFFu;
+    }
+}
+
 std::string fmt_percent(double pct, int decimals) {
     char buf[32]{};
     if (decimals <= 0) {
@@ -229,6 +246,16 @@ const char* media_type_label(ktm::DiskMediaType t) noexcept {
         case ktm::DiskMediaType::Virtual: return KTMT("Virtual");
         default: return KTMT("Unknown");
     }
+}
+
+std::string disk_media_label(const ktm::DiskPerformance& d) {
+    std::string s = ktm::disk_media_bus_label(d);
+    if (s == "Removable") return KTMT("Removable");
+    if (s == "Removable (SD)") return KTMT("Removable (SD)");
+    if (s == "Removable (MMC)") return KTMT("Removable (MMC)");
+    if (s == "Virtual") return KTMT("Virtual");
+    if (s == "Unknown") return KTMT("Unknown");
+    return s;
 }
 
 const char* user_state_label(ktm::UserSessionState s) noexcept {
@@ -1362,6 +1389,10 @@ void load_ui_config(UiAppState& state) {
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
     state.cpu_show_kernel_times.set(cfg.cpu_show_kernel_times);
     state.show_virtual_network_adapters.set(cfg.show_virtual_network_adapters);
+    for (size_t i = 0; i < static_cast<size_t>(kPerfColorCount) && i < cfg.perf_colors.size(); ++i) {
+        state.perf_colors[i] = cfg.perf_colors[i] & 0xFFFFFFu;
+    }
+    set_perf_metric_colors(state.perf_colors);
     state.gpu_view_mode.set(cfg.gpu_view_mode);
     if (!cfg.gpu_focus_engine.empty()) {
         state.gpu_focus_engine.set(cfg.gpu_focus_engine);
@@ -1375,8 +1406,8 @@ void load_ui_config(UiAppState& state) {
     state.app_history_reset_time_ft = cfg.app_history_reset_time_ft;
     state.engine.set_app_history_reset_time_ft(cfg.app_history_reset_time_ft);
 
-    state.saved_normal_width = std::clamp(cfg.window_width, 920.0f, 3840.0f);
-    state.saved_normal_height = std::clamp(cfg.window_height, 600.0f, 2160.0f);
+    state.saved_normal_width = std::clamp(cfg.window_width, 540.0f, 3840.0f);
+    state.saved_normal_height = std::clamp(cfg.window_height, 440.0f, 2160.0f);
     state.saved_window_x = cfg.window_x;
     state.saved_window_y = cfg.window_y;
     state.has_saved_window_pos = cfg.has_window_pos;
@@ -1460,6 +1491,8 @@ void save_ui_config(UiAppState& state) {
     cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();
     cfg.cpu_show_kernel_times = state.cpu_show_kernel_times.get();
     cfg.show_virtual_network_adapters = state.show_virtual_network_adapters.get();
+    set_perf_metric_colors(state.perf_colors);
+    cfg.perf_colors.assign(state.perf_colors.begin(), state.perf_colors.end());
     cfg.gpu_view_mode = state.gpu_view_mode.get();
     cfg.gpu_focus_engine = state.gpu_focus_engine.get();
     cfg.perf_selected = state.perf_selected.get();
@@ -1483,9 +1516,9 @@ void save_ui_config(UiAppState& state) {
             const float dpi_s = (dpi >= 96u) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
             const float log_w = static_cast<float>(phys_w) / dpi_s;
             const float log_h = static_cast<float>(phys_h) / dpi_s;
-            if (log_w >= 500.0f && log_h >= 400.0f) {
-                state.saved_normal_width = std::clamp(log_w, 920.0f, 3840.0f);
-                state.saved_normal_height = std::clamp(log_h, 600.0f, 2160.0f);
+            if (log_w >= 400.0f && log_h >= 360.0f) {
+                state.saved_normal_width = std::clamp(log_w, 540.0f, 3840.0f);
+                state.saved_normal_height = std::clamp(log_h, 440.0f, 2160.0f);
                 state.saved_window_x = rc.left;
                 state.saved_window_y = rc.top;
                 state.has_saved_window_pos = true;

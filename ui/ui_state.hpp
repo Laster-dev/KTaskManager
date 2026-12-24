@@ -35,6 +35,24 @@ inline constexpr float kMinFontSize = 9.0f;
 inline constexpr float kMaxFontSize = 28.0f;
 inline constexpr const char* kSystemDefaultFontLabel = "System default (Segoe UI)";
 
+// Performance curve color slots (CPU, Memory, Disk, Network, GPU, NPU, Battery, Bluetooth)
+enum PerfColorSlot : int {
+    kPerfColorCpu = 0,
+    kPerfColorMem = 1,
+    kPerfColorDisk = 2,
+    kPerfColorNet = 3,
+    kPerfColorGpu = 4,
+    kPerfColorNpu = 5,
+    kPerfColorBattery = 6,
+    kPerfColorBluetooth = 7,
+    kPerfColorCount = 8
+};
+inline constexpr std::array<uint32_t, kPerfColorCount> kDefaultPerfColors = {
+    0x117DBB, 0x8B12AE, 0x4D9A06, 0xA74F01, 0x9B4DCA, 0x008575, 0x52B748, 0x0082FC
+};
+uint32_t perf_metric_color(int slot) noexcept;
+void set_perf_metric_colors(const std::array<uint32_t, kPerfColorCount>& colors) noexcept;
+
 struct FontWeightOption {
     const char* label;
     uint16_t weight;
@@ -262,6 +280,9 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::vector<ktm::NetworkConnectionInfo> conn_sorted_items;
     ktui::State<int> selected_conn_idx{-1};
 
+    // Performance curve custom colors (8 metric slots)
+    std::array<uint32_t, 8> perf_colors = kDefaultPerfColors;
+
     // Performance page state
     // Selected item key: "cpu", "mem", "disk:0", "net:0", "gpu:0", "battery"
     ktui::State<std::string> perf_selected{"cpu"};
@@ -330,6 +351,7 @@ const char* arch_label(ktm::ProcessArchitecture a) noexcept;
 const char* integrity_label(ktm::IntegrityLevel i) noexcept;
 const char* service_state_label(ktm::ServiceState s) noexcept;
 const char* media_type_label(ktm::DiskMediaType t) noexcept;
+std::string disk_media_label(const ktm::DiskPerformance& d);
 const char* user_state_label(ktm::UserSessionState s) noexcept;
 float heat_from_percent(double pct) noexcept;
 CachedRowIcon resolve_row_icon(ktm::IconCache& cache, const std::string& path);

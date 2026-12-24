@@ -791,7 +791,53 @@ static void test_power_plans_api() {
     KTM_EXPECT_FALSE(SystemController::set_active_power_plan("overlay:bad-guid").ok());
 }
 
+static void test_disk_bus_label_and_perf_colors() {
+    DiskPerformance d;
+    d.media_type = DiskMediaType::HDD;
+    d.bus_type = 11; // BusTypeSata
+    KTM_EXPECT_EQ(disk_media_bus_label(d), std::string("HDD (SATA)"));
+
+    d.media_type = DiskMediaType::SSD;
+    KTM_EXPECT_EQ(disk_media_bus_label(d), std::string("SSD (SATA)"));
+
+    d.media_type = DiskMediaType::NVMe;
+    d.bus_type = 17;
+    KTM_EXPECT_EQ(disk_media_bus_label(d), std::string("SSD (NVMe)"));
+
+    d.bus_type = 7; // BusTypeUsb — even flash drives misreporting seek penalty still show USB
+    d.media_type = DiskMediaType::RemovableUSB;
+    KTM_EXPECT_EQ(disk_media_bus_label(d), std::string("USB (USB)"));
+    d.media_type = DiskMediaType::SSD;
+    KTM_EXPECT_EQ(disk_media_bus_label(d), std::string("USB (USB)"));
+    d.media_type = DiskMediaType::HDD;
+    KTM_EXPECT_EQ(disk_media_bus_label(d), std::string("HDD (USB)"));
+
+    KTM_EXPECT_TRUE(disk_bus_type_name(11) != nullptr && std::string(disk_bus_type_name(11)) == "SATA");
+    KTM_EXPECT_TRUE(disk_bus_type_name(7) != nullptr && std::string(disk_bus_type_name(7)) == "USB");
+    KTM_EXPECT_TRUE(disk_bus_type_name(0) == nullptr);
+
+    wchar_t tmp_dir[MAX_PATH]{};
+    KTM_EXPECT_TRUE(::GetTempPathW(MAX_PATH, tmp_dir) > 0);
+    wchar_t cfg_path_w[MAX_PATH]{};
+    ::swprintf(cfg_path_w, MAX_PATH, L"%sktm_test_colors_%lu.ini", tmp_dir, ::GetCurrentProcessId());
+    char cfg_path[MAX_PATH * 2]{};
+    ::WideCharToMultiByte(CP_UTF8, 0, cfg_path_w, -1, cfg_path, sizeof(cfg_path), nullptr, nullptr);
+
+    AppConfig in;
+    in.perf_colors = {0x123456u, 0xABCDEFu, 0x000000u, 0xFFFFFFu, 0x117DBBu, 0x8B12AEu, 0x52B748u, 0x0082FCu};
+    KTM_EXPECT_TRUE(AppConfig::save(in, cfg_path));
+    AppConfig out = AppConfig::load(cfg_path);
+    KTM_EXPECT_EQ(out.perf_colors.size(), in.perf_colors.size());
+    if (out.perf_colors.size() == in.perf_colors.size()) {
+        for (size_t i = 0; i < in.perf_colors.size(); ++i) {
+            KTM_EXPECT_EQ(out.perf_colors[i], in.perf_colors[i]);
+        }
+    }
+    ::DeleteFileW(cfg_path_w);
+}
+
 int main() {
+    ktm::test::run_test("DiskBusLabelAndPerfColors", test_disk_bus_label_and_perf_colors);
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);
     ktm::test::run_test("ProcessGrouping", test_process_grouping);

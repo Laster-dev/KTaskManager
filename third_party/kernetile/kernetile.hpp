@@ -37162,7 +37162,32 @@ private:
     int32_t m_last_paint_phys_x{0};
     int32_t m_last_paint_phys_y{0};
     float m_last_paint_scale{0.0f};
+    float m_last_paint_reserved_right{-1.0f};
+    float m_last_paint_reserved_bottom{-1.0f};
+    float m_last_paint_content_w{0.0f};
+    float m_last_paint_content_h{0.0f};
+    Vec2 m_last_paint_vp_size{0.0f, 0.0f};
     bool m_has_last_paint_pos{false};
+
+    [[nodiscard]] bool layout_stable_for_scroll_blit(float rs) const noexcept {
+        return m_has_last_paint_pos &&
+               std::abs(m_last_paint_scale - rs) < 0.001f &&
+               std::abs(m_last_paint_reserved_right - m_reserved_right) < 0.01f &&
+               std::abs(m_last_paint_reserved_bottom - m_reserved_bottom) < 0.01f &&
+               std::abs(m_last_paint_content_w - m_content_width) < 0.5f &&
+               std::abs(m_last_paint_content_h - m_content_height) < 0.5f &&
+               std::abs(m_last_paint_vp_size.x - size().x) < 0.01f &&
+               std::abs(m_last_paint_vp_size.y - size().y) < 0.01f;
+    }
+    void record_paint_layout_state(float rs) noexcept {
+        m_last_paint_scale = rs;
+        m_last_paint_reserved_right = m_reserved_right;
+        m_last_paint_reserved_bottom = m_reserved_bottom;
+        m_last_paint_content_w = m_content_width;
+        m_last_paint_content_h = m_content_height;
+        m_last_paint_vp_size = size();
+        m_has_last_paint_pos = true;
+    }
 
     [[nodiscard]] Rect hscroll_viewport() const noexcept;
 

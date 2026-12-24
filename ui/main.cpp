@@ -547,7 +547,7 @@ int main(int argc, char** argv) {
     ktui::WindowDesc desc;
     desc.title = KTMT("Task Manager");
     desc.size = {state->saved_normal_width, state->saved_normal_height};
-    desc.min_size = {920.0f, 700.0f};
+    desc.min_size = {540.0f, 440.0f};
     desc.custom_titlebar = true;
 
     auto win = app.create_window(desc);
@@ -1004,7 +1004,7 @@ int main(int argc, char** argv) {
     if (main_hwnd && state->has_saved_window_pos) {
         const UINT dpi = ::GetDpiForWindow(main_hwnd);
         const float dpi_s = (dpi >= 96u) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
-        const int phys_w = std::max(600, static_cast<int>(std::lround(state->saved_normal_width * dpi_s)));
+        const int phys_w = std::max(480, static_cast<int>(std::lround(state->saved_normal_width * dpi_s)));
         const int phys_h = std::max(460, static_cast<int>(std::lround(state->saved_normal_height * dpi_s)));
         RECT desired{state->saved_window_x, state->saved_window_y,
                      state->saved_window_x + phys_w, state->saved_window_y + phys_h};

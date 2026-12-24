@@ -22,14 +22,6 @@ ktui::Color color_hex(uint32_t rgb, float a = 1.0f) noexcept {
     };
 }
 
-constexpr uint32_t kCpuColor     = 0x117DBB;
-constexpr uint32_t kMemColor     = 0x8B12AE;
-constexpr uint32_t kDiskColor    = 0x4D9A06;
-constexpr uint32_t kNetColor     = 0xA74F01;
-constexpr uint32_t kGpuColor       = 0x9B4DCA;
-constexpr uint32_t kNpuColor       = 0x008575;
-constexpr uint32_t kBatteryColor   = 0x52B748;
-constexpr uint32_t kBluetoothColor = 0x0082FC;
 
 // Zero-atlas native GPU vector waveform renderer (1:1 Win11 Task Manager style):
 // Zero m_plot_rgba bitmaps, zero m_color_atlas uploads — keeps D3D11 memory glued to baseline!
@@ -628,23 +620,23 @@ std::function<std::string(float)> fmt_kbps_fn() {
 
 void populate_single_inspect(const UiAppState& state, ChartInspectState& out) {
     out.max_val = 100.0f;
-    out.accent_rgb = kCpuColor;
+    out.accent_rgb = perf_metric_color(kPerfColorCpu);
     out.grid_cols = 10;
     out.grid_rows = 10;
     if (!state.snapshot) return;
     const auto& perf = state.snapshot->performance;
     const std::string sel = state.perf_selected.get();
     if (sel == "cpu") {
-        out.accent_rgb = kCpuColor;
-        out.frozen_series.push_back({KTMT("Utilization"), pad_history_60(perf.cpu.total_history), kCpuColor, 1.5f, true, false, fmt_pct_fn()});
+        out.accent_rgb = perf_metric_color(kPerfColorCpu);
+        out.frozen_series.push_back({KTMT("Utilization"), pad_history_60(perf.cpu.total_history), perf_metric_color(kPerfColorCpu), 1.5f, true, false, fmt_pct_fn()});
         if (state.cpu_show_kernel_times.get()) {
             out.frozen_series.push_back({KTMT("Kernel times"), pad_history_60(perf.cpu.kernel_history), 0xD83B01, 1.25f, true, true, fmt_pct_fn()});
         }
     } else if (sel == "battery") {
-        out.accent_rgb = kBatteryColor;
-        out.frozen_series.push_back({KTMT("Battery"), pad_history_60(perf.battery.charge_history), kBatteryColor, 1.5f, true, false, fmt_pct_fn()});
+        out.accent_rgb = perf_metric_color(kPerfColorBattery);
+        out.frozen_series.push_back({KTMT("Battery"), pad_history_60(perf.battery.charge_history), perf_metric_color(kPerfColorBattery), 1.5f, true, false, fmt_pct_fn()});
     } else if (sel.rfind("net:", 0) == 0) {
-        out.accent_rgb = kNetColor;
+        out.accent_rgb = perf_metric_color(kPerfColorNet);
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
         if (idx < perf.networks.size()) {
             auto recv = pad_history_60(perf.networks[idx].recv_kbps_history);
@@ -654,7 +646,7 @@ void populate_single_inspect(const UiAppState& state, ChartInspectState& out) {
             for (float v : send) if (v > peak) peak = v;
             out.max_val = peak * 1.15f;
             auto net_fmt = [](float kbps) { return fmt_net_mbps(static_cast<double>(kbps) * 1024.0 * 8.0); };
-            out.frozen_series.push_back({KTMT("Receive"), std::move(recv), kNetColor, 1.5f, true, false, net_fmt});
+            out.frozen_series.push_back({KTMT("Receive"), std::move(recv), perf_metric_color(kPerfColorNet), 1.5f, true, false, net_fmt});
             out.frozen_series.push_back({KTMT("Send"), std::move(send), 0xE89B3C, 1.3f, false, true, net_fmt});
         }
     }
@@ -662,7 +654,7 @@ void populate_single_inspect(const UiAppState& state, ChartInspectState& out) {
 
 void populate_mem_inspect(const UiAppState& state, ChartInspectState& out) {
     out.max_val = 100.0f;
-    out.accent_rgb = kMemColor;
+    out.accent_rgb = perf_metric_color(kPerfColorMem);
     out.grid_cols = 10;
     out.grid_rows = 10;
     if (!state.snapshot) return;
@@ -671,7 +663,7 @@ void populate_mem_inspect(const UiAppState& state, ChartInspectState& out) {
     out.frozen_series.push_back({
         KTMT("In use"),
         pad_history_60(mem.history),
-        kMemColor, 1.5f, true, false,
+        perf_metric_color(kPerfColorMem), 1.5f, true, false,
         [total_b](float pct) {
             if (total_b > 0) {
                 const uint64_t used = static_cast<uint64_t>(static_cast<double>(total_b) * (static_cast<double>(pct) / 100.0));
@@ -684,7 +676,7 @@ void populate_mem_inspect(const UiAppState& state, ChartInspectState& out) {
 
 void populate_disk_active_inspect(const UiAppState& state, ChartInspectState& out) {
     out.max_val = 100.0f;
-    out.accent_rgb = kDiskColor;
+    out.accent_rgb = perf_metric_color(kPerfColorDisk);
     out.grid_cols = 10;
     out.grid_rows = 6;
     if (!state.snapshot) return;
@@ -693,14 +685,14 @@ void populate_disk_active_inspect(const UiAppState& state, ChartInspectState& ou
         size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
         const auto& disks = state.snapshot->performance.disks;
         if (idx < disks.size()) {
-            out.frozen_series.push_back({KTMT("Active time"), pad_history_60(disks[idx].active_history), kDiskColor, 1.4f, true, false, fmt_pct_fn()});
+            out.frozen_series.push_back({KTMT("Active time"), pad_history_60(disks[idx].active_history), perf_metric_color(kPerfColorDisk), 1.4f, true, false, fmt_pct_fn()});
         }
     }
 }
 
 void populate_disk_xfer_inspect(const UiAppState& state, ChartInspectState& out) {
     out.max_val = 100.0f;
-    out.accent_rgb = kDiskColor;
+    out.accent_rgb = perf_metric_color(kPerfColorDisk);
     out.grid_cols = 10;
     out.grid_rows = 4;
     if (!state.snapshot) return;
@@ -715,7 +707,7 @@ void populate_disk_xfer_inspect(const UiAppState& state, ChartInspectState& out)
             for (float v : rd) if (v > peak) peak = v;
             for (float v : wr) if (v > peak) peak = v;
             out.max_val = peak * 1.15f;
-            out.frozen_series.push_back({KTMT("Read"), std::move(rd), kDiskColor, 1.25f, true, false, fmt_kbps_fn()});
+            out.frozen_series.push_back({KTMT("Read"), std::move(rd), perf_metric_color(kPerfColorDisk), 1.25f, true, false, fmt_kbps_fn()});
             out.frozen_series.push_back({KTMT("Write"), std::move(wr), 0x9BC53D, 1.25f, false, true, fmt_kbps_fn()});
         }
     }
@@ -728,22 +720,22 @@ void paint_single_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::
 
     std::vector<VectorSeries> series;
     float max_val = 100.0f;
-    uint32_t accent = kCpuColor;
+    uint32_t accent = perf_metric_color(kPerfColorCpu);
 
     if (state.snapshot) {
         const auto& perf = state.snapshot->performance;
         const std::string sel = state.perf_selected.get();
         if (sel == "cpu") {
-            accent = kCpuColor;
-            series.push_back({pad_history_60(perf.cpu.total_history), kCpuColor, 1.5f, true, false});
+            accent = perf_metric_color(kPerfColorCpu);
+            series.push_back({pad_history_60(perf.cpu.total_history), perf_metric_color(kPerfColorCpu), 1.5f, true, false});
             if (state.cpu_show_kernel_times.get()) {
                 series.push_back({pad_history_60(perf.cpu.kernel_history), 0xD83B01, 1.25f, true, true});
             }
         } else if (sel == "battery") {
-            accent = kBatteryColor;
-            series.push_back({pad_history_60(perf.battery.charge_history), kBatteryColor, 1.5f, true, false});
+            accent = perf_metric_color(kPerfColorBattery);
+            series.push_back({pad_history_60(perf.battery.charge_history), perf_metric_color(kPerfColorBattery), 1.5f, true, false});
         } else if (sel.rfind("net:", 0) == 0) {
-            accent = kNetColor;
+            accent = perf_metric_color(kPerfColorNet);
             size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 4, nullptr, 10));
             if (idx < perf.networks.size()) {
                 auto recv = pad_history_60(perf.networks[idx].recv_kbps_history);
@@ -752,7 +744,7 @@ void paint_single_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::
                 for (float v : recv) if (v > peak) peak = v;
                 for (float v : send) if (v > peak) peak = v;
                 max_val = peak * 1.15f;
-                series.push_back({std::move(recv), kNetColor, 1.5f, true, false});
+                series.push_back({std::move(recv), perf_metric_color(kPerfColorNet), 1.5f, true, false});
                 series.push_back({std::move(send), 0xE89B3C, 1.3f, false, true});
             }
         }
@@ -767,12 +759,12 @@ void paint_mem_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec
     if (sz.x < 8.0f || sz.y < 8.0f) return;
     std::vector<VectorSeries> series;
     if (state.snapshot) {
-        series.push_back({pad_history_60(state.snapshot->performance.memory.history), kMemColor, 1.5f, true, false});
+        series.push_back({pad_history_60(state.snapshot->performance.memory.history), perf_metric_color(kPerfColorMem), 1.5f, true, false});
     } else {
-        series.push_back({std::vector<float>(60, 0.0f), kMemColor, 1.5f, true, false});
+        series.push_back({std::vector<float>(60, 0.0f), perf_metric_color(kPerfColorMem), 1.5f, true, false});
     }
     paint_frozen_or_live(state, "perf:mem", ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
-                         series, 100.0f, kMemColor, 10, 10);
+                         series, 100.0f, perf_metric_color(kPerfColorMem), 10, 10);
 }
 
 void paint_disk_active_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
@@ -784,13 +776,13 @@ void paint_disk_active_chart(const UiAppState& state, ktui::PaintContext& ctx, k
             size_t idx = static_cast<size_t>(std::strtoul(sel.c_str() + 5, nullptr, 10));
             const auto& disks = state.snapshot->performance.disks;
             if (idx < disks.size()) {
-                series.push_back({pad_history_60(disks[idx].active_history), kDiskColor, 1.4f, true, false});
+                series.push_back({pad_history_60(disks[idx].active_history), perf_metric_color(kPerfColorDisk), 1.4f, true, false});
             }
         }
     }
-    if (series.empty()) series.push_back({std::vector<float>(60, 0.0f), kDiskColor, 1.4f, true, false});
+    if (series.empty()) series.push_back({std::vector<float>(60, 0.0f), perf_metric_color(kPerfColorDisk), 1.4f, true, false});
     paint_frozen_or_live(state, "perf:disk_active", ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
-                         series, 100.0f, kDiskColor, 10, 6);
+                         series, 100.0f, perf_metric_color(kPerfColorDisk), 10, 6);
 }
 
 void paint_disk_transfer_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
@@ -809,14 +801,14 @@ void paint_disk_transfer_chart(const UiAppState& state, ktui::PaintContext& ctx,
                 for (float v : rd) if (v > peak_kbps) peak_kbps = v;
                 for (float v : wr) if (v > peak_kbps) peak_kbps = v;
                 max_val = peak_kbps * 1.15f;
-                series.push_back({std::move(rd), kDiskColor, 1.25f, true, false});
+                series.push_back({std::move(rd), perf_metric_color(kPerfColorDisk), 1.25f, true, false});
                 series.push_back({std::move(wr), 0x9BC53D, 1.25f, false, true});
             }
         }
     }
-    if (series.empty()) series.push_back({std::vector<float>(60, 0.0f), kDiskColor, 1.25f, true, false});
+    if (series.empty()) series.push_back({std::vector<float>(60, 0.0f), perf_metric_color(kPerfColorDisk), 1.25f, true, false});
     paint_frozen_or_live(state, "perf:disk_xfer", ctx, ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
-                         series, max_val, kDiskColor, 10, 4);
+                         series, max_val, perf_metric_color(kPerfColorDisk), 10, 4);
 }
 
 // Resolve which engine a given GPU slot (0..7) displays
@@ -833,7 +825,7 @@ const ktm::GpuEngineUsage* resolve_gpu_slot_engine(const UiAppState& state, cons
 
 void populate_gpu_slot_inspect(const UiAppState& state, size_t slot, ChartInspectState& out) {
     out.max_val = 100.0f;
-    out.accent_rgb = kGpuColor;
+    out.accent_rgb = perf_metric_color(kPerfColorGpu);
     out.grid_cols = 6;
     out.grid_rows = 5;
     std::string label = "GPU";
@@ -846,12 +838,12 @@ void populate_gpu_slot_inspect(const UiAppState& state, size_t slot, ChartInspec
             vals = pad_history_60(g->overall_history);
         }
     }
-    out.frozen_series.push_back({label, std::move(vals), kGpuColor, 1.15f, true, false, fmt_pct_fn()});
+    out.frozen_series.push_back({label, std::move(vals), perf_metric_color(kPerfColorGpu), 1.15f, true, false, fmt_pct_fn()});
 }
 
 void populate_gpu_focus_inspect(const UiAppState& state, ChartInspectState& out) {
     out.max_val = 100.0f;
-    out.accent_rgb = kGpuColor;
+    out.accent_rgb = perf_metric_color(kPerfColorGpu);
     out.grid_cols = 10;
     out.grid_rows = 10;
     std::string label = state.gpu_focus_engine.get();
@@ -867,11 +859,11 @@ void populate_gpu_focus_inspect(const UiAppState& state, ChartInspectState& out)
         }
         vals = found ? pad_history_60(found->history) : pad_history_60(g->overall_history);
     }
-    out.frozen_series.push_back({label, std::move(vals), kGpuColor, 1.5f, true, false, fmt_pct_fn()});
+    out.frozen_series.push_back({label, std::move(vals), perf_metric_color(kPerfColorGpu), 1.5f, true, false, fmt_pct_fn()});
 }
 
 void populate_gpu_mem_inspect(const UiAppState& state, bool dedicated, ChartInspectState& out) {
-    const uint32_t col = dedicated ? kGpuColor : kCpuColor;
+    const uint32_t col = dedicated ? perf_metric_color(kPerfColorGpu) : perf_metric_color(kPerfColorCpu);
     out.max_val = 100.0f;
     out.accent_rgb = col;
     out.grid_cols = 10;
@@ -905,10 +897,10 @@ void paint_gpu_engine_chart(const UiAppState& state, size_t slot, ktui::PaintCon
             vals = pad_history_60(g->overall_history);
         }
     }
-    std::vector<VectorSeries> series{{std::move(vals), kGpuColor, 1.15f, true, false}};
+    std::vector<VectorSeries> series{{std::move(vals), perf_metric_color(kPerfColorGpu), 1.15f, true, false}};
     paint_frozen_or_live(state, "perf:gpu_slot:" + std::to_string(slot), ctx,
                          ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
-                         series, 100.0f, kGpuColor, 6, 5);
+                         series, 100.0f, perf_metric_color(kPerfColorGpu), 6, 5);
 }
 
 void paint_gpu_focus_chart(const UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
@@ -923,15 +915,15 @@ void paint_gpu_focus_chart(const UiAppState& state, ktui::PaintContext& ctx, ktu
         if (!found && !g->engines.empty()) found = &g->engines[0];
         vals = found ? pad_history_60(found->history) : pad_history_60(g->overall_history);
     }
-    std::vector<VectorSeries> series{{std::move(vals), kGpuColor, 1.5f, true, false}};
+    std::vector<VectorSeries> series{{std::move(vals), perf_metric_color(kPerfColorGpu), 1.5f, true, false}};
     paint_frozen_or_live(state, "perf:gpu_focus", ctx,
                          ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y),
-                         series, 100.0f, kGpuColor, 10, 10);
+                         series, 100.0f, perf_metric_color(kPerfColorGpu), 10, 10);
 }
 
 void paint_gpu_mem_single_chart(const UiAppState& state, bool dedicated, ktui::PaintContext& ctx, ktui::Vec2 sz) {
     if (sz.x < 8.0f || sz.y < 8.0f) return;
-    const uint32_t col = dedicated ? kGpuColor : kCpuColor;
+    const uint32_t col = dedicated ? perf_metric_color(kPerfColorGpu) : perf_metric_color(kPerfColorCpu);
     std::vector<float> vals(60, 0.0f);
     if (const auto* g = current_gpu(state)) {
         vals = pad_history_60(dedicated ? g->dedicated_mem_history : g->shared_mem_history);
@@ -950,7 +942,7 @@ void paint_gpu_engine_list(UiAppState& state, ktui::PaintContext& ctx, ktui::Vec
     const ktui::Color muted = theme.colors.text_secondary;
     const ktui::Color track = theme.is_dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
                                             : ktui::Color{0.0f, 0.0f, 0.0f, 0.08f};
-    const ktui::Color fill = color_hex(kGpuColor, 0.85f);
+    const ktui::Color fill = color_hex(perf_metric_color(kPerfColorGpu), 0.85f);
 
     float y = 6.0f;
     const float row_h = 28.0f;
@@ -998,11 +990,11 @@ void handle_cpu_grid_pointer_down(UiAppState& state, const ktui::PointerEvent& e
         state, "perf:cpu_cores", rel_pos, ktui::Vec2{cw, ch},
         [&cpu, idx, show_kern](ChartInspectState& out) {
             out.max_val = 100.0f;
-            out.accent_rgb = kCpuColor;
+            out.accent_rgb = perf_metric_color(kPerfColorCpu);
             out.grid_cols = 6;
             out.grid_rows = 5;
             std::string core_lbl = "CPU " + std::to_string(idx);
-            out.frozen_series.push_back({core_lbl, pad_history_60(cpu.per_core_history[static_cast<size_t>(idx)]), kCpuColor, 1.05f, true, false, fmt_pct_fn()});
+            out.frozen_series.push_back({core_lbl, pad_history_60(cpu.per_core_history[static_cast<size_t>(idx)]), perf_metric_color(kPerfColorCpu), 1.05f, true, false, fmt_pct_fn()});
             if (show_kern && static_cast<size_t>(idx) < cpu.per_core_kernel_history.size()) {
                 out.frozen_series.push_back({KTMT("Kernel times"), pad_history_60(cpu.per_core_kernel_history[static_cast<size_t>(idx)]), 0xD83B01, 1.0f, true, true, fmt_pct_fn()});
             }
@@ -1037,15 +1029,15 @@ void paint_cpu_logical_grid(UiAppState& state, ktui::PaintContext& ctx, ktui::Ve
             top_y + static_cast<float>(r) * (ch + gap),
             cw, ch);
         if (inspect_cores && state.chart_inspect.sub_index == i) {
-            paint_frozen_or_live(state, "perf:cpu_cores", ctx, cell, {}, 100.0f, kCpuColor, 6, 5, i);
+            paint_frozen_or_live(state, "perf:cpu_cores", ctx, cell, {}, 100.0f, perf_metric_color(kPerfColorCpu), 6, 5, i);
             continue;
         }
         std::vector<VectorSeries> series;
-        series.push_back({pad_history_60(cpu.per_core_history[static_cast<size_t>(i)]), kCpuColor, 1.05f, true, false});
+        series.push_back({pad_history_60(cpu.per_core_history[static_cast<size_t>(i)]), perf_metric_color(kPerfColorCpu), 1.05f, true, false});
         if (show_kern && static_cast<size_t>(i) < cpu.per_core_kernel_history.size()) {
             series.push_back({pad_history_60(cpu.per_core_kernel_history[static_cast<size_t>(i)]), 0xD83B01, 1.0f, true, true});
         }
-        draw_win11_waveform(ctx, cell, series, 100.0f, kCpuColor, theme.is_dark, 6, 5, phase);
+        draw_win11_waveform(ctx, cell, series, 100.0f, perf_metric_color(kPerfColorCpu), theme.is_dark, 6, 5, phase);
     }
 }
 
@@ -1064,7 +1056,7 @@ void paint_memory_composition_bar(UiAppState& state, ktui::PaintContext& ctx, kt
     float w_stb = static_cast<float>(static_cast<double>(mem.standby_bytes) / total) * sz.x;
     float cx = 0.0f;
     if (w_use > 1.0f) {
-        ctx.draw_rect(ktui::Rect::from_xywh(cx, bar.min_y, std::min(w_use, sz.x - cx), bar.height()), color_hex(kMemColor, 0.55f));
+        ctx.draw_rect(ktui::Rect::from_xywh(cx, bar.min_y, std::min(w_use, sz.x - cx), bar.height()), color_hex(perf_metric_color(kPerfColorMem), 0.55f));
         cx += w_use;
     }
     if (w_mod > 1.0f && cx < sz.x) {
@@ -1072,9 +1064,9 @@ void paint_memory_composition_bar(UiAppState& state, ktui::PaintContext& ctx, kt
         cx += w_mod;
     }
     if (w_stb > 1.0f && cx < sz.x) {
-        ctx.draw_rect(ktui::Rect::from_xywh(cx, bar.min_y, std::min(w_stb, sz.x - cx), bar.height()), color_hex(kCpuColor, 0.35f));
+        ctx.draw_rect(ktui::Rect::from_xywh(cx, bar.min_y, std::min(w_stb, sz.x - cx), bar.height()), color_hex(perf_metric_color(kPerfColorCpu), 0.35f));
     }
-    ctx.draw_rect(bar, color_hex(kMemColor, 0.70f), 0.0f, 1.0f);
+    ctx.draw_rect(bar, color_hex(perf_metric_color(kPerfColorMem), 0.70f), 0.0f, 1.0f);
 }
 
 // Borderless Win11/Argus bottom metrics & hardware specs panel (locale-safe dynamic text measurement)
@@ -1237,7 +1229,10 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
             specs.push_back({KTMT("Formatted:"), fmt_bytes(d.formatted_bytes)});
             specs.push_back({KTMT("System disk:"), d.is_system_disk ? KTMT("Yes") : KTMT("No")});
             specs.push_back({KTMT("Page file:"), d.has_page_file ? KTMT("Yes") : KTMT("No")});
-            specs.push_back({KTMT("Type:"), media_type_label(d.media_type)});
+            specs.push_back({KTMT("Type:"), disk_media_label(d)});
+            if (const char* bus_name = disk_bus_type_name(d.bus_type)) {
+                specs.push_back({KTMT("Bus type:"), bus_name});
+            }
             specs.push_back({KTMT("SMART status:"), d.smart_healthy ? KTMT("Healthy") : KTMT("Warning")});
         }
     } else if (sel.rfind("net:", 0) == 0) {
@@ -1343,7 +1338,7 @@ void paint_win11_stats_panel(UiAppState& state, ktui::PaintContext& ctx, ktui::V
         const float sy = static_cast<float>(specs.size()) * 20.0f;
         ctx.draw_text(KTMT("Signal strength:"), ktui::PointF{right_x, sy}, 12.0f, muted);
         const int bars = static_cast<int>(std::clamp((signal_strength + 19u) / 20u, 0u, 5u));
-        const ktui::Color bar_on = color_hex(kNetColor);
+        const ktui::Color bar_on = color_hex(perf_metric_color(kPerfColorNet));
         const ktui::Color bar_off = theme.is_dark ? ktui::Color{1.0f, 1.0f, 1.0f, 0.16f}
                                                   : ktui::Color{0.0f, 0.0f, 0.0f, 0.16f};
         for (int b = 0; b < 5; ++b) {
@@ -1526,8 +1521,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 }
             }
         }
+        std::string disk_sig = std::to_string(p.disks.size()) + ":";
+        for (const auto& dsk : p.disks) disk_sig += std::to_string(dsk.index) + ",";
         return "ord" + std::to_string(state.perf_sidebar_order_rev.get()) + "|" +
-               std::to_string(p.disks.size()) + "|" +
+               disk_sig + "|" +
                net_sig + "|" +
                std::to_string(p.networks.size()) + "|" +
                std::to_string(p.gpus.size()) + "|" +
@@ -1547,7 +1544,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             raw_items.emplace_back(std::move(key), std::move(w));
         };
         push_card(
-            "cpu", "CPU", kCpuColor,
+            "cpu", "CPU", perf_metric_color(kPerfColorCpu),
             [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.cpu.total_history); },
             [](const ktm::PerformanceSnapshot& p) {
                 char b[64]{};
@@ -1562,7 +1559,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             nullptr);
 
         push_card(
-            "mem", KTMT("Memory"), kMemColor,
+            "mem", KTMT("Memory"), perf_metric_color(kPerfColorMem),
             [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.memory.history); },
             [](const ktm::PerformanceSnapshot& p) {
                 char b[64]{};
@@ -1578,13 +1575,13 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             const auto& perf = state.snapshot->performance;
             for (size_t i = 0; i < perf.disks.size(); ++i) {
                 push_card(
-                    "disk:" + std::to_string(i), format_disk_title(perf.disks[i]), kDiskColor,
+                    "disk:" + std::to_string(i), format_disk_title(perf.disks[i]), perf_metric_color(kPerfColorDisk),
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.disks.size()) ? pad_history_60(p.disks[i].active_history) : std::vector<float>(60, 0.0f);
                     },
                     [i](const ktm::PerformanceSnapshot& p) -> std::string {
                         if (i >= p.disks.size()) return "";
-                        std::string s = std::string(media_type_label(p.disks[i].media_type)) + " " + fmt_percent(p.disks[i].active_time_percent, 0);
+                        std::string s = disk_media_label(p.disks[i]) + " " + fmt_percent(p.disks[i].active_time_percent, 0);
                         if (p.disks[i].temperature_c >= 0.0) {
                             char tb[24]{};
                             std::snprintf(tb, sizeof(tb), " %.0f °C", p.disks[i].temperature_c);
@@ -1600,7 +1597,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 if (!perf.networks[i].connected || !is_net_visible(perf.networks[i])) continue;
                 ++shown_nets;
                 push_card(
-                    "net:" + std::to_string(i), perf.networks[i].name, kNetColor,
+                    "net:" + std::to_string(i), perf.networks[i].name, perf_metric_color(kPerfColorNet),
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.networks.size()) ? pad_history_60(p.networks[i].recv_kbps_history) : std::vector<float>(60, 0.0f);
                     },
@@ -1610,14 +1607,14 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     },
                     [i](const ktm::PerformanceSnapshot& p) -> std::string {
                         if (i >= p.networks.size()) return "";
-                        return KTMT("Recv ") + fmt_net_mbps(p.networks[i].recv_bps) + KTMT(" send ") + fmt_net_mbps(p.networks[i].send_bps);
+                        return "↓ " + fmt_net_mbps(p.networks[i].recv_bps) + "  ↑ " + fmt_net_mbps(p.networks[i].send_bps);
                     });
             }
             if (shown_nets == 0 && !perf.networks.empty()) {
                 for (size_t i = 0; i < perf.networks.size(); ++i) {
                     if (!is_net_visible(perf.networks[i])) continue;
                     push_card(
-                        "net:" + std::to_string(i), perf.networks[i].name, kNetColor,
+                        "net:" + std::to_string(i), perf.networks[i].name, perf_metric_color(kPerfColorNet),
                         [i](const ktm::PerformanceSnapshot& p) {
                             return (i < p.networks.size()) ? pad_history_60(p.networks[i].recv_kbps_history) : std::vector<float>(60, 0.0f);
                         },
@@ -1629,7 +1626,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             }
             for (size_t i = 0; i < perf.gpus.size(); ++i) {
                 push_card(
-                    "gpu:" + std::to_string(i), "GPU " + std::to_string(perf.gpus[i].index), kGpuColor,
+                    "gpu:" + std::to_string(i), "GPU " + std::to_string(perf.gpus[i].index), perf_metric_color(kPerfColorGpu),
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.gpus.size()) ? pad_history_60(p.gpus[i].overall_history) : std::vector<float>(60, 0.0f);
                     },
@@ -1658,7 +1655,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             }
             for (size_t i = 0; i < perf.npus.size(); ++i) {
                 push_card(
-                    "npu:" + std::to_string(i), "NPU " + std::to_string(perf.npus[i].index), kNpuColor,
+                    "npu:" + std::to_string(i), "NPU " + std::to_string(perf.npus[i].index), perf_metric_color(kPerfColorNpu),
                     [i](const ktm::PerformanceSnapshot& p) {
                         return (i < p.npus.size()) ? pad_history_60(p.npus[i].overall_history) : std::vector<float>(60, 0.0f);
                     },
@@ -1674,7 +1671,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             }
             if (perf.battery.present) {
                 push_card(
-                    "battery", KTMT("Battery"), kBatteryColor,
+                    "battery", KTMT("Battery"), perf_metric_color(kPerfColorBattery),
                     [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.battery.charge_history); },
                     [](const ktm::PerformanceSnapshot& p) {
                         std::string s = std::to_string(p.battery.charge_percent) + "% ";
@@ -1685,7 +1682,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             }
             if (perf.bluetooth.present) {
                 push_card(
-                    "bluetooth", KTMT("Bluetooth"), kBluetoothColor,
+                    "bluetooth", KTMT("Bluetooth"), perf_metric_color(kPerfColorBluetooth),
                     [](const ktm::PerformanceSnapshot& p) { return pad_history_60(p.bluetooth.connected_history); },
                     [](const ktm::PerformanceSnapshot& p) {
                         return p.bluetooth.radio_name.empty() ? p.bluetooth.manufacturer : p.bluetooth.radio_name;
@@ -2346,7 +2343,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     auto build_bt_device_list = [&state]() -> ktui::WidgetPtr {
         const auto& theme = ktui::ThemeContext::current();
         const ktui::Color muted = theme.colors.text_secondary;
-        const ktui::Color accent = color_hex(kBluetoothColor);
+        const ktui::Color accent = color_hex(perf_metric_color(kPerfColorBluetooth));
         const ktui::Color div_col = theme.is_dark
             ? ktui::Color{1.0f, 1.0f, 1.0f, 0.07f}
             : ktui::Color{0.0f, 0.0f, 0.0f, 0.07f};
@@ -2414,7 +2411,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                             const float fw = std::clamp(static_cast<float>(pct) / 100.0f, 0.0f, 1.0f) * (sz.x - 4.0f);
                             if (fw > 0.5f) {
                                 ctx.draw_rect(ktui::Rect::from_xywh(2.0f, 2.0f, fw, sz.y - 4.0f),
-                                              pct <= 20 ? color_hex(0xE81123) : color_hex(kBatteryColor), 1.0f, 0.0f);
+                                              pct <= 20 ? color_hex(0xE81123) : color_hex(perf_metric_color(kPerfColorBattery)), 1.0f, 0.0f);
                             }
                         })
                         .width(24.0f)

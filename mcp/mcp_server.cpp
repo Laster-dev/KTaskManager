@@ -787,6 +787,7 @@ JsonValue McpServer::tool_get_performance(const JsonValue& args) {
         dobj.set("model", d.model);
         dobj.set("drive_letters", d.drive_letters);
         dobj.set("media_type", media_type_str(d.media_type));
+        dobj.set("bus_type", disk_bus_type_name(d.bus_type) ? disk_bus_type_name(d.bus_type) : "Unknown");
         dobj.set("capacity_bytes", d.capacity_bytes);
         dobj.set("active_time_percent", d.active_time_percent);
         dobj.set("avg_response_time_ms", d.avg_response_time_ms);

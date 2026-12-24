@@ -130,12 +130,12 @@ bool contains_icase(const std::string& hay, const std::string& needle) {
 
 uint32_t tab_accent(int tab) noexcept {
     switch (tab) {
-        case 0: return kPerfCpuColor;
-        case 1: return kPerfMemColor;
-        case 2: return kPerfDiskColor;
-        case 3: return kPerfNetColor;
-        case 4: return kPerfGpuColor;
-        default: return kPerfCpuColor;
+        case 0: return perf_metric_color(kPerfColorCpu);
+        case 1: return perf_metric_color(kPerfColorMem);
+        case 2: return perf_metric_color(kPerfColorDisk);
+        case 3: return perf_metric_color(kPerfColorNet);
+        case 4: return perf_metric_color(kPerfColorGpu);
+        default: return perf_metric_color(kPerfColorCpu);
     }
 }
 
@@ -198,13 +198,13 @@ void populate_monitor_inspect(const MonitoredProcessState& mp, int tab, ChartIns
     switch (tab) {
         case 0:
             out.max_val = 100.0f;
-            out.frozen_series.push_back({KTMT("CPU"), pad_60(mp.cpu_history), kPerfCpuColor, 1.5f, true, false, pct_fmt});
+            out.frozen_series.push_back({KTMT("CPU"), pad_60(mp.cpu_history), perf_metric_color(kPerfColorCpu), 1.5f, true, false, pct_fmt});
             break;
         case 1: {
             auto priv = pad_60(mp.mem_priv_history);
             auto ws   = pad_60(mp.mem_ws_history);
             out.max_val = compute_peak(priv, ws, 64.0f);
-            out.frozen_series.push_back({KTMT("Memory"), std::move(priv), kPerfMemColor, 1.5f, true, false, mb_fmt});
+            out.frozen_series.push_back({KTMT("Memory"), std::move(priv), perf_metric_color(kPerfColorMem), 1.5f, true, false, mb_fmt});
             out.frozen_series.push_back({KTMT("Working set (memory)"), std::move(ws), 0xB85DD4, 1.25f, false, true, mb_fmt});
             break;
         }
@@ -212,7 +212,7 @@ void populate_monitor_inspect(const MonitoredProcessState& mp, int tab, ChartIns
             auto rd = pad_60(mp.io_read_history);
             auto wr = pad_60(mp.io_write_history);
             out.max_val = compute_peak(rd, wr, 100.0f);
-            out.frozen_series.push_back({KTMT("Read speed"), std::move(rd), kPerfDiskColor, 1.5f, true, false, io_fmt});
+            out.frozen_series.push_back({KTMT("Read speed"), std::move(rd), perf_metric_color(kPerfColorDisk), 1.5f, true, false, io_fmt});
             out.frozen_series.push_back({KTMT("Write speed"), std::move(wr), 0x9BC53D, 1.25f, false, true, io_fmt});
             break;
         }
@@ -220,13 +220,13 @@ void populate_monitor_inspect(const MonitoredProcessState& mp, int tab, ChartIns
             auto rx = pad_60(mp.net_recv_history);
             auto tx = pad_60(mp.net_send_history);
             out.max_val = compute_peak(rx, tx, 100.0f);
-            out.frozen_series.push_back({KTMT("Receive"), std::move(rx), kPerfNetColor, 1.5f, true, false, net_fmt});
+            out.frozen_series.push_back({KTMT("Receive"), std::move(rx), perf_metric_color(kPerfColorNet), 1.5f, true, false, net_fmt});
             out.frozen_series.push_back({KTMT("Send"), std::move(tx), 0xE89B3C, 1.25f, false, true, net_fmt});
             break;
         }
         case 4:
             out.max_val = 100.0f;
-            out.frozen_series.push_back({KTMT("GPU"), pad_60(mp.gpu_history), kPerfGpuColor, 1.5f, true, false, pct_fmt});
+            out.frozen_series.push_back({KTMT("GPU"), pad_60(mp.gpu_history), perf_metric_color(kPerfColorGpu), 1.5f, true, false, pct_fmt});
             break;
         default:
             break;
@@ -261,13 +261,13 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
 
     switch (tab) {
         case 0:
-            series.push_back({pad_60(mp.cpu_history), kPerfCpuColor, 1.5f, true, false});
+            series.push_back({pad_60(mp.cpu_history), perf_metric_color(kPerfColorCpu), 1.5f, true, false});
             break;
         case 1: {
             auto priv = pad_60(mp.mem_priv_history);
             auto ws   = pad_60(mp.mem_ws_history);
             max_val = compute_peak(priv, ws, 64.0f);
-            series.push_back({std::move(priv), kPerfMemColor, 1.5f, true, false});
+            series.push_back({std::move(priv), perf_metric_color(kPerfColorMem), 1.5f, true, false});
             series.push_back({std::move(ws), 0xB85DD4, 1.25f, false, true});
             break;
         }
@@ -275,7 +275,7 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
             auto rd = pad_60(mp.io_read_history);
             auto wr = pad_60(mp.io_write_history);
             max_val = compute_peak(rd, wr, 100.0f);
-            series.push_back({std::move(rd), kPerfDiskColor, 1.5f, true, false});
+            series.push_back({std::move(rd), perf_metric_color(kPerfColorDisk), 1.5f, true, false});
             series.push_back({std::move(wr), 0x9BC53D, 1.25f, false, true});
             break;
         }
@@ -283,15 +283,15 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
             auto rx = pad_60(mp.net_recv_history);
             auto tx = pad_60(mp.net_send_history);
             max_val = compute_peak(rx, tx, 100.0f);
-            series.push_back({std::move(rx), kPerfNetColor, 1.5f, true, false});
+            series.push_back({std::move(rx), perf_metric_color(kPerfColorNet), 1.5f, true, false});
             series.push_back({std::move(tx), 0xE89B3C, 1.25f, false, true});
             break;
         }
         case 4:
-            series.push_back({pad_60(mp.gpu_history), kPerfGpuColor, 1.5f, true, false});
+            series.push_back({pad_60(mp.gpu_history), perf_metric_color(kPerfColorGpu), 1.5f, true, false});
             break;
         default:
-            series.push_back({pad_60(mp.cpu_history), kPerfCpuColor, 1.5f, true, false});
+            series.push_back({pad_60(mp.cpu_history), perf_metric_color(kPerfColorCpu), 1.5f, true, false});
             break;
     }
 
@@ -794,7 +794,7 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
     const ktui::Color card_border = theme.is_dark
         ? ktui::Color{1.0f, 1.0f, 1.0f, 0.09f}
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.09f};
-    const ktui::Color accent_col = hex_color(kPerfCpuColor);
+    const ktui::Color accent_col = hex_color(perf_metric_color(kPerfColorCpu));
 
     // Row 1: Clean single-line header (24x24 icon + Name + PID + minimal close icon)
     std::string pid_text = "PID " + std::to_string(mp->pid);
@@ -811,7 +811,7 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
         ktui::Visibility {
             ktui::Text("·  " + std::string(KTMT("Paused")))
                 .font_size(11.5f)
-                .color(hex_color(kPerfNetColor))
+                .color(hex_color(perf_metric_color(kPerfColorNet)))
         }
         .visible(mp->etw_paused.get() && mp->main_section.get() != 0)
         .bind(mp->etw_paused, [mp](ktui::RenderVisibility& v, bool p) {
@@ -823,7 +823,7 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
         ktui::Visibility {
             ktui::Text("")
                 .font_size(11.5f)
-                .color(hex_color(kPerfNetColor))
+                .color(hex_color(perf_metric_color(kPerfColorNet)))
                 .bind(state.rev, [mp](ktui::RenderText& t, uint64_t) {
                     t.set_text(mp->etw_snapshot.status_message);
                 })

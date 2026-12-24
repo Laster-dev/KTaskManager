@@ -5,7 +5,9 @@
 #include <Windows.h>
 #include <objbase.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 #include <unordered_map>
 
@@ -1224,6 +1226,159 @@ ktui::WidgetPtr build_file_lock_page(UiAppState& state) {
 
 // ==================== 6. Settings ("__settings__") ====================
 
+namespace {
+
+ktui::Color perf_rgb_to_ktcolor(uint32_t rgb) noexcept {
+    return ktui::Color{
+        static_cast<float>((rgb >> 16) & 0xFFu) / 255.0f,
+        static_cast<float>((rgb >> 8) & 0xFFu) / 255.0f,
+        static_cast<float>(rgb & 0xFFu) / 255.0f,
+        1.0f
+    };
+}
+
+std::string format_hex_rgb_str(uint32_t rgb) {
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "#%06X", static_cast<unsigned>(rgb & 0xFFFFFFu));
+    return buf;
+}
+
+bool parse_hex_rgb_str(const std::string& in, uint32_t& out) {
+    std::string s = in;
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    s = s.substr(a, b - a);
+    if (s.rfind("#", 0) == 0) s = s.substr(1);
+    else if (s.rfind("0x", 0) == 0 || s.rfind("0X", 0) == 0) s = s.substr(2);
+    if (s.size() == 3) {
+        std::string full;
+        full.reserve(6);
+        for (char c : s) { full += c; full += c; }
+        s = std::move(full);
+    }
+    if (s.size() != 6) return false;
+    for (char c : s) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    }
+    char* endp = nullptr;
+    const unsigned long v = std::strtoul(s.c_str(), &endp, 16);
+    if (!endp || *endp != '\0') return false;
+    out = static_cast<uint32_t>(v & 0xFFFFFFu);
+    return true;
+}
+
+const char* const kPerfColorSlotTitleKeys[kPerfColorCount] = {
+    "CPU curve", "Memory curve", "Disk curve", "Network curve",
+    "GPU curve", "NPU curve", "Battery curve", "Bluetooth curve"
+};
+
+void show_perf_color_picker_dialog(UiAppState& state, int slot, const char* title_key) {
+    if (slot < 0 || slot >= kPerfColorCount) return;
+    const uint32_t initial = state.perf_colors[static_cast<size_t>(slot)];
+    auto cur_rgb = std::make_shared<ktui::State<uint32_t>>(initial);
+    auto hex_text = std::make_shared<ktui::State<std::string>>(format_hex_rgb_str(initial));
+
+    static constexpr uint32_t kPalette[16] = {
+        0x117DBB, 0x0078D4, 0x4D9A06, 0x52B748, 0x008575, 0x00B7C3, 0x8B12AE, 0x9B4DCA,
+        0xA74F01, 0xE89B3C, 0xE81123, 0xD13438, 0xFF4081, 0x0082FC, 0x647687, 0xF2C811
+    };
+
+    std::vector<ktui::WidgetPtr> palette_rows;
+    for (int row = 0; row < 2; ++row) {
+        std::vector<ktui::WidgetPtr> swatches;
+        for (int col = 0; col < 8; ++col) {
+            const uint32_t c = kPalette[row * 8 + col];
+            swatches.push_back(
+                ktui::Box()
+                    .width(32.0f)
+                    .height(26.0f)
+                    .corner_radius(5.0f)
+                    .background_color(perf_rgb_to_ktcolor(c))
+                    .border_color(ktui::Color{0.5f, 0.5f, 0.5f, 0.45f})
+                    .border_width(1.0f)
+                    .on_click([cur_rgb, hex_text, c]() {
+                        cur_rgb->set(c);
+                        hex_text->set(format_hex_rgb_str(c));
+                    }));
+        }
+        palette_rows.push_back(ktui::HStack(std::move(swatches)).spacing(6.0f));
+    }
+
+    ktui::WidgetPtr body = ktui::VStack {
+        ktui::HStack {
+            ktui::Box()
+                .width(64.0f)
+                .height(42.0f)
+                .corner_radius(8.0f)
+                .background_color(perf_rgb_to_ktcolor(initial))
+                .border_color(ktui::Color{0.5f, 0.5f, 0.5f, 0.45f})
+                .border_width(1.0f)
+                .bind(*cur_rgb, [](ktui::RenderDecoratedBox& b, uint32_t c) {
+                    b.set_background_color(perf_rgb_to_ktcolor(c));
+                }),
+            ktui::Text(format_hex_rgb_str(initial))
+                .font_size(15.0f)
+                .font_weight(ktui::FontWeight::SemiBold)
+                .tabular_nums(true)
+                .bind(*cur_rgb, [](ktui::RenderText& t, uint32_t c) {
+                    t.set_text(format_hex_rgb_str(c));
+                })
+        }
+        .spacing(12.0f)
+        .align_items(ktui::AlignItems::Center),
+
+        ktui::Text(KTMT("Choose a preset swatch or enter a custom hex color such as #117DBB"))
+            .font_size(12.0f)
+            .role(ktui::TextRole::Secondary)
+            .overflow(ktui::TextOverflow::Wrap),
+
+        palette_rows[0],
+        palette_rows[1],
+
+        ktui::HStack {
+            ktui::Expanded {
+                ktui::TextBox()
+                    .placeholder("#117DBB")
+                    .bind_two_way(*hex_text)
+            },
+            ktui::Button(KTMT("Apply hex"))
+                .variant(ktui::ButtonVariant::Standard)
+                .on_click([cur_rgb, hex_text]() {
+                    uint32_t parsed = 0;
+                    if (parse_hex_rgb_str(hex_text->get(), parsed)) {
+                        cur_rgb->set(parsed);
+                        hex_text->set(format_hex_rgb_str(parsed));
+                    }
+                })
+        }
+        .spacing(8.0f)
+        .align_items(ktui::AlignItems::Center)
+    }
+    .spacing(10.0f)
+    .align_items(ktui::AlignItems::Stretch);
+
+    ktui::ContentDialog(KTMT(title_key))
+        .content_widget(std::move(body))
+        .primary_button(KTMT("OK"))
+        .close_button(KTMT("Cancel"))
+        .width(450.0f)
+        .on_result([&state, slot, cur_rgb, hex_text](ktui::ContentDialogResult res) {
+            if (res != ktui::ContentDialogResult::Primary) return;
+            uint32_t final_c = cur_rgb->get();
+            uint32_t hex_c = 0;
+            if (parse_hex_rgb_str(hex_text->get(), hex_c)) final_c = hex_c;
+            state.perf_colors[static_cast<size_t>(slot)] = final_c & 0xFFFFFFu;
+            set_perf_metric_colors(state.perf_colors);
+            clear_chart_inspect(state);
+            save_ui_config(state);
+            if (state.rebuild_ui) state.rebuild_ui();
+        })
+        .show();
+}
+
+} // namespace
+
 ktui::WidgetPtr build_settings_page(UiAppState& state) {
     const bool elevated = ktm::SystemController::is_elevated();
 
@@ -1356,6 +1511,58 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         })
                 })
         );
+        {
+            std::vector<ktui::WidgetPtr> color_cards;
+            for (int i = 0; i < kPerfColorCount; ++i) {
+                const size_t idx = static_cast<size_t>(i);
+                const uint32_t cur = state.perf_colors[idx];
+                const char* title_key = kPerfColorSlotTitleKeys[i];
+                color_cards.push_back(
+                    ktui::SettingsCard(KTMT(title_key))
+                        .child(
+                            ktui::HStack {
+                                ktui::Box()
+                                    .width(26.0f)
+                                    .height(24.0f)
+                                    .corner_radius(5.0f)
+                                    .background_color(perf_rgb_to_ktcolor(cur))
+                                    .border_color(ktui::Color{0.5f, 0.5f, 0.5f, 0.45f})
+                                    .border_width(1.0f)
+                                    .on_click([&state, i, title_key]() {
+                                        show_perf_color_picker_dialog(state, i, title_key);
+                                    }),
+                                ktui::Button(format_hex_rgb_str(cur))
+                                    .variant(ktui::ButtonVariant::Standard)
+                                    .on_click([&state, i, title_key]() {
+                                        show_perf_color_picker_dialog(state, i, title_key);
+                                    })
+                            }
+                            .spacing(8.0f)
+                            .align_items(ktui::AlignItems::Center)
+                        )
+                );
+            }
+            color_cards.push_back(
+                ktui::SettingsCard(KTMT("Reset all curve colors"))
+                    .description(KTMT("Restore default colors for all performance graphs"))
+                    .child(
+                        ktui::Button(KTMT("Reset all curve colors"))
+                            .variant(ktui::ButtonVariant::Standard)
+                            .on_click([&state]() {
+                                state.perf_colors = kDefaultPerfColors;
+                                set_perf_metric_colors(state.perf_colors);
+                                clear_chart_inspect(state);
+                                save_ui_config(state);
+                                if (state.rebuild_ui) state.rebuild_ui();
+                            })
+                    )
+            );
+            cards.push_back(
+                ktui::SettingsExpander(KTMT("Performance curve colors"))
+                    .description(KTMT("Customize colors for CPU, memory, disk, network, GPU, and other performance graphs"))
+                    .items(std::move(color_cards))
+            );
+        }
         cards.push_back(make_combo_card(
             "Interface & menu density", "Adjust table row height, layout spacing, and context menu size",
             {ktui::ComboBoxItem(KTMT("Compact")), ktui::ComboBoxItem(KTMT("Normal")), ktui::ComboBoxItem(KTMT("Comfortable"))},

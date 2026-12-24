@@ -177,6 +177,7 @@ struct DiskPerformance {
     std::string model;
     std::string drive_letters;
     DiskMediaType media_type = DiskMediaType::Unknown;
+    uint8_t bus_type = 0;     // STORAGE_BUS_TYPE 原始值（0=Unknown, 7=USB, 11=SATA, 17=NVMe 等）
     uint64_t capacity_bytes = 0;
     uint64_t formatted_bytes = 0;
     bool is_system_disk = false;
@@ -194,6 +195,60 @@ struct DiskPerformance {
     RingBuffer<float, 60> read_kbps_history;  // KB/s
     RingBuffer<float, 60> write_kbps_history; // KB/s
 };
+
+// 与原生任务管理器一致的 “介质 (总线)” 格式标签，如 HDD (SATA)、SSD (NVMe)、USB (USB)
+inline std::string disk_media_bus_label(const DiskPerformance& d) {
+    const uint8_t b = d.bus_type;
+    if (b == 17 || b == 20 || d.media_type == DiskMediaType::NVMe) { // BusTypeNvme(17) / BusTypeNvmeof(20)
+        return "SSD (NVMe)";
+    }
+    if (b == 11 || b == 3 || b == 2) { // BusTypeSata / BusTypeAta / BusTypeAtapi
+        return (d.media_type == DiskMediaType::HDD) ? "HDD (SATA)" : "SSD (SATA)";
+    }
+    if (b == 7) { // BusTypeUsb：U盘/移动固态统一明确标识 USB，机械移动硬盘显示 HDD (USB)
+        return (d.media_type == DiskMediaType::HDD) ? "HDD (USB)" : "USB (USB)";
+    }
+    if (b == 10) { // BusTypeSas
+        return (d.media_type == DiskMediaType::HDD) ? "HDD (SAS)" : "SSD (SAS)";
+    }
+    if (b == 1) { // BusTypeScsi
+        return (d.media_type == DiskMediaType::HDD) ? "HDD (SCSI)" : "SSD (SCSI)";
+    }
+    if (b == 12) return "Removable (SD)";
+    if (b == 13) return "Removable (MMC)";
+    switch (d.media_type) {
+        case DiskMediaType::SSD: return "SSD";
+        case DiskMediaType::HDD: return "HDD";
+        case DiskMediaType::RemovableUSB: return "USB (USB)";
+        case DiskMediaType::RemovableSD: return "Removable (SD)";
+        case DiskMediaType::RemovableMMC: return "Removable (MMC)";
+        case DiskMediaType::Removable: return "Removable";
+        case DiskMediaType::Virtual: return "Virtual";
+        default: return "Unknown";
+    }
+}
+
+// 总线类型简短名称（用于详情页规格栏展示）
+inline const char* disk_bus_type_name(uint8_t bus_type) noexcept {
+    switch (bus_type) {
+        case 1: return "SCSI";
+        case 2: return "ATAPI";
+        case 3: return "ATA";
+        case 7: return "USB";
+        case 9: return "iSCSI";
+        case 10: return "SAS";
+        case 11: return "SATA";
+        case 12: return "SD";
+        case 13: return "MMC";
+        case 14:
+        case 15:
+        case 16: return "Virtual";
+        case 17: return "NVMe";
+        case 19: return "UFS";
+        case 20: return "NVMe-oF";
+        default: return nullptr;
+    }
+}
 
 struct NetworkAdapterPerformance {
     uint64_t luid = 0;

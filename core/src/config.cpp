@@ -104,6 +104,46 @@ std::vector<std::string> parse_strings(const std::string& s) {
     return out;
 }
 
+std::vector<uint32_t> parse_colors(const std::string& s) {
+    std::vector<uint32_t> out;
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t comma = s.find(',', pos);
+        std::string tok = trim_copy((comma == std::string::npos) ? std::string_view(s).substr(pos)
+                                                                 : std::string_view(s).substr(pos, comma - pos));
+        bool had_prefix = false;
+        if (tok.rfind("#", 0) == 0) { tok = tok.substr(1); had_prefix = true; }
+        else if (tok.rfind("0x", 0) == 0 || tok.rfind("0X", 0) == 0) { tok = tok.substr(2); had_prefix = true; }
+        if (!tok.empty()) {
+            int base = 16;
+            bool only_digits = true;
+            for (char c : tok) {
+                if (c < '0' || c > '9') { only_digits = false; break; }
+            }
+            if (!had_prefix && only_digits) base = 10;
+            char* endp = nullptr;
+            const unsigned long v = std::strtoul(tok.c_str(), &endp, base);
+            if (endp && *endp == '\0') {
+                out.push_back(static_cast<uint32_t>(v & 0xFFFFFFu));
+            }
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return out;
+}
+
+std::string serialize_colors(const std::vector<uint32_t>& v) {
+    std::string out;
+    char buf[16]{};
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i > 0) out += ',';
+        std::snprintf(buf, sizeof(buf), "#%06X", static_cast<unsigned>(v[i] & 0xFFFFFFu));
+        out += buf;
+    }
+    return out;
+}
+
 bool ensure_parent_dir(const std::wstring& file_path) {
     const size_t slash = file_path.find_last_of(L"\\/");
     if (slash == std::wstring::npos || slash == 0) return true;
@@ -254,6 +294,10 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.show_virtual_network_adapters = get_bool("show_virtual_network_adapters", cfg.show_virtual_network_adapters);
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
     cfg.gpu_focus_engine = get_str("gpu_focus_engine", cfg.gpu_focus_engine);
+    if (auto it = kv.find("perf_colors"); it != kv.end() && !it->second.empty()) {
+        cfg.perf_colors = parse_colors(it->second);
+        if (cfg.perf_colors.size() > 8) cfg.perf_colors.resize(8);
+    }
     cfg.perf_selected = get_str("perf_selected", cfg.perf_selected);
     if (auto it = kv.find("perf_sidebar_order"); it != kv.end() && !it->second.empty()) {
         std::vector<std::string> order;
@@ -350,6 +394,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("show_virtual_network_adapters", cfg.show_virtual_network_adapters ? "1" : "0");
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
     put("gpu_focus_engine", cfg.gpu_focus_engine);
+    if (!cfg.perf_colors.empty()) put("perf_colors", serialize_colors(cfg.perf_colors));
     put("perf_selected", cfg.perf_selected);
     if (!cfg.perf_sidebar_order.empty()) {
         std::string joined;

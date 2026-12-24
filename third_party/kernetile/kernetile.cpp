@@ -35612,6 +35612,7 @@ void FluentExpanderStyle::paint_frame_and_header(PaintContext& ctx,
         ctx.draw_rect(Rect::from_xywh(1.0f, header_h, std::max(0.0f, w - 2.0f), 1.0f), divider, 0.0f, 0.0f);
         ctx.draw_rounded_rect(Rect::from_xywh(0.0f, 0.0f, w, h), border, r_tl, r_tr, r_br, r_bl, 0.0f, Vec2{0.0f, 0.0f}, 1.0f);
     } else {
+        ctx.draw_rect(Rect::from_xywh(0.0f, header_h, w, std::max(0.0f, h - header_h)), body_bg, 0.0f, 0.0f);
         ctx.draw_rounded_rect(Rect::from_xywh(0.0f, 0.0f, w, header_h), hdr_bg, r_tl, r_tr, r_br, r_bl);
         ctx.draw_rounded_rect(Rect::from_xywh(0.0f, 0.0f, w, header_h), border, r_tl, r_tr, r_br, r_bl, 0.0f, Vec2{0.0f, 0.0f}, 1.0f);
     }
@@ -47508,7 +47509,7 @@ void RenderScrollView::paint(PaintContext& ctx) {
         const float snapped_x = static_cast<float>(phys_x) / rs;
         const float snapped_y = static_cast<float>(phys_y) / rs;
 
-        if (m_has_last_paint_pos && std::abs(m_last_paint_scale - rs) < 0.001f) {
+        if (layout_stable_for_scroll_blit(rs)) {
             const int32_t dpx = phys_x - m_last_paint_phys_x;
             const int32_t dpy = phys_y - m_last_paint_phys_y;
             if (dpx == 0 && dpy != 0 && m_hscroll.max_scroll() <= 0.5f) {
@@ -47527,12 +47528,17 @@ void RenderScrollView::paint(PaintContext& ctx) {
         }
         m_last_paint_phys_x = phys_x;
         m_last_paint_phys_y = phys_y;
-        m_last_paint_scale = rs;
-        m_has_last_paint_pos = true;
+        record_paint_layout_state(rs);
 
         m_child_box->set_offset(Vec2{-snapped_x, -snapped_y});
         PaintContext::OffsetScope scroll_scope(ctx, m_child_box->offset());
         m_child_box->paint(ctx);
+        // 若子树在绘制期间又触发了重排（例如折叠动画末帧进度变化、滚动偏移钳制后的二次布局），
+        // 本帧画面变化并非纯滚动平移，禁止位图搬移与跳过脏瓦片重绘，避免旧宽度/旧位置像素残留。
+        if (m_child_box->needs_layout() || m_child_box->child_needs_layout()) {
+            ctx.disable_scroll_blit();
+            eligible_direct_scroll = false;
+        }
     }
     st.pop_content_clip(ctx);
 
@@ -47563,7 +47569,8 @@ bool RenderScrollView::try_direct_cpu_scroll_repaint(
     if (m_hscroll.max_scroll() > 0.5f || !m_has_last_paint_pos) return false;
 
     const float rs = std::max(0.5f, render_scale);
-    if (std::abs(m_last_paint_scale - rs) >= 0.001f) return false;
+    if (!layout_stable_for_scroll_blit(rs)) return false;
+    if (m_child_box->needs_layout() || m_child_box->child_needs_layout()) return false;
 
     const float prev_offset = m_scroll.offset();
     const bool v_anim = m_scroll.update_frame();
@@ -47763,6 +47770,7 @@ bool RenderScrollView::try_direct_cpu_scroll_repaint(
     }
 
     m_last_paint_phys_y = phys_y;
+    record_paint_layout_state(rs);
     if (v_anim) mark_needs_paint();
     out_dirty_x = static_cast<uint32_t>(vp_x0);
     out_dirty_y = static_cast<uint32_t>(vp_y0);
@@ -49483,7 +49491,10 @@ void FluentSettingsExpanderStyle::update_animation(StyleHost& host) {
         return;
     }
     if (std::abs(m_expand_anim - target) < 0.004f) {
-        m_expand_anim = target;
+        if (m_expand_anim != target) {
+            m_expand_anim = target;
+            host.request_layout();
+        }
         return;
     }
     auto now = std::chrono::steady_clock::now();
@@ -49612,9 +49623,8 @@ void FluentSettingsExpanderStyle::paint(PaintContext& ctx,
     // 1. 头部底板 + 展开体底板
     ctx.push_clip(bounds, 4.0f);
     ctx.draw_rect(Rect::from_xywh(0.0f, 0.0f, w, metrics.header_h), hdr_bg, 0.0f, 0.0f);
-    if (show_body) {
-        ctx.draw_rect(Rect::from_xywh(0.0f, metrics.header_h, w, std::max(0.0f, h - metrics.header_h)), body_bg, 0.0f, 0.0f);
-    }
+    // 无论 show_body 与否都用不透明底板填满 [header_h, h)，覆盖动画末帧尚未重排收敛的残余高度，杜绝旧像素残留
+    ctx.draw_rect(Rect::from_xywh(0.0f, metrics.header_h, w, std::max(0.0f, h - metrics.header_h)), body_bg, 0.0f, 0.0f);
 
     if (t.resolve_pointer_reveal(config.enable_pointer_reveal) && state.pointer_in_header && !data.disabled) {
         const Color surface = t.is_dark ? Color{1.0f, 1.0f, 1.0f, 0.08f}

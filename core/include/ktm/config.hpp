@@ -45,6 +45,7 @@ struct AppConfig {
     bool show_virtual_network_adapters = true;
     int gpu_view_mode = 0;
     std::string gpu_focus_engine = "3D";
+    std::vector<uint32_t> perf_colors; // 性能曲线自定义颜色（RGB，最多 8 项；空表示默认色）
     std::string perf_selected = "cpu";
     std::vector<std::string> perf_sidebar_order;
     int startup_pivot_idx = 0;
