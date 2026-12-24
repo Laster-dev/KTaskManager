@@ -56,6 +56,15 @@ public:
         double gpu_percent,
         double disk_bytes_per_sec) noexcept;
 
+    static double estimate_power_score(
+        double cpu_percent,
+        double gpu_percent,
+        double disk_bytes_per_sec) noexcept;
+
+    // Updates ProcessInfo::power_usage_trend from the per-process EMA of the power score.
+    // Must be called once per sample tick after final CPU/GPU/disk values are known.
+    void update_power_trends(std::vector<ProcessInfo>& processes);
+
 private:
     struct ProcessKey {
         uint32_t pid = 0;
@@ -118,6 +127,14 @@ private:
     std::unordered_map<ProcessKey, StaticProcessCache, ProcessKeyHash> static_cache_;
     std::unordered_map<std::string, CachedVersionInfo> version_cache_; // Keyed by lowercased image_path
     std::unordered_map<ProcessKey, PrevProcessSample, ProcessKeyHash> prev_samples_;
+
+    struct PowerTrendSample {
+        double ema_score = 0.0;
+        uint64_t last_tick = 0;
+        bool initialized = false;
+    };
+    uint64_t power_trend_tick_ = 0;
+    std::unordered_map<ProcessKey, PowerTrendSample, ProcessKeyHash> power_trend_samples_;
 };
 
 } // namespace ktm

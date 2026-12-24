@@ -347,6 +347,7 @@ std::string fmt_uptime(uint64_t seconds);
 std::string fmt_cpu_time(uint64_t time_100ns);
 const char* proc_status_label(ktm::ProcessStatus s) noexcept;
 const char* power_usage_label(ktm::PowerUsageLevel p) noexcept;
+std::string power_usage_trend_label(ktm::PowerUsageLevel p, ktm::PowerUsageTrend t);
 const char* arch_label(ktm::ProcessArchitecture a) noexcept;
 const char* integrity_label(ktm::IntegrityLevel i) noexcept;
 const char* service_state_label(ktm::ServiceState s) noexcept;

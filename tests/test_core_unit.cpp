@@ -349,6 +349,68 @@ static void test_process_grouping() {
     }
 }
 
+static void test_power_trend_and_gpu_engine_aggregation() {
+    KTM_EXPECT_NEAR(ProcessCollector::estimate_power_score(10.0, 5.0, 0.0), 14.0, 1e-6);
+    KTM_EXPECT_NEAR(ProcessCollector::estimate_power_score(0.0, 0.0, 10.0 * 1024.0 * 1024.0), 1.5, 1e-6);
+
+    ProcessCollector collector;
+    std::vector<ProcessInfo> procs(1);
+    procs[0].pid = 4242;
+    procs[0].create_time_100ns = 1234;
+    procs[0].cpu_percent = 5.0;
+    collector.update_power_trends(procs);
+    KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Stable);
+
+    procs[0].cpu_percent = 60.0;
+    collector.update_power_trends(procs);
+    KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Rising);
+
+    procs[0].cpu_percent = 0.0;
+    collector.update_power_trends(procs);
+    KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Falling);
+
+    for (int i = 0; i < 30; ++i) {
+        collector.update_power_trends(procs);
+    }
+    KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Stable);
+
+    // Group aggregation: dominant GPU engine + trend of the heaviest power consumer.
+    std::vector<ProcessInfo> members;
+    ProcessInfo parent;
+    parent.pid = 500;
+    parent.name = "app.exe";
+    parent.display_name = "App";
+    parent.create_time_100ns = 100;
+    parent.cpu_percent = 2.0;
+    parent.gpu_percent = 4.0;
+    parent.gpu_engine = "3D";
+    parent.power_usage_trend = PowerUsageTrend::Stable;
+    members.push_back(parent);
+
+    ProcessInfo child;
+    child.pid = 501;
+    child.parent_pid = 500;
+    child.name = "app.exe";
+    child.display_name = "App";
+    child.create_time_100ns = 200;
+    child.cpu_percent = 80.0;
+    child.gpu_percent = 35.0;
+    child.gpu_engine = "Video Decode";
+    child.power_usage_trend = PowerUsageTrend::Rising;
+    members.push_back(child);
+
+    auto groups = ProcessCollector::build_process_groups(members);
+    const ProcessGroup* grp = nullptr;
+    for (const auto& g : groups) {
+        if (g.child_pids.size() == 2) grp = &g;
+    }
+    KTM_EXPECT_TRUE(grp != nullptr);
+    if (grp) {
+        KTM_EXPECT_TRUE(grp->gpu_engine == "Video Decode");
+        KTM_EXPECT_EQ(grp->power_usage_trend, PowerUsageTrend::Rising);
+    }
+}
+
 static void test_snapshot_query_sort_and_search() {
     SystemSnapshot snap;
 
@@ -841,6 +903,7 @@ int main() {
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);
     ktm::test::run_test("ProcessGrouping", test_process_grouping);
+    ktm::test::run_test("PowerTrendAndGpuEngineAggregation", test_power_trend_and_gpu_engine_aggregation);
     ktm::test::run_test("SnapshotQuerySortAndSearch", test_snapshot_query_sort_and_search);
     ktm::test::run_test("AppConfigRoundTrip", test_app_config_roundtrip);
     ktm::test::run_test("AppHistoryAndUacApi", test_app_history_and_uac_api);

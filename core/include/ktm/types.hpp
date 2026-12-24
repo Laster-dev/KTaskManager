@@ -254,6 +254,12 @@ enum class PowerUsageLevel : uint8_t {
     VeryHigh
 };
 
+enum class PowerUsageTrend : uint8_t {
+    Stable = 0,
+    Rising,
+    Falling
+};
+
 enum class IntegrityLevel : uint8_t {
     Unknown = 0,
     Untrusted,

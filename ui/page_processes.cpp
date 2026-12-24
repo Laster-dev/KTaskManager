@@ -25,7 +25,9 @@ enum class ProcColId : uint8_t {
     Disk,
     Network,
     Gpu,
-    PowerUsage
+    GpuEngine,
+    PowerUsage,
+    PowerUsageTrend
 };
 
 struct ProcColMeta {
@@ -50,7 +52,9 @@ constexpr ProcColMeta kProcCols[] = {
     {ProcColId::Disk,        "Disk",          94.0f, true,  true,  true},
     {ProcColId::Network,     "Network",          94.0f, true,  true,  true},
     {ProcColId::Gpu,         "GPU",           80.0f, true,  true,  true},
+    {ProcColId::GpuEngine,   "GPU engine",   118.0f, false, false, true},
     {ProcColId::PowerUsage,  "Power usage", 100.0f, false, false, true},
+    {ProcColId::PowerUsageTrend, "Power usage trend", 132.0f, false, false, true},
 };
 
 constexpr size_t kProcColCount = sizeof(kProcCols) / sizeof(kProcCols[0]);
@@ -127,7 +131,19 @@ ktm::ProcessSortColumn map_proc_col_id(ProcColId cid) noexcept {
 bool needs_custom_group_sort(ProcColId cid) noexcept {
     return cid == ProcColId::Type || cid == ProcColId::Publisher ||
            cid == ProcColId::ImageName || cid == ProcColId::CommandLine ||
-           cid == ProcColId::PowerUsage;
+           cid == ProcColId::GpuEngine || cid == ProcColId::PowerUsage ||
+           cid == ProcColId::PowerUsageTrend;
+}
+
+int cmp_power_trend(ktm::PowerUsageLevel la, ktm::PowerUsageTrend ta,
+                    ktm::PowerUsageLevel lb, ktm::PowerUsageTrend tb) noexcept {
+    if (la != lb) return (la < lb) ? -1 : 1;
+    auto rank = [](ktm::PowerUsageTrend t) noexcept {
+        return t == ktm::PowerUsageTrend::Falling ? 0 : (t == ktm::PowerUsageTrend::Rising ? 2 : 1);
+    };
+    const int ra = rank(ta);
+    const int rb = rank(tb);
+    return (ra < rb) ? -1 : ((ra > rb) ? 1 : 0);
 }
 
 int cmp_proc_info_extra(const ktm::ProcessInfo* a, const ktm::ProcessInfo* b, ProcColId cid) {
@@ -140,8 +156,11 @@ int cmp_proc_info_extra(const ktm::ProcessInfo* a, const ktm::ProcessInfo* b, Pr
         case ProcColId::Publisher:   return cmp_str(a->publisher, b->publisher);
         case ProcColId::ImageName:   return cmp_str(a->name, b->name);
         case ProcColId::CommandLine: return cmp_str(a->command_line, b->command_line);
+        case ProcColId::GpuEngine:   return cmp_str(a->gpu_engine, b->gpu_engine);
         case ProcColId::PowerUsage:
             return (a->power_usage < b->power_usage) ? -1 : ((a->power_usage > b->power_usage) ? 1 : 0);
+        case ProcColId::PowerUsageTrend:
+            return cmp_power_trend(a->power_usage, a->power_usage_trend, b->power_usage, b->power_usage_trend);
         default: return 0;
     }
 }
@@ -430,8 +449,16 @@ void build_group_cells(
                 out_cells.push_back(fmt_percent(g->gpu_percent));
                 out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(g->gpu_percent)});
                 break;
+            case ProcColId::GpuEngine:
+                out_cells.push_back(g->gpu_engine);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
             case ProcColId::PowerUsage:
                 out_cells.push_back(power_usage_label(g->power_usage));
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::PowerUsageTrend:
+                out_cells.push_back(power_usage_trend_label(g->power_usage, g->power_usage_trend));
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
         }
@@ -506,8 +533,16 @@ void build_process_cells(
                 out_cells.push_back(fmt_percent(p->gpu_percent));
                 out_meta.push_back(ktui::DataGridCellMeta{.heat = heat_from_percent(p->gpu_percent)});
                 break;
+            case ProcColId::GpuEngine:
+                out_cells.push_back(p->gpu_engine);
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
             case ProcColId::PowerUsage:
                 out_cells.push_back(power_usage_label(p->power_usage));
+                out_meta.push_back(ktui::DataGridCellMeta{});
+                break;
+            case ProcColId::PowerUsageTrend:
+                out_cells.push_back(power_usage_trend_label(p->power_usage, p->power_usage_trend));
                 out_meta.push_back(ktui::DataGridCellMeta{});
                 break;
         }
@@ -552,6 +587,10 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
                 ord = (a->category < b->category) ? -1 : ((a->category > b->category) ? 1 : 0);
             } else if (sort_id == ProcColId::PowerUsage) {
                 ord = (a->power_usage < b->power_usage) ? -1 : ((a->power_usage > b->power_usage) ? 1 : 0);
+            } else if (sort_id == ProcColId::GpuEngine) {
+                ord = ktm::win::compare_strings_native(a->gpu_engine, b->gpu_engine);
+            } else if (sort_id == ProcColId::PowerUsageTrend) {
+                ord = cmp_power_trend(a->power_usage, a->power_usage_trend, b->power_usage, b->power_usage_trend);
             } else {
                 auto ia = pid_map.find(a->primary_pid);
                 auto ib = pid_map.find(b->primary_pid);

@@ -9,6 +9,8 @@
 {"Disk", {"磁盘", "磁碟", "ディスク", "디스크", "Disque", "Datenträger", "Disco", "Диск"}},
 {"Network", {"网络", "網路", "ネットワーク", "네트워크", "Réseau", "Netzwerk", "Red", "Сеть"}},
 {"Power usage", {"电源使用情况", "電源使用情況", "電源の使用状況", "전원 사용", "Utilisation de l'alimentation", "Energienutzung", "Uso de energía", "Энергопотребление"}},
+{"GPU engine", {"GPU 引擎", "GPU 引擎", "GPU エンジン", "GPU 엔진", "Moteur GPU", "GPU-Modul", "Motor de GPU", "Механизм GPU"}},
+{"Power usage trend", {"电源使用趋势", "電源使用趨勢", "電源の使用傾向", "전원 사용 추세", "Tendance d'utilisation de l'alimentation", "Energienutzungstrend", "Tendencia de uso de energía", "Тенденция энергопотребления"}},
 {"Apps", {"应用", "應用程式", "アプリ", "앱", "Applications", "Apps", "Aplicaciones", "Приложения"}},
 {"Background processes", {"后台进程", "背景處理程序", "バックグラウンド プロセス", "백그라운드 프로세스", "Processus d'arrière-plan", "Hintergrundprozesse", "Procesos en segundo plano", "Фоновые процессы"}},
 {"Windows processes", {"Windows 进程", "Windows 處理程序", "Windows プロセス", "Windows 프로세스", "Processus Windows", "Windows-Prozesse", "Procesos de Windows", "Процессы Windows"}},

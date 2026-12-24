@@ -203,6 +203,16 @@ const char* power_usage_label(ktm::PowerUsageLevel p) noexcept {
     return KTMT("Very low");
 }
 
+std::string power_usage_trend_label(ktm::PowerUsageLevel p, ktm::PowerUsageTrend t) {
+    std::string text = power_usage_label(p);
+    if (t == ktm::PowerUsageTrend::Rising) {
+        text += " \xE2\x86\x91"; // ↑
+    } else if (t == ktm::PowerUsageTrend::Falling) {
+        text += " \xE2\x86\x93"; // ↓
+    }
+    return text;
+}
+
 const char* arch_label(ktm::ProcessArchitecture a) noexcept {
     switch (a) {
         case ktm::ProcessArchitecture::X64: return "x64";

@@ -1515,13 +1515,53 @@ PowerUsageLevel ProcessCollector::estimate_power_usage(
     double cpu_percent,
     double gpu_percent,
     double disk_bytes_per_sec) noexcept {
-    const double disk_mb_s = disk_bytes_per_sec / (1024.0 * 1024.0);
-    const double score = cpu_percent * 1.0 + gpu_percent * 0.8 + disk_mb_s * 0.15;
+    const double score = estimate_power_score(cpu_percent, gpu_percent, disk_bytes_per_sec);
     if (score >= 25.0) return PowerUsageLevel::VeryHigh;
     if (score >= 12.0) return PowerUsageLevel::High;
     if (score >= 4.0)  return PowerUsageLevel::Moderate;
     if (score >= 0.8)  return PowerUsageLevel::Low;
     return PowerUsageLevel::VeryLow;
+}
+
+double ProcessCollector::estimate_power_score(
+    double cpu_percent,
+    double gpu_percent,
+    double disk_bytes_per_sec) noexcept {
+    const double disk_mb_s = disk_bytes_per_sec / (1024.0 * 1024.0);
+    return cpu_percent * 1.0 + gpu_percent * 0.8 + disk_mb_s * 0.15;
+}
+
+void ProcessCollector::update_power_trends(std::vector<ProcessInfo>& processes) {
+    const uint64_t tick = ++power_trend_tick_;
+    for (auto& p : processes) {
+        if (p.pid == 0) continue;
+        const double score = estimate_power_score(p.cpu_percent, p.gpu_percent, p.disk_total_bytes_per_sec);
+        const ProcessKey key{p.pid, p.create_time_100ns};
+        auto& sample = power_trend_samples_[key];
+        if (!sample.initialized) {
+            sample.ema_score = score;
+            sample.initialized = true;
+            p.power_usage_trend = PowerUsageTrend::Stable;
+        } else {
+            const double hysteresis = std::max(0.5, sample.ema_score * 0.25);
+            if (score > sample.ema_score + hysteresis) {
+                p.power_usage_trend = PowerUsageTrend::Rising;
+            } else if (score < sample.ema_score - hysteresis) {
+                p.power_usage_trend = PowerUsageTrend::Falling;
+            } else {
+                p.power_usage_trend = PowerUsageTrend::Stable;
+            }
+            sample.ema_score = sample.ema_score * 0.7 + score * 0.3;
+        }
+        sample.last_tick = tick;
+    }
+    for (auto it = power_trend_samples_.begin(); it != power_trend_samples_.end();) {
+        if (it->second.last_tick != tick) {
+            it = power_trend_samples_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void ProcessCollector::collect(
@@ -2459,6 +2499,28 @@ std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vect
         if (g.cpu_percent > 100.0) g.cpu_percent = 100.0;
         if (g.gpu_percent > 100.0) g.gpu_percent = 100.0;
         g.power_usage = estimate_power_usage(g.cpu_percent, g.gpu_percent, g.disk_bytes_per_sec);
+
+        // GPU engine: the dominant engine among group members; power trend: that of the
+        // member with the highest estimated power score.
+        const ProcessInfo* top_gpu_proc = nullptr;
+        const ProcessInfo* top_power_proc = nullptr;
+        double top_power_score = -1.0;
+        for (uint32_t cpid : g.child_pids) {
+            auto cpit = pid_to_proc_idx.find(cpid);
+            if (cpit == pid_to_proc_idx.end()) continue;
+            const auto& cp = processes[cpit->second];
+            if (!cp.gpu_engine.empty() && cp.gpu_percent > 0.0 &&
+                (!top_gpu_proc || cp.gpu_percent > top_gpu_proc->gpu_percent)) {
+                top_gpu_proc = &cp;
+            }
+            const double score = estimate_power_score(cp.cpu_percent, cp.gpu_percent, cp.disk_total_bytes_per_sec);
+            if (!top_power_proc || score > top_power_score) {
+                top_power_proc = &cp;
+                top_power_score = score;
+            }
+        }
+        g.gpu_engine = top_gpu_proc ? top_gpu_proc->gpu_engine : std::string();
+        g.power_usage_trend = top_power_proc ? top_power_proc->power_usage_trend : PowerUsageTrend::Stable;
     }
 
     return groups;
