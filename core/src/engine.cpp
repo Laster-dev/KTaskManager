@@ -226,11 +226,10 @@ struct TaskManagerEngine::Impl {
                         p.gpu_dedicated_bytes = it->second.dedicated_bytes;
                         p.gpu_shared_bytes = it->second.shared_bytes;
                         p.gpu_engine = it->second.top_engine;
-                        p.power_usage = ProcessCollector::estimate_power_usage(
-                            p.cpu_percent, p.gpu_percent, p.disk_total_bytes_per_sec);
                     }
                 }
             }
+            // Recomputes power_usage / power_usage_trend for all processes (including CPU-only ones).
             process_collector.update_power_trends(cached_procs);
             cached_groups = ProcessCollector::build_process_groups(cached_procs);
             ProcessCollector::append_system_pseudo_groups(

@@ -254,6 +254,8 @@ enum class PowerUsageLevel : uint8_t {
     VeryHigh
 };
 
+// Enum values are not a sort order: UI sorting uses an explicit rank
+// (Falling < Stable < Rising). Do not compare these values with < / >.
 enum class PowerUsageTrend : uint8_t {
     Stable = 0,
     Rising,

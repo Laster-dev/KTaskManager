@@ -61,7 +61,8 @@ public:
         double gpu_percent,
         double disk_bytes_per_sec) noexcept;
 
-    // Updates ProcessInfo::power_usage_trend from the per-process EMA of the power score.
+    // Updates ProcessInfo::power_usage and power_usage_trend for every process from the
+    // current CPU/GPU/disk values (EMA of the power score drives the trend).
     // Must be called once per sample tick after final CPU/GPU/disk values are known.
     void update_power_trends(std::vector<ProcessInfo>& processes);
 

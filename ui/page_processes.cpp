@@ -52,7 +52,7 @@ constexpr ProcColMeta kProcCols[] = {
     {ProcColId::Disk,        "Disk",          94.0f, true,  true,  true},
     {ProcColId::Network,     "Network",          94.0f, true,  true,  true},
     {ProcColId::Gpu,         "GPU",           80.0f, true,  true,  true},
-    {ProcColId::GpuEngine,   "GPU engine",   118.0f, false, false, true},
+    {ProcColId::GpuEngine,   "GPU engine",   152.0f, false, false, true},
     {ProcColId::PowerUsage,  "Power usage", 100.0f, false, false, true},
     {ProcColId::PowerUsageTrend, "Power usage trend", 132.0f, false, false, true},
 };

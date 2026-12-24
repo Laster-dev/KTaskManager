@@ -360,14 +360,18 @@ static void test_power_trend_and_gpu_engine_aggregation() {
     procs[0].cpu_percent = 5.0;
     collector.update_power_trends(procs);
     KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Stable);
+    // A CPU-only process (never present in gpu_by_pid) still gets its power level recomputed.
+    KTM_EXPECT_EQ(procs[0].power_usage, PowerUsageLevel::Moderate);
 
     procs[0].cpu_percent = 60.0;
     collector.update_power_trends(procs);
     KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Rising);
+    KTM_EXPECT_EQ(procs[0].power_usage, PowerUsageLevel::VeryHigh);
 
     procs[0].cpu_percent = 0.0;
     collector.update_power_trends(procs);
     KTM_EXPECT_EQ(procs[0].power_usage_trend, PowerUsageTrend::Falling);
+    KTM_EXPECT_EQ(procs[0].power_usage, PowerUsageLevel::VeryLow);
 
     for (int i = 0; i < 30; ++i) {
         collector.update_power_trends(procs);
@@ -383,7 +387,7 @@ static void test_power_trend_and_gpu_engine_aggregation() {
     parent.create_time_100ns = 100;
     parent.cpu_percent = 2.0;
     parent.gpu_percent = 4.0;
-    parent.gpu_engine = "3D";
+    parent.gpu_engine = "GPU 0 - 3D";
     parent.power_usage_trend = PowerUsageTrend::Stable;
     members.push_back(parent);
 
@@ -395,7 +399,7 @@ static void test_power_trend_and_gpu_engine_aggregation() {
     child.create_time_100ns = 200;
     child.cpu_percent = 80.0;
     child.gpu_percent = 35.0;
-    child.gpu_engine = "Video Decode";
+    child.gpu_engine = "GPU 0 - Video Decode";
     child.power_usage_trend = PowerUsageTrend::Rising;
     members.push_back(child);
 
@@ -406,7 +410,7 @@ static void test_power_trend_and_gpu_engine_aggregation() {
     }
     KTM_EXPECT_TRUE(grp != nullptr);
     if (grp) {
-        KTM_EXPECT_TRUE(grp->gpu_engine == "Video Decode");
+        KTM_EXPECT_TRUE(grp->gpu_engine == "GPU 0 - Video Decode");
         KTM_EXPECT_EQ(grp->power_usage_trend, PowerUsageTrend::Rising);
     }
 }

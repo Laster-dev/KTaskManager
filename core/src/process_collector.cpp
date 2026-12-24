@@ -1535,6 +1535,7 @@ void ProcessCollector::update_power_trends(std::vector<ProcessInfo>& processes) 
     const uint64_t tick = ++power_trend_tick_;
     for (auto& p : processes) {
         if (p.pid == 0) continue;
+        p.power_usage = estimate_power_usage(p.cpu_percent, p.gpu_percent, p.disk_total_bytes_per_sec);
         const double score = estimate_power_score(p.cpu_percent, p.gpu_percent, p.disk_total_bytes_per_sec);
         const ProcessKey key{p.pid, p.create_time_100ns};
         auto& sample = power_trend_samples_[key];
