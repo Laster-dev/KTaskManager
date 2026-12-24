@@ -50070,7 +50070,11 @@ private:
         if (is_overlay_pane(eff) && size().x > 1.0f) {
             open_w = std::min(open_w, std::max(220.0f, std::round(size().x * 0.78f)));
         }
-        return closed_w + (open_w - closed_w) * m_pane_open_anim;
+        float raw = closed_w + (open_w - closed_w) * m_pane_open_anim;
+        if (eff == NavigationPaneDisplayMode::Left && m_last_render_scale > 0.01f) {
+            raw = std::round(raw * m_last_render_scale) / m_last_render_scale;
+        }
+        return raw;
     }
 
     [[nodiscard]] float inline_reserved_left(NavigationPaneDisplayMode eff) const noexcept {
@@ -50230,6 +50234,11 @@ private:
     std::shared_ptr<RenderAutoSuggestBox> m_search_box;
     std::vector<std::pair<std::string, std::string>> m_search_map;
     std::chrono::steady_clock::time_point m_last_anim_time;
+    float m_last_render_scale{1.0f};
+    bool m_pane_slide_active{false};
+    bool m_pane_slide_can_blit{false};
+    float m_pane_slide_locked_w{0.0f};
+    int32_t m_prev_content_left_px{-1};
 };
 
 } // namespace ktui
