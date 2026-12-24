@@ -242,6 +242,7 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
     const std::string cid = mp.page_id + ":" + std::to_string(tab);
 
     if (state.chart_inspect.active && state.chart_inspect.chart_id == cid) {
+        chart_scroll_track_invalidate(cid.c_str());
         std::vector<WaveformSeries> frozen;
         frozen.reserve(state.chart_inspect.frozen_series.size());
         for (const auto& fs : state.chart_inspect.frozen_series) {
@@ -295,7 +296,7 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
             break;
     }
 
-    draw_win11_waveform(ctx, box, series, max_val, accent, theme.is_dark, 10, 10, phase);
+    draw_win11_waveform(ctx, box, series, max_val, accent, theme.is_dark, 10, 10, phase, cid.c_str());
 }
 
 ktui::WidgetPtr make_kv_row(UiAppState& state,

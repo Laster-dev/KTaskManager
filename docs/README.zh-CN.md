@@ -152,6 +152,10 @@ cmake --build --preset win-msvc-release
 ctest --preset win-msvc-release --output-on-failure
 ```
 
+### 3. KerneTile UI 框架修改规范
+- **严禁直接修改本仓库的 `third_party/kernetile/` 文件**。
+- 对 [KerneTile](https://github.com/Laster-dev/KerneTile) UI 框架的任何修复或改动，必须在同级上层目录的 `../KerneTile` 仓库中完成并通过 `python scripts/amalgamate.py --out dist/amalgamation` 打包后，再将打包产物（`kernetile.hpp` / `kernetile.cpp`）同步至本仓库的 `third_party/kernetile/` 使用。
+
 </details>
 
 ## Code Signing Policy

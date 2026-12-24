@@ -416,13 +416,47 @@ struct ProcessWindowAggregation {
     uint64_t subgroup_mask = 0;
 };
 
+struct VisibleWindowsSnapshot {
+    std::unordered_map<uint32_t, ProcessWindowAggregation> by_pid;
+    std::unordered_map<std::string, ProcessWindowAggregation> detached_by_aumid;
+};
+
+std::string query_window_aumid(HWND hwnd) {
+    // PKEY_AppUserModel_ID ({9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3} 5) is stored as a global atom on
+    // ApplicationFrameWindow by propsys/shell32; reading it directly avoids COM initialization overhead.
+    HANDLE prop = ::GetPropW(hwnd, L"{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3} 5");
+    if (!prop) {
+        return {};
+    }
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(prop);
+    if (raw == 0 || raw > 0xFFFFu) {
+        return {};
+    }
+    wchar_t atom_buf[512]{};
+    const UINT n = ::GlobalGetAtomNameW(static_cast<ATOM>(raw), atom_buf, 512);
+    if (n == 0) {
+        return {};
+    }
+    return win::wide_to_utf8(atom_buf, static_cast<int>(n));
+}
+
 // Matches Taskmgr.exe WdcWindowMonitor::ShouldIncludeDesktopWindow @ 0x14001B2A8,
 // EnumWindowsProc @ 0x14008D500, and DetermineProcessSubgroup @ 0x140023780.
-std::unordered_map<uint32_t, ProcessWindowAggregation> enumerate_visible_windows() {
-    std::unordered_map<uint32_t, ProcessWindowAggregation> by_pid;
+VisibleWindowsSnapshot enumerate_visible_windows() {
+    VisibleWindowsSnapshot out;
+    struct DetachedCoreWindow {
+        DWORD pid = 0;
+        std::string title;
+    };
+    struct DetachedFrameWindow {
+        uint64_t mask = 0;
+        WindowInfo info;
+    };
     struct EnumCtx {
-        std::unordered_map<uint32_t, ProcessWindowAggregation>* map;
+        VisibleWindowsSnapshot* out;
         GetWindowBandFn get_window_band;
+        std::vector<DetachedCoreWindow> detached_cores;
+        std::vector<DetachedFrameWindow> detached_frames;
     };
 
     static auto get_window_band_fn = reinterpret_cast<GetWindowBandFn>(
@@ -438,7 +472,7 @@ std::unordered_map<uint32_t, ProcessWindowAggregation> enumerate_visible_windows
         return h ? reinterpret_cast<GhostFromHungFn>(::GetProcAddress(h, "HungWindowFromGhostWindow")) : nullptr;
     }();
 
-    EnumCtx ctx{&by_pid, get_window_band_fn};
+    EnumCtx ctx{&out, get_window_band_fn, {}, {}};
 
     ::EnumWindows(
         [](HWND hwnd, LPARAM lparam) -> BOOL {
@@ -472,9 +506,21 @@ std::unordered_map<uint32_t, ProcessWindowAggregation> enumerate_visible_windows
             wchar_t cls_buf[128]{};
             const int cls_len = ::GetClassNameW(hwnd, cls_buf, 128);
             const std::wstring_view cls(cls_buf, static_cast<size_t>(std::max(0, cls_len)));
+            if (cls == L"Windows.UI.Core.CoreWindow") {
+                // Minimized/suspended UWP apps detach their CoreWindow as a top-level shell-cloaked window;
+                // record it as a fallback match for detached ApplicationFrameWindows without an AUMID prop.
+                wchar_t core_title[256]{};
+                const int core_tlen = ::GetWindowTextW(hwnd, core_title, 256);
+                DWORD core_pid = 0;
+                ::GetWindowThreadProcessId(hwnd, &core_pid);
+                if (core_pid != 0 && core_tlen > 0) {
+                    c->detached_cores.push_back({core_pid, win::wide_to_utf8(core_title, core_tlen)});
+                }
+                return TRUE;
+            }
             if (cls == L"Progman" || cls == L"WorkerW" || cls == L"Shell_TrayWnd" ||
                 cls == L"Shell_SecondaryTrayWnd" || cls == L"DummyDWMListenerWindow" ||
-                cls == L"EdgeUiInputWndClass" || cls == L"Windows.UI.Core.CoreWindow" ||
+                cls == L"EdgeUiInputWndClass" ||
                 cls == L"IME" || cls == L"MSCTFIME UI") {
                 return TRUE;
             }
@@ -510,12 +556,15 @@ std::unordered_map<uint32_t, ProcessWindowAggregation> enumerate_visible_windows
                     band = 1;
                 }
             }
-            if (band == 0x10 || band == 2) {
-                mask = kFlagBandSpecial;
-            } else if (band == 0x0D) {
+            if (band == 0x0D) {
                 mask = kFlagHostedWindow;
-            } else if (band == 1 || band == 8) {
+            } else if (band == 1 || band == 2 || band == 8 || band == 0x10) {
+                // ZBID_DESKTOP (1), ZBID_UIACCESS (2), ZBID_IMMERSIVE_INACTIVEMOBODY (8),
+                // and ZBID_SYSTEM_TOOLS (0x10) all host real top-level app windows.
                 mask = (owner == nullptr) ? kFlagWindowFrame : kFlagHostedWindow;
+                if (band == 2 || band == 0x10) {
+                    mask |= kFlagBandSpecial;
+                }
             }
 
             // Unwrap ApplicationFrameWindow: attribute UWP frame window to hosted CoreWindow child PID.
@@ -538,6 +587,21 @@ std::unordered_map<uint32_t, ProcessWindowAggregation> enumerate_visible_windows
                     },
                     reinterpret_cast<LPARAM>(&cs));
                 if (cs.target_pid == 0) {
+                    // Minimized/suspended UWP apps detach CoreWindow from ApplicationFrameWindow.
+                    // Attribute via PKEY_AppUserModel_ID (or fallback to detached CoreWindow title match)
+                    // so the app remains in "Apps" just like native Windows Task Manager.
+                    WindowInfo wi;
+                    wi.hwnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd));
+                    wi.title = win::wide_to_utf8(title_buf, title_len);
+                    wi.is_responding = (::IsHungAppWindow(hwnd) == FALSE);
+                    std::string frame_aumid = query_window_aumid(hwnd);
+                    if (!frame_aumid.empty()) {
+                        auto& agg = c->out->detached_by_aumid[win::to_lower_ascii(frame_aumid)];
+                        agg.subgroup_mask |= mask;
+                        agg.windows.push_back(std::move(wi));
+                    } else {
+                        c->detached_frames.push_back({mask, std::move(wi)});
+                    }
                     return TRUE;
                 }
                 pid = cs.target_pid;
@@ -548,14 +612,25 @@ std::unordered_map<uint32_t, ProcessWindowAggregation> enumerate_visible_windows
             wi.title = win::wide_to_utf8(title_buf, title_len);
             wi.is_responding = (::IsHungAppWindow(hwnd) == FALSE);
 
-            auto& agg = (*c->map)[pid];
+            auto& agg = c->out->by_pid[pid];
             agg.subgroup_mask |= mask;
             agg.windows.push_back(std::move(wi));
             return TRUE;
         },
         reinterpret_cast<LPARAM>(&ctx));
 
-    return by_pid;
+    for (auto& df : ctx.detached_frames) {
+        for (const auto& dc : ctx.detached_cores) {
+            if (dc.title == df.info.title) {
+                auto& agg = out.by_pid[dc.pid];
+                agg.subgroup_mask |= df.mask;
+                agg.windows.push_back(std::move(df.info));
+                break;
+            }
+        }
+    }
+
+    return out;
 }
 
 std::string query_process_aumid(HANDLE hproc) {
@@ -1994,7 +2069,8 @@ void ProcessCollector::collect(
             }
         }
 
-        if (auto win_it = visible_windows.find(info.pid); win_it != visible_windows.end() && !win_it->second.windows.empty()) {
+        if (auto win_it = visible_windows.by_pid.find(info.pid);
+            win_it != visible_windows.by_pid.end() && !win_it->second.windows.empty()) {
             info.has_visible_window = true;
             meta.tm_flags |= win_it->second.subgroup_mask;
             info.windows = std::move(win_it->second.windows);
@@ -2002,6 +2078,19 @@ void ProcessCollector::collect(
                 if (!w.is_responding) {
                     info.status = ProcessStatus::NotResponding;
                     break;
+                }
+            }
+        } else if (!info.aumid.empty()) {
+            if (auto ait = visible_windows.detached_by_aumid.find(win::to_lower_ascii(info.aumid));
+                ait != visible_windows.detached_by_aumid.end() && !ait->second.windows.empty()) {
+                info.has_visible_window = true;
+                meta.tm_flags |= ait->second.subgroup_mask;
+                info.windows = std::move(ait->second.windows);
+                for (const auto& w : info.windows) {
+                    if (!w.is_responding) {
+                        info.status = ProcessStatus::NotResponding;
+                        break;
+                    }
                 }
             }
         }

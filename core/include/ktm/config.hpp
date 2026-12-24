@@ -48,6 +48,7 @@ struct AppConfig {
     std::vector<uint32_t> perf_colors; // 性能曲线自定义颜色（RGB，最多 8 项；空表示默认色）
     std::string perf_selected = "cpu";
     std::vector<std::string> perf_sidebar_order;
+    float perf_sidebar_width = 0.0f; // 0 = 按界面密度使用默认宽度
     int startup_pivot_idx = 0;
     int settings_pivot_idx = 0;
     uint64_t app_history_reset_time_ft = 0;

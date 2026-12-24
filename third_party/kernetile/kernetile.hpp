@@ -64,6 +64,20 @@ enum class PrimitiveFlags : uint16_t {
     IsLineSegment     = 0x8000  // 原生解析抗锯齿胶囊线段 (radii=端点x0,y0,x1,y1, border_width=半宽)
 };
 
+// 原生波形/面积带图元标识：复用 IsLineSegment | IsSubpixelGlyph 组合位 (0xC000)。
+// 现有管线中一条解析线段不可能同时是次像素字形，该组合为保留语义，
+// 无需挤占已满的 16 位 PrimitiveFlags，也不改变 80B UiPrimitive 的 GPU 二进制布局。
+// 波形图元字段约定 (与 CPU 光栅化器及四套着色器严格一致)：
+//   bounds  = 图元物理包围盒 (供 tile binning 与 clip)
+//   radii   = (x0, dx, y_base, y_scale)  采样点 x 与高度→y 映射
+//   effects = (stroke_half, fill_alpha, dash_period, dash_duty) 描边/填充/虚线
+//   uv_min  = 波形 1D 高度数据在 StructuredBuffer 中的起始下标 (uint32)
+//   uv_max  = 采样点数 (uint32)
+//   color   = 描边颜色 (预乘线性光)，面积填充复用同色并乘以 fill_alpha
+inline constexpr uint16_t kWaveformFlagBits =
+    static_cast<uint16_t>(PrimitiveFlags::IsLineSegment) |
+    static_cast<uint16_t>(PrimitiveFlags::IsSubpixelGlyph);
+
 // ClipRect::flags 位掩码定义
 inline constexpr uint32_t kClipFlagRevealBounds  = 0x0001u; // 标记该裁剪节点为 PointerReveal 控件外边界
 inline constexpr uint32_t kClipFlagFeatherTop    = 0x0002u; // 顶部边缘渐隐羽化 (仅上下时 reserved 低 16 位 px*16；含左右时为 4x8bit px*2)
@@ -816,13 +830,14 @@ public:
         m_prev_signatures.resize(initial_tile_capacity, 0);
     }
 
-    // 更新帧图元并检测脏瓦片 (支持传入裁剪栈以精确追踪局部裁剪变化，避免全屏失效)
+    // 更新帧图元并检测脏瓦片 (支持传入裁剪栈与波形高度数据以精确追踪局部变化，避免漏标脏或全屏失效)
     [[nodiscard]] const DirtyTrackingResult& update(
         const TileGrid& grid,
         std::span<const core::TileHeader> headers,
         std::span<const uint32_t> indices,
         std::span<const core::UiPrimitive> primitives,
-        std::span<const core::ClipRect> clips = {});
+        std::span<const core::ClipRect> clips = {},
+        std::span<const float> waveform_data = {});
 
     [[nodiscard]] const DirtyTrackingResult& get_result() const noexcept {
         return m_result;
@@ -1794,6 +1809,7 @@ public:
         uint32_t                           color_atlas_width{0};
         uint32_t                           color_atlas_height{0};
         std::span<const DirectImageRef>    direct_images{};
+        std::span<const float>             waveform_data{}; // 原生波形图元的 1D 归一化高度数据
         uint32_t                           thread_count{0}; // 0 代表自适应计算
         bool                               mica_enabled{false};
         std::array<uint32_t, 16>           mica_grid{};
@@ -1830,7 +1846,8 @@ public:
         uint32_t color_atlas_height = 0,
         bool enable_dithering = false,
         bool enable_font_gamma = true,
-        bool enable_acrylic_grain = false);
+        bool enable_acrylic_grain = false,
+        const float* waveform_data = nullptr);
 
     // 数学内核 (与 Slang / DXIL 着色器完全相同的 Abramowitz & Stegun 系数)
     static float erf_approx(float x) noexcept;
@@ -1843,6 +1860,7 @@ public:
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -2057,6 +2075,24 @@ public:
         (void)p1; (void)p2; (void)color; (void)stroke_width;
     }
 
+    // 原生波形/面积带图元 (物理像素坐标，1 序列 = 1 图元)
+    // bounds 为图元覆盖盒；采样点 i 的坐标 x = x0 + i*dx, y = y_base + h[i]*y_scale
+    // heights 为归一化高度 [0,1]，内部追加到 1D 高度缓冲并返回起始下标
+    virtual void draw_waveform(
+        math::Rect bounds,
+        float x0, float dx,
+        float y_base, float y_scale,
+        std::span<const float> heights,
+        math::Color stroke_color,
+        float stroke_width,
+        float fill_alpha,
+        float dash_period = 0.0f,
+        float dash_duty = 0.5f) {
+        (void)bounds; (void)x0; (void)dx; (void)y_base; (void)y_scale;
+        (void)heights; (void)stroke_color; (void)stroke_width;
+        (void)fill_alpha; (void)dash_period; (void)dash_duty;
+    }
+
     virtual void draw_pointer_reveal(
         math::Rect widget_bounds,
         math::Vec2 cursor_pos,
@@ -2214,6 +2250,20 @@ public:
                                      const float* extra_dirty_ltrb = nullptr, uint32_t extra_dirty_count = 0) {
         (void)vx0; (void)vy0; (void)vx1; (void)vy1; (void)dy_px;
         (void)extra_dirty_ltrb; (void)extra_dirty_count;
+    }
+
+    // 图表水平滚动增量搬移：多区域整数像素平移 + 每区域额外强制重绘矩形 (ltrb 以像素为单位)
+    struct ChartScrollRegionPx {
+        uint32_t x0{0};
+        uint32_t y0{0};
+        uint32_t x1{0};
+        uint32_t y1{0};
+        int32_t dx_px{0};
+        const uint32_t* extra_ltrb{nullptr};
+        uint32_t extra_count{0};
+    };
+    virtual void set_gpu_chart_scroll_blits(const ChartScrollRegionPx* regions, size_t count) {
+        (void)regions; (void)count;
     }
 
     virtual void set_compute_target(void* window, void* display = nullptr) { (void)window; (void)display; }
@@ -10815,7 +10865,9 @@ private:
 // ===== END core/include/kernetile/fx/vector_path.hpp =====
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <span>
 #include <unordered_map>
 #include <vector>
 #include <string_view>
@@ -10940,7 +10992,6 @@ public:
             // 同帧出现多个独立滚动区移动时保守回退全量重绘
             m_scroll_blit.blocked = true;
             m_scroll_blit.valid = false;
-            m_scroll_blit.extra_dirty_count = 0;
             return;
         }
         Rect world{
@@ -11001,6 +11052,91 @@ public:
 
     [[nodiscard]] const ScrollBlitHint& scroll_blit_hint() const noexcept {
         return m_scroll_blit;
+    }
+
+    // 图表水平增量滚动提示：对内容自包含的绘图区做整数像素平移，仅重绘少量瓦片 (网格竖线列 + 新露出的列 + 边界瓦片)
+    struct ChartScrollBlitHint {
+        struct Region {
+            Rect rect_px{};
+            int32_t dx_px{0};
+            uint8_t extra_begin{0};
+            uint8_t extra_count{0};
+        };
+        static constexpr int kMaxRegions = 4;
+        static constexpr int kMaxExtraDirty = 40;
+        Region regions[kMaxRegions]{};
+        uint8_t region_count{0};
+        Rect extra_dirty_px[kMaxExtraDirty]{};
+        uint8_t extra_dirty_count{0};
+        bool blocked{false};
+    };
+
+    void reset_chart_scroll_blit() noexcept { m_chart_blit = ChartScrollBlitHint{}; }
+
+    // 计算局部矩形对应的设备像素平移区域 (与 push_clip 相同的取整规则，并与当前裁剪栈求交)
+    [[nodiscard]] Rect chart_blit_rect_px(Rect local_rect) const noexcept {
+        Rect world = to_absolute_rect(local_rect);
+        if (!m_clip_stack.empty()) {
+            world = world.intersection(m_clip_stack.back());
+        }
+        Rect px = to_pixels(world);
+        px.min_x = std::round(px.min_x);
+        px.min_y = std::round(px.min_y);
+        px.max_x = std::round(px.max_x);
+        px.max_y = std::round(px.max_y);
+        return px;
+    }
+
+    // 报告一个水平平移区域 (local_rect 为局部坐标，必须落在当前裁剪栈内)；返回是否登记成功
+    bool report_chart_scroll_blit(Rect local_rect, int32_t dx_px) noexcept {
+        if (m_chart_blit.blocked || dx_px == 0 || m_has_transform || m_opacity < 0.999f) {
+            m_chart_blit.blocked = true;
+            return false;
+        }
+        if (m_chart_blit.region_count >= ChartScrollBlitHint::kMaxRegions) {
+            m_chart_blit.blocked = true;
+            return false;
+        }
+        Rect world = to_absolute_rect(local_rect);
+        if (!m_clip_stack.empty()) {
+            world = world.intersection(m_clip_stack.back());
+        }
+        if (world.width() < 32.0f || world.height() < 32.0f) return false;
+        Rect px = chart_blit_rect_px(local_rect);
+        if (px.max_x - px.min_x < 32.0f || px.max_y - px.min_y < 32.0f) return false;
+        if (std::abs(dx_px) >= static_cast<int32_t>(px.max_x - px.min_x)) return false;
+        auto& r = m_chart_blit.regions[m_chart_blit.region_count++];
+        r.rect_px = px;
+        r.dx_px = dx_px;
+        r.extra_begin = m_chart_blit.extra_dirty_count;
+        r.extra_count = 0;
+        return true;
+    }
+
+    // 为最近一次登记的区域追加必须重绘的矩形 (如竖向网格线所在的像素列)
+    void add_chart_scroll_blit_extra_dirty(Rect local_dirty) noexcept {
+        if (m_chart_blit.blocked || m_chart_blit.region_count == 0) return;
+        if (m_chart_blit.extra_dirty_count >= ChartScrollBlitHint::kMaxExtraDirty) {
+            m_chart_blit.blocked = true;
+            return;
+        }
+        Rect world = to_absolute_rect(local_dirty);
+        if (!m_clip_stack.empty()) {
+            world = world.intersection(m_clip_stack.back());
+        }
+        if (world.max_x <= world.min_x || world.max_y <= world.min_y) return;
+        Rect px = to_pixels(world);
+        Rect snapped{
+            std::floor(px.min_x), std::floor(px.min_y),
+            std::ceil(px.max_x), std::ceil(px.max_y)
+        };
+        if (snapped.max_x <= snapped.min_x || snapped.max_y <= snapped.min_y) return;
+        m_chart_blit.extra_dirty_px[m_chart_blit.extra_dirty_count++] = snapped;
+        m_chart_blit.regions[m_chart_blit.region_count - 1].extra_count++;
+    }
+
+    [[nodiscard]] const ChartScrollBlitHint& chart_scroll_blit_hint() const noexcept {
+        return m_chart_blit;
     }
 
     // 路线 1-A / 1-B: 高频控件或滚动视图直通刷新候选登记 (仅纯 CPU/GDI 模式下供 Window 绕过整树直写 DIB)
@@ -11787,6 +11923,40 @@ public:
         m_primitive_count++;
     }
 
+    // 原生波形/面积带图元 (1 序列 = 1 图元，逻辑坐标)
+    // 采样点 i 位于 (x0 + i*dx, y_base + h[i]*y_scale)，heights 为归一化高度 [0,1]
+    // bounds 为覆盖盒；fill_alpha 为面积填充不透明度系数，dash_period<=0 为实线
+    KTUI_NOINLINE void draw_waveform(
+        Rect bounds,
+        float x0, float dx,
+        float y_base, float y_scale,
+        std::span<const float> heights,
+        Color stroke_color,
+        float stroke_width = 1.5f,
+        float fill_alpha = 0.22f,
+        float dash_period = 0.0f,
+        float dash_duty = 0.5f) {
+        if (!m_renderer || m_opacity <= 0.0005f || stroke_color.a <= 0.001f ||
+            heights.size() < 2 || dx <= 0.0f) return;
+        Color eff_c = stroke_color;
+        eff_c.a *= m_opacity;
+        const auto px = [&](float x, float y) -> kernetile::math::Vec2 {
+            return {(x + m_current_offset.x) * m_render_scale,
+                    (y + m_current_offset.y) * m_render_scale};
+        };
+        const Rect abs_b = to_absolute_rect(bounds);
+        const kernetile::math::Rect b_px = to_pixels(abs_b);
+        const kernetile::math::Vec2 p0 = px(x0, y_base);
+        const kernetile::math::Vec2 pu = px(x0 + dx, y_base + y_scale);
+        m_renderer->draw_waveform(
+            b_px,
+            p0.x, pu.x - p0.x,
+            p0.y, pu.y - p0.y,
+            heights, eff_c, stroke_width * m_render_scale,
+            fill_alpha, dash_period * m_render_scale, dash_duty);
+        m_primitive_count++;
+    }
+
     // 推入局部裁剪矩形 (与父级裁剪矩形实时求交，供大页面视口剔除 O(1) 判定)
     KTUI_NOINLINE void push_clip(Rect rect, float corner_radius = 0.0f) {
         Rect abs_rect = to_absolute_rect(rect);
@@ -11954,6 +12124,7 @@ private:
     std::vector<Rect> m_clip_stack;
     size_t m_primitive_count{0};
     ScrollBlitHint m_scroll_blit{};
+    ChartScrollBlitHint m_chart_blit{};
     DirectRepaintCandidate m_direct_repaint{};
     void* m_local_repaint_watch{nullptr};
 };
@@ -19230,6 +19401,7 @@ private:
     float m_ripple_prev_radius_px{0.0f};
     bool m_ripple_need_clean_old_fb{false};
     PaintContext::ScrollBlitHint m_last_scroll_blit{};
+    PaintContext::ChartScrollBlitHint m_last_chart_blit{};
     bool m_last_scroll_blit_safe_bg{false};
     RenderBox* m_direct_repaint_box{nullptr};
     Rect m_direct_repaint_rect_px{};
@@ -37169,6 +37341,9 @@ private:
     Vec2 m_last_paint_vp_size{0.0f, 0.0f};
     bool m_has_last_paint_pos{false};
 
+    // 滚动位图搬移(Scroll-Blit)仅在连续两帧的视口/滚动条占位/内容尺寸完全不变时才安全：
+    // 折叠动画收缩内容或滚动条 gutter 消失时 set_max_scroll 会立即钳制滚动偏移，
+    // 此时画面并非纯平移，必须回退到脏瓦片完整重绘，避免旧宽度/旧位置像素残留。
     [[nodiscard]] bool layout_stable_for_scroll_blit(float rs) const noexcept {
         return m_has_last_paint_pos &&
                std::abs(m_last_paint_scale - rs) < 0.001f &&

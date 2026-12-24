@@ -1401,6 +1401,7 @@ void load_ui_config(UiAppState& state) {
         state.perf_selected.set(cfg.perf_selected);
     }
     state.perf_sidebar_order = cfg.perf_sidebar_order;
+    state.perf_sidebar_width.set(cfg.perf_sidebar_width);
     state.startup_pivot_idx.set(std::clamp(cfg.startup_pivot_idx, 0, 6));
     state.settings_pivot_idx.set(std::clamp(cfg.settings_pivot_idx, 0, 4));
     state.app_history_reset_time_ft = cfg.app_history_reset_time_ft;
@@ -1497,6 +1498,7 @@ void save_ui_config(UiAppState& state) {
     cfg.gpu_focus_engine = state.gpu_focus_engine.get();
     cfg.perf_selected = state.perf_selected.get();
     cfg.perf_sidebar_order = state.perf_sidebar_order;
+    cfg.perf_sidebar_width = state.perf_sidebar_width.get();
     cfg.startup_pivot_idx = std::clamp(state.startup_pivot_idx.get(), 0, 6);
     cfg.settings_pivot_idx = std::clamp(state.settings_pivot_idx.get(), 0, 4);
     cfg.app_history_reset_time_ft = state.app_history_reset_time_ft;

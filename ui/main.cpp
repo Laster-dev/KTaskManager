@@ -619,6 +619,9 @@ int main(int argc, char** argv) {
     // Handle tab switches cleanly (action items use NavigationViewItem::selects_on_invoked(false) + on_click)
     state->nav_selected.subscribe([state, on_perf_page](const std::string& page_id) {
         ktm::ui::clear_chart_inspect(*state);
+        // 页面切换会替换 backbuffer 内容，作废所有图表的增量搬移跟踪，
+        // 避免切回性能页时误用旧页面像素造成波形断裂/残影。
+        ktm::ui::chart_scroll_tracks_clear();
         state->last_real_nav_id = page_id;
         on_perf_page->store(!state->in_tray_background && is_chart_page(page_id), std::memory_order_relaxed);
         ktm::ui::release_inactive_page_caches(*state, page_id);
@@ -634,11 +637,26 @@ int main(int argc, char** argv) {
 
     // Auto-persist view & preference states immediately whenever changed
     state->proc_view_mode.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
-    state->cpu_show_logical_cores.subscribe([state](bool) { ktm::ui::save_ui_config(*state); });
-    state->cpu_show_kernel_times.subscribe([state](bool) { ktm::ui::save_ui_config(*state); });
-    state->gpu_view_mode.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
-    state->gpu_focus_engine.subscribe([state](const std::string&) { ktm::ui::save_ui_config(*state); });
-    state->perf_selected.subscribe([state](const std::string&) { ktm::ui::save_ui_config(*state); });
+    state->cpu_show_logical_cores.subscribe([state](bool) {
+        ktm::ui::chart_scroll_tracks_clear();
+        ktm::ui::save_ui_config(*state);
+    });
+    state->cpu_show_kernel_times.subscribe([state](bool) {
+        ktm::ui::chart_scroll_tracks_clear();
+        ktm::ui::save_ui_config(*state);
+    });
+    state->gpu_view_mode.subscribe([state](int) {
+        ktm::ui::chart_scroll_tracks_clear();
+        ktm::ui::save_ui_config(*state);
+    });
+    state->gpu_focus_engine.subscribe([state](const std::string&) {
+        ktm::ui::chart_scroll_tracks_clear();
+        ktm::ui::save_ui_config(*state);
+    });
+    state->perf_selected.subscribe([state](const std::string&) {
+        ktm::ui::chart_scroll_tracks_clear();
+        ktm::ui::save_ui_config(*state);
+    });
     state->startup_pivot_idx.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
     state->settings_pivot_idx.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
 

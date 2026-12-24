@@ -8,10 +8,33 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <unordered_map>
+
+#include <cstdarg>
 
 namespace ktm::ui {
 
 namespace {
+
+void chart_diag(const char* fmt, ...) {
+    static FILE* fp = []() -> FILE* {
+        if (!GetEnvironmentVariableA("KTM_CHART_DIAG", nullptr, 0)) return nullptr;
+        char path[MAX_PATH];
+        if (!GetTempPathA(MAX_PATH, path)) return nullptr;
+        strcat_s(path, "ktm_chart_diag.log");
+        FILE* f = nullptr;
+        fopen_s(&f, path, "w");
+        return f;
+    }();
+    if (!fp) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(fp, fmt, ap);
+    va_end(ap);
+    fflush(fp);
+}
+#define CHART_DIAG(...) chart_diag(__VA_ARGS__)
 
 ktui::Color color_hex(uint32_t rgb, float a = 1.0f) noexcept {
     return ktui::Color{
@@ -23,38 +46,83 @@ ktui::Color color_hex(uint32_t rgb, float a = 1.0f) noexcept {
 }
 
 
-// Zero-atlas native GPU vector waveform renderer (1:1 Win11 Task Manager style):
-// Zero m_plot_rgba bitmaps, zero m_color_atlas uploads — keeps D3D11 memory glued to baseline!
+// 原生 GPU 波形渲染：1 序列 = 1 图元，面积填充 + 折线描边 + 虚线全部由 1D 高度纹理在着色器内逐像素求出。
+// 每帧图元数从 ~700 胶囊 + ~140 矩形/序列降为每序列 1 个，彻底消除柱状阶梯与 GPU 高占用。
 using VectorSeries = WaveformSeries;
 
-void draw_dashed_line_seg(ktui::PaintContext& ctx, ktui::PointF p0, ktui::PointF p1,
-                          ktui::Color color, float stroke_w, float& dash_acc,
-                          float dash_len = 5.0f, float gap_len = 3.5f) {
-    const float dx = p1.x - p0.x;
-    const float dy = p1.y - p0.y;
-    const float seg_len = std::sqrt(dx * dx + dy * dy);
-    if (seg_len <= 0.01f) return;
-    const float period = dash_len + gap_len;
-    float pos = 0.0f;
-    while (pos < seg_len) {
-        const float cycle = std::fmod(dash_acc, period);
-        const bool in_dash = (cycle < dash_len);
-        const float rem = in_dash ? (dash_len - cycle) : (period - cycle);
-        const float step = std::min(rem, seg_len - pos);
-        if (in_dash && step > 0.25f) {
-            const float t0 = pos / seg_len;
-            const float t1 = (pos + step) / seg_len;
-            ctx.draw_line(
-                ktui::PointF{p0.x + dx * t0, p0.y + dy * t0},
-                ktui::PointF{p0.x + dx * t1, p0.y + dy * t1},
-                color, stroke_w);
-        }
-        pos += step;
-        dash_acc = std::fmod(dash_acc + step, period);
-    }
+// 每个图表画布的增量滚动状态：内容签名 + 上次绘制时的整数设备像素位移。
+// 滚动相位每次推进 1 设备像素时，只需把绘图区像素整体平移 1px 并重绘竖向网格线/边缘瓦片，
+// 其余瓦片全部跳过重算，避免整块图表区域每秒数十次全量光栅化。
+struct ChartBlitTrack {
+    uint64_t content_hash{0};
+    int32_t painted_shift_px{0};
+    int32_t requested_px{-1};
+    float step_scale{0.0f}; // 每个采样间隔对应的设备像素数 (dx * render_scale)
+    ktui::Rect rect_px{};
+    bool valid{false};
+};
+
+std::unordered_map<std::string, ChartBlitTrack>& chart_tracks() {
+    static std::unordered_map<std::string, ChartBlitTrack> tracks;
+    return tracks;
+}
+
+inline uint64_t blit_hash_step(uint64_t h, uint64_t v) noexcept {
+    h ^= v;
+    h *= 0x100000001b3ULL;
+    return h;
+}
+
+inline uint64_t blit_hash_f32(uint64_t h, float v) noexcept {
+    uint32_t b = 0;
+    std::memcpy(&b, &v, sizeof(b));
+    return blit_hash_step(h, b);
+}
+
+inline uint64_t blit_hash_rect(uint64_t h, const ktui::Rect& r) noexcept {
+    h = blit_hash_f32(h, r.min_x);
+    h = blit_hash_f32(h, r.min_y);
+    h = blit_hash_f32(h, r.max_x);
+    h = blit_hash_f32(h, r.max_y);
+    return h;
 }
 
 } // namespace
+
+static uint64_t chart_diag_ms() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+bool chart_scroll_phase_changed(const char* blit_id, float phase) {
+    if (!blit_id || !*blit_id) return false;
+    auto& tracks = chart_tracks();
+    auto it = tracks.find(blit_id);
+    if (it == tracks.end() || it->second.step_scale <= 0.0f) return true;
+    auto& tr = it->second;
+    const int32_t want = static_cast<int32_t>(std::lround(std::clamp(phase, 0.0f, 1.0f) * tr.step_scale));
+    if (tr.requested_px == want) return false;
+    tr.requested_px = want;
+    return true;
+}
+
+void chart_scroll_track_reset(const char* blit_id) {
+    // 数据刷新 (state.rev) 时必须作废上一帧签名并强制全量重绘，
+    // 否则 valid 残留会让增量搬移误用旧数据对应的 backbuffer 像素。
+    CHART_DIAG("[%llu] RESET %s\n", (unsigned long long)chart_diag_ms(), blit_id ? blit_id : "(null)");
+    chart_scroll_track_invalidate(blit_id);
+}
+
+void chart_scroll_track_invalidate(const char* blit_id) {
+    if (!blit_id || !*blit_id) return;
+    CHART_DIAG("[%llu] INVALIDATE %s\n", (unsigned long long)chart_diag_ms(), blit_id);
+    chart_tracks().erase(blit_id);
+}
+
+void chart_scroll_tracks_clear() {
+    CHART_DIAG("[%llu] CLEAR_ALL size=%zu\n", (unsigned long long)chart_diag_ms(), chart_tracks().size());
+    chart_tracks().clear();
+}
 
 void draw_win11_waveform(
     ktui::PaintContext& ctx,
@@ -65,7 +133,8 @@ void draw_win11_waveform(
     bool is_dark,
     int grid_cols,
     int grid_rows,
-    float stream_phase) {
+    float stream_phase,
+    const char* blit_id) {
     if (box.width() < 6.0f || box.height() < 6.0f) return;
     if (max_val <= 0.0001f) max_val = 100.0f;
 
@@ -82,6 +151,84 @@ void draw_win11_waveform(
         std::max(2.0f, box.height() - 2.0f));
     ctx.push_clip(plot, 0.0f);
 
+    const float lead = std::clamp(stream_phase, 0.0f, 1.0f);
+    const float usable_h = std::max(1.0f, plot.height() - 1.5f);
+    const float rs = std::max(1.0f, ctx.render_scale());
+    const float inv_rs = 1.0f / rs;
+    constexpr float kDashLen = 5.0f;
+    constexpr float kGapLen = 3.5f;
+    constexpr float kDashPeriod = kDashLen + kGapLen;
+
+    // 所有序列共享同一采样点数 (pad_history_60 => 60 点)；滚动位移按 1 设备像素量化，便于 GPU 整像素平移
+    size_t n_common = 0;
+    bool same_n = true;
+    for (const auto& s : series_list) {
+        if (s.vals.size() < 2) continue;
+        if (n_common == 0) {
+            n_common = s.vals.size();
+        } else if (s.vals.size() != n_common) {
+            same_n = false;
+        }
+    }
+    float step_scale = 0.0f;
+    int32_t shift_px = 0;
+    if (n_common >= 2) {
+        const float denom0 = (n_common >= 3) ? static_cast<float>(n_common - 2) : 1.0f;
+        step_scale = (plot.width() / denom0) * rs;
+        shift_px = static_cast<int32_t>(std::lround(lead * step_scale));
+    }
+    const float shift = static_cast<float>(shift_px) * inv_rs;
+
+    ChartBlitTrack* track = nullptr;
+    uint64_t content_hash = 0;
+    ktui::Rect blit_rect_px{};
+    if (blit_id && *blit_id) {
+        auto& tracks = chart_tracks();
+        if (tracks.size() > 256) tracks.clear();
+        track = &tracks[blit_id];
+        content_hash = 0xcbf29ce484222325ULL;
+        content_hash = blit_hash_rect(content_hash, box);
+        content_hash = blit_hash_f32(content_hash, max_val);
+        content_hash = blit_hash_step(content_hash, accent_rgb);
+        content_hash = blit_hash_step(content_hash, is_dark ? 1u : 0u);
+        content_hash = blit_hash_step(content_hash,
+            static_cast<uint64_t>(grid_cols) | (static_cast<uint64_t>(grid_rows) << 16));
+        content_hash = blit_hash_step(content_hash, static_cast<uint64_t>(n_common));
+        content_hash = blit_hash_step(content_hash, static_cast<uint64_t>(series_list.size()));
+        for (const auto& s : series_list) {
+            content_hash = blit_hash_step(content_hash, static_cast<uint64_t>(s.vals.size()));
+            content_hash = blit_hash_step(content_hash, s.rgb);
+            content_hash = blit_hash_f32(content_hash, s.stroke_w);
+            content_hash = blit_hash_step(content_hash, (s.fill_area ? 1u : 0u) | (s.dashed ? 2u : 0u));
+            for (float v : s.vals) content_hash = blit_hash_f32(content_hash, v);
+        }
+        blit_rect_px = ctx.chart_blit_rect_px(plot);
+        content_hash = blit_hash_rect(content_hash, blit_rect_px);
+
+        const int32_t delta = shift_px - track->painted_shift_px;
+        const bool big_enough = (blit_rect_px.max_x - blit_rect_px.min_x >= 160.0f) &&
+                                (blit_rect_px.max_y - blit_rect_px.min_y >= 96.0f);
+        const bool blit_hit = track->valid && same_n && big_enough &&
+            track->content_hash == content_hash && (delta == 1 || delta == -1);
+        CHART_DIAG("[%llu] DRAW %s valid=%d same_n=%d big=%d hasheq=%d delta=%d shift=%d painted=%d blit=%d\n",
+            (unsigned long long)chart_diag_ms(), blit_id, track->valid ? 1 : 0, same_n ? 1 : 0,
+            big_enough ? 1 : 0, track->content_hash == content_hash ? 1 : 0,
+            delta, shift_px, track->painted_shift_px, blit_hit ? 1 : 0);
+        if (blit_hit) {
+            if (ctx.report_chart_scroll_blit(plot, delta)) {
+                // 竖向网格线不随波形水平平移，其所在像素列必须重绘
+                if (grid_cols > 1) {
+                    const float col_w = plot.width() / static_cast<float>(grid_cols);
+                    for (int c = 1; c < grid_cols; ++c) {
+                        const float x = std::round(plot.min_x + static_cast<float>(c) * col_w) + 0.5f;
+                        ctx.add_chart_scroll_blit_extra_dirty(
+                            ktui::Rect{x - 2.5f, plot.min_y - 2.5f, x + 2.5f, plot.max_y + 2.5f});
+                    }
+                }
+            }
+        }
+    }
+
     if (grid_rows > 1) {
         for (int r = 1; r < grid_rows; ++r) {
             const float y = std::round(plot.min_y + plot.height() * (static_cast<float>(r) / static_cast<float>(grid_rows))) + 0.5f;
@@ -96,134 +243,48 @@ void draw_win11_waveform(
         }
     }
 
-    const float lead = std::clamp(stream_phase, 0.0f, 1.0f);
-    const float usable_h = std::max(1.0f, plot.height() - 1.5f);
-    const float rs = std::max(1.0f, ctx.render_scale());
-    const float inv_rs = 1.0f / rs;
-    constexpr float kShiftStepPx = 0.5f;
+    // 复用高度缓冲，避免每帧为每条序列分配内存；draw_waveform 会立即拷贝进 Renderer 的扁平高度数组
+    static thread_local std::vector<float> heights;
 
-    // 统一几何计算：n >= 3 时用 n - 2 作为可视区间分母，左右各留 1 格缓冲，
-    // 确保 stream_phase 在 [0, 1] 任意位置时，左、右边界都始终被线段完整覆盖。
-    struct SeriesGeom {
-        float dx = 0.0f;
-        float inv_dx = 0.0f;
-        float shift = 0.0f;
-    };
-    auto calc_geom = [&](size_t n) -> SeriesGeom {
-        const float denom = (n >= 3) ? static_cast<float>(n - 2) : 1.0f;
-        const float dx = plot.width() / denom;
-        const float inv_dx = (dx > 1e-4f) ? (1.0f / dx) : 0.0f;
-        const float shift = std::round(lead * dx * rs / kShiftStepPx) * kShiftStepPx * inv_rs;
-        return SeriesGeom{dx, inv_dx, shift};
-    };
-
-    // Pass 1: 先绘制所有序列的面积填充，避免后画的半透明填充遮挡先画的折线
-    const int32_t px_min = static_cast<int32_t>(std::floor(plot.min_x * rs));
-    const int32_t px_max = static_cast<int32_t>(std::ceil(plot.max_x * rs));
-    const int32_t total_px = std::max<int32_t>(1, px_max - px_min);
-
-    for (const auto& s : series_list) {
-        const size_t n = s.vals.size();
-        if (n < 2 || !s.fill_area) continue;
-
-        const SeriesGeom g = calc_geom(n);
-        const ktui::Color fill_c = color_hex(s.rgb, is_dark ? 0.22f : 0.16f);
-        // 兼顾陡坡精度与低图元数：步长不超过半个样本间距，且将满屏填充条数控制在 ~140 以内
-        const int32_t max_step_by_dx = std::max<int32_t>(1, static_cast<int32_t>(g.dx * rs * 0.5f));
-        const int32_t min_step_px = std::max<int32_t>(2, static_cast<int32_t>(std::lround(1.5f * rs)));
-        const int32_t step_px = std::min<int32_t>(std::max<int32_t>(min_step_px, total_px / 140), max_step_by_dx);
-
-        auto eval_y_at = [&](float x) -> float {
-            // 与 pt_at(i).x = plot.max_x - (n - 1 - i) * dx + shift 严格互为逆映射
-            const float fidx = static_cast<float>(n - 1) - (plot.max_x + g.shift - x) * g.inv_dx;
-            if (fidx <= 0.0f) {
-                const float v0 = std::clamp(s.vals.front() / max_val, 0.0f, 1.0f);
-                return plot.max_y - v0 * usable_h - 0.5f;
-            }
-            if (fidx >= static_cast<float>(n - 1)) {
-                const float vn = std::clamp(s.vals.back() / max_val, 0.0f, 1.0f);
-                return plot.max_y - vn * usable_h - 0.5f;
-            }
-            const size_t i0 = static_cast<size_t>(fidx);
-            const float frac = fidx - static_cast<float>(i0);
-            const float v = std::clamp((s.vals[i0] + (s.vals[i0 + 1] - s.vals[i0]) * frac) / max_val, 0.0f, 1.0f);
-            return plot.max_y - v * usable_h - 0.5f;
-        };
-
-        bool run_active = false;
-        int32_t run_x0 = px_min;
-        int32_t run_x1 = px_min;
-        float run_y = plot.max_y;
-
-        auto flush_run = [&]() {
-            if (!run_active || run_x1 <= run_x0) return;
-            const float fh = plot.max_y - run_y;
-            if (fh > 0.5f) {
-                const float lx0 = static_cast<float>(run_x0) * inv_rs;
-                const float lx1 = static_cast<float>(run_x1) * inv_rs;
-                ctx.draw_rect(ktui::Rect::from_xywh(lx0, run_y, lx1 - lx0, fh), fill_c, 0.0f, 0.0f);
-            }
-            run_active = false;
-        };
-
-        for (int32_t cx = px_min; cx < px_max; cx += step_px) {
-            const int32_t nx = std::min<int32_t>(px_max, cx + step_px);
-            const float mid_x = (static_cast<float>(cx + nx) * 0.5f) * inv_rs;
-            const float sy = std::round(eval_y_at(mid_x) * rs) * inv_rs;
-            if (plot.max_y - sy <= 0.5f) {
-                flush_run();
-                continue;
-            }
-            if (run_active && std::abs(sy - run_y) < (1.5f * inv_rs)) {
-                run_x1 = nx;
-            } else {
-                flush_run();
-                run_active = true;
-                run_x0 = cx;
-                run_x1 = nx;
-                run_y = sy;
-            }
-        }
-        flush_run();
-    }
-
-    // Pass 2: 统一绘制所有序列的折线，确保线条始终在最顶层
-    constexpr float kDashPeriod = 5.0f + 3.5f; // draw_dashed_line_seg 默认 dash 5 / gap 3.5
     for (const auto& s : series_list) {
         const size_t n = s.vals.size();
         if (n < 2) continue;
 
-        const SeriesGeom g = calc_geom(n);
-        const ktui::Color line_c = color_hex(s.rgb, 0.95f);
-        // 留足线宽与抗锯齿余量；仅当整条线段完全离开左右边界时才剔除
-        const float cull_margin = std::max(4.0f, s.stroke_w * 2.0f);
+        // 与原折线几何严格同源：n >= 3 时用 n - 2 作可视区间分母，左右各留 1 格缓冲
+        const float denom = (n >= 3) ? static_cast<float>(n - 2) : 1.0f;
+        const float dx = plot.width() / denom;
 
-        auto pt_at = [&](size_t i) -> ktui::PointF {
-            const float v = std::clamp(s.vals[i] / max_val, 0.0f, 1.0f);
-            const float x = plot.max_x - static_cast<float>(n - 1 - i) * g.dx + g.shift;
-            const float y = plot.max_y - v * usable_h - 0.5f;
-            return ktui::PointF{x, y};
-        };
-
-        for (size_t i = 0; i + 1 < n; ++i) {
-            const ktui::PointF p0 = pt_at(i);
-            const ktui::PointF p1 = pt_at(i + 1);
-            // p0.x <= p1.x：只有右端点 p1 完全出左界，或左端点 p0 完全出右界才丢弃
-            if (p1.x < plot.min_x - cull_margin || p0.x > plot.max_x + cull_margin) continue;
-
-            if (s.dashed) {
-                // 对负数取正余数，防止 p0.x 刚出左边界时 dash_phase 被钳死到 0 引起跳变
-                float raw_phase = std::fmod(p0.x - plot.min_x, kDashPeriod);
-                float dash_phase = (raw_phase < 0.0f) ? (raw_phase + kDashPeriod) : raw_phase;
-                draw_dashed_line_seg(ctx, p0, p1, line_c, s.stroke_w, dash_phase);
-            } else {
-                ctx.draw_line(p0, p1, line_c, s.stroke_w);
-            }
+        // 采样点 i 位于 (x0 + i*dx, y_base + h[i]*y_scale)，h[i] = clamp(vals[i]/max_val, 0, 1)
+        const float x0 = plot.max_x - static_cast<float>(n - 1) * dx + shift;
+        const float y_base = plot.max_y - 0.5f;
+        const float y_scale = -usable_h;
+        heights.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            heights[i] = std::clamp(s.vals[i] / max_val, 0.0f, 1.0f);
         }
+
+        const ktui::Color line_c = color_hex(s.rgb, 0.95f);
+        // 描边与面积填充共用同一颜色，填充覆盖率再乘 fill_alpha
+        const float fill_alpha = s.fill_area ? (is_dark ? 0.22f : 0.16f) : 0.0f;
+        const float dash_period = s.dashed ? kDashPeriod : 0.0f;
+        const float dash_duty = kDashLen / kDashPeriod;
+
+        ctx.draw_waveform(plot, x0, dx, y_base, y_scale,
+                          std::span<const float>(heights.data(), heights.size()),
+                          line_c, s.stroke_w, fill_alpha, dash_period, dash_duty);
     }
 
     ctx.pop_clip();
     ctx.draw_rect(box, border_c, 0.0f, 1.0f);
+
+    if (track) {
+        track->content_hash = content_hash;
+        track->painted_shift_px = shift_px;
+        track->step_scale = step_scale;
+        track->requested_px = shift_px;
+        track->rect_px = blit_rect_px;
+        track->valid = true;
+    }
 }
 
 void clear_chart_inspect(UiAppState& state) {
@@ -595,6 +656,7 @@ void paint_frozen_or_live(
     if (state.chart_inspect.active &&
         state.chart_inspect.chart_id == chart_id &&
         state.chart_inspect.sub_index == sub_index) {
+        chart_scroll_track_invalidate(chart_id.c_str());
         std::vector<WaveformSeries> frozen;
         frozen.reserve(state.chart_inspect.frozen_series.size());
         for (const auto& fs : state.chart_inspect.frozen_series) {
@@ -607,7 +669,7 @@ void paint_frozen_or_live(
         return;
     }
     draw_win11_waveform(ctx, box, live_series, live_max_val, live_accent, is_dark,
-                        grid_cols, grid_rows, state.chart_scroll_phase.get());
+                        grid_cols, grid_rows, state.chart_scroll_phase.get(), chart_id.c_str());
 }
 
 std::function<std::string(float)> fmt_pct_fn() {
@@ -1869,21 +1931,21 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             .border_width(0.0f)
             .background_color(ktui::Color::transparent())
             .border_color(ktui::Color::transparent())
-            .bind(state.chart_scroll_phase, [is_active_fn, last_shift_bucket](ktui::RenderCanvas& rc, float phase) {
+            .bind(state.chart_scroll_phase, [is_active_fn, cid = inspect_id](ktui::RenderCanvas& rc, float phase) {
                 if (is_active_fn && !is_active_fn()) return;
-                const float w = std::max(1.0f, rc.size().x);
-                // 与 draw_win11_waveform 中 kShiftStepPx = 0.5px 量化粒度对齐，位移未跨步时不触发无效重绘
-                const int bucket = static_cast<int>(std::lround(phase * (w / 58.0f) * 4.0f));
-                if (*last_shift_bucket == bucket) return;
-                *last_shift_bucket = bucket;
-                rc.mark_needs_paint();
+                // 仅当滚动位移跨过整数设备像素时才触发重绘，配合 GPU 整像素平移跳过绝大部分瓦片重算
+                if (chart_scroll_phase_changed(cid.empty() ? nullptr : cid.c_str(), phase)) {
+                    rc.mark_needs_paint();
+                }
             })
-            .bind(state.rev, [is_active_fn, last_shift_bucket](ktui::RenderCanvas& rc, uint64_t) {
+            .bind(state.rev, [is_active_fn, last_shift_bucket, cid = inspect_id](ktui::RenderCanvas& rc, uint64_t) {
                 *last_shift_bucket = -1;
+                chart_scroll_track_reset(cid.empty() ? nullptr : cid.c_str());
                 if (!is_active_fn || is_active_fn()) rc.mark_needs_paint();
             })
-            .bind(state.perf_selected, [last_shift_bucket](ktui::RenderCanvas& rc, const std::string&) {
+            .bind(state.perf_selected, [last_shift_bucket, cid = inspect_id](ktui::RenderCanvas& rc, const std::string&) {
                 *last_shift_bucket = -1;
+                chart_scroll_track_invalidate(cid.empty() ? nullptr : cid.c_str());
                 rc.mark_needs_paint();
             })
             .bind(state.chart_inspect_rev, [last_shift_bucket](ktui::RenderCanvas& rc, uint64_t) {
@@ -1945,7 +2007,10 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                             [&state]() { return is_gpu_or_npu_sel(state.perf_selected.get()) && state.gpu_view_mode.get() == 0; },
                             "perf:gpu_slot:" + std::to_string(slot),
                             [&state, slot](ChartInspectState& out) { populate_gpu_slot_inspect(state, slot, out); })
-                        .bind(state.gpu_slots_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
+                        .bind(state.gpu_slots_rev, [cid = "perf:gpu_slot:" + std::to_string(slot)](ktui::RenderCanvas& c, uint64_t) {
+                            chart_scroll_track_invalidate(cid.c_str());
+                            c.mark_needs_paint();
+                        })
                     }
                 }
                 .align_items(ktui::AlignItems::Stretch)
@@ -2736,17 +2801,241 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         return items;
     });
 
-    const float left_w = (density == 0) ? 232.0f : ((density == 2) ? 266.0f : 248.0f);
+    static constexpr float kLeftMinW = 160.0f;
+    static constexpr float kLeftMaxW = 480.0f;
+    static constexpr float kRightMinW = 480.0f;
+    static constexpr float kRightMinH = 500.0f;
+    static constexpr float kSplitterW = 6.0f;
+
+    const float default_left_w = (density == 0) ? 232.0f : ((density == 2) ? 266.0f : 248.0f);
+    auto resolve_left_w = [default_left_w](float saved_w) -> float {
+        return (saved_w >= kLeftMinW && saved_w <= kLeftMaxW) ? saved_w : default_left_w;
+    };
+    const float init_left_w = resolve_left_w(state.perf_sidebar_width.get());
+
+    // 可拖拽左右分栏拖动条 (支持 ResizeEW 光标、悬停/拖拽高亮指示、双击恢复默认宽度)
+    class RenderPerfSplitter final : public ktui::RenderBox {
+    public:
+        RenderPerfSplitter(UiAppState& st, float def_w)
+            : m_state(st), m_default_w(def_w) {
+            cursor_shape = ktui::CursorShape::ResizeEW;
+            on_pointer_enter = [this](ktui::PointerEvent&) {
+                m_hovered = true;
+                mark_needs_paint();
+            };
+            on_pointer_exit = [this](ktui::PointerEvent&) {
+                m_hovered = false;
+                mark_needs_paint();
+            };
+            on_pointer_down = [this](ktui::PointerEvent& ev) {
+                if (ev.button != ktui::PointerButton::Primary) return;
+                const auto now = std::chrono::steady_clock::now();
+                const auto dt = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_last_down_ts).count();
+                m_last_down_ts = now;
+                if (dt > 0 && dt <= 350) {
+                    m_dragging = false;
+                    chart_scroll_tracks_clear();
+                    m_state.perf_sidebar_width.set(0.0f);
+                    ktm::ui::save_ui_config(m_state);
+                    mark_needs_paint();
+                    return;
+                }
+                const float cur_saved = m_state.perf_sidebar_width.get();
+                m_drag_start_w = (cur_saved >= kLeftMinW && cur_saved <= kLeftMaxW) ? cur_saved : m_default_w;
+                m_drag_start_x = ev.position.x;
+                m_dragging = true;
+                mark_needs_paint();
+            };
+            on_pointer_move = [this](ktui::PointerEvent& ev) {
+                if (!m_dragging) return;
+                float max_w = kLeftMaxW;
+                if (auto* p = parent(); p && p->as_render_box()) {
+                    const float total_w = p->as_render_box()->size().x;
+                    if (total_w > kLeftMinW + 180.0f) {
+                        max_w = std::min(kLeftMaxW, std::max(kLeftMinW, total_w - 220.0f));
+                    }
+                }
+                const float next_w = std::clamp(
+                    std::round(m_drag_start_w + (ev.position.x - m_drag_start_x)),
+                    kLeftMinW, max_w);
+                if (std::abs(m_state.perf_sidebar_width.get() - next_w) >= 0.5f) {
+                    chart_scroll_tracks_clear();
+                    m_state.perf_sidebar_width.set(next_w);
+                }
+            };
+            auto end_drag = [this](ktui::PointerEvent&) {
+                if (!m_dragging) return;
+                m_dragging = false;
+                mark_needs_paint();
+                ktm::ui::save_ui_config(m_state);
+            };
+            on_pointer_up = end_drag;
+            on_pointer_cancel = end_drag;
+        }
+
+        ktui::InputMessageResult handle_input_message(const ktui::InputMessage& msg) override {
+            if (msg.kind == ktui::InputMessageKind::Pointer) {
+                return route_pointer_input(msg);
+            }
+            return ktui::InputMessageResult::Ignored;
+        }
+
+        void perform_layout() override {
+            const float h = std::isfinite(m_constraints.max_height) ? m_constraints.max_height : m_constraints.min_height;
+            set_size(m_constraints.constrain(ktui::Vec2{kSplitterW, h}));
+        }
+
+        void paint(ktui::PaintContext& ctx) override {
+            const ktui::Vec2 sz = size();
+            const float cx = std::floor(sz.x * 0.5f);
+            const auto& theme = ktui::ThemeContext::current();
+            if (m_dragging || m_hovered) {
+                ktui::Color accent = theme.colors.primary;
+                accent.a = m_dragging ? 0.85f : 0.50f;
+                ctx.draw_rect(ktui::Rect::from_xywh(cx - 1.0f, 0.0f, 2.0f, sz.y), accent, 0.0f, 0.0f);
+                const float pill_h = std::min(28.0f, std::max(12.0f, sz.y * 0.12f));
+                ktui::Color pill = theme.colors.primary;
+                pill.a = m_dragging ? 1.0f : 0.80f;
+                ctx.draw_rect(ktui::Rect::from_xywh(cx - 1.5f, (sz.y - pill_h) * 0.5f, 3.0f, pill_h), pill, 1.5f, 0.0f);
+            } else {
+                ctx.draw_rect(ktui::Rect::from_xywh(cx, 0.0f, 1.0f, sz.y),
+                              ktui::Color{0.5f, 0.5f, 0.5f, 0.14f}, 0.0f, 0.0f);
+            }
+        }
+
+    private:
+        UiAppState& m_state;
+        float m_default_w{248.0f};
+        bool m_hovered{false};
+        bool m_dragging{false};
+        float m_drag_start_x{0.0f};
+        float m_drag_start_w{248.0f};
+        std::chrono::steady_clock::time_point m_last_down_ts{};
+    };
+
+    class PerfSplitterWidget final : public ktui::Widget {
+    public:
+        PerfSplitterWidget(UiAppState& st, float def_w) : m_state(st), m_default_w(def_w) {}
+        std::shared_ptr<ktui::RenderBox> create_render_node() override {
+            auto node = std::make_shared<RenderPerfSplitter>(m_state, m_default_w);
+            apply_bindings(node);
+            return node;
+        }
+        void update_render_node(std::shared_ptr<ktui::RenderBox> node) override {
+            apply_bindings(std::move(node));
+        }
+    private:
+        UiAppState& m_state;
+        float m_default_w{248.0f};
+    };
+
+    // 右侧详情区视口适配滚动容器：视口足够大时 100% 铺满（无滚动条），低于最小宽高时保持最小尺寸并启用纵/横向滚动
+    class RenderPerfScrollHost final : public ktui::RenderBox {
+    public:
+        RenderPerfScrollHost(float min_w, float min_h, std::shared_ptr<ktui::RenderBox> inner_child)
+            : m_min_w(min_w), m_min_h(min_h) {
+            m_content_box = std::make_shared<ktui::RenderDecoratedBox>();
+            m_content_box->set_child_box(std::move(inner_child));
+
+            m_scroll_view = std::make_shared<ktui::RenderScrollView>();
+            m_scroll_view->set_horizontal_scroll(true);
+            m_scroll_view->set_scrollbar_layout_mode(ktui::ScrollBarLayoutMode::ReserveSpace);
+            m_scroll_view->set_edge_feather(false, 0.0f);
+            m_scroll_view->set_on_scroll([](float, float) {
+                chart_scroll_tracks_clear();
+            });
+            m_scroll_view->set_child_box(m_content_box);
+            append_child(m_scroll_view.get());
+        }
+
+        ktui::InputMessageResult handle_input_message(const ktui::InputMessage& msg) override {
+            return m_scroll_view ? m_scroll_view->handle_input_message(msg) : ktui::InputMessageResult::Ignored;
+        }
+
+        void perform_layout() override {
+            const float vp_w = std::isfinite(m_constraints.max_width) ? m_constraints.max_width : m_min_w;
+            const float vp_h = std::isfinite(m_constraints.max_height) ? m_constraints.max_height : m_min_h;
+            constexpr float kGutter = ktui::WinUIScrollBar::kTrackWidth + ktui::WinUIScrollBar::kRightMargin + 2.0f;
+            bool need_v = (m_min_h > vp_h + 0.5f);
+            bool need_h = (m_min_w > vp_w + 0.5f);
+            if (need_v && !need_h && (m_min_w > std::max(0.0f, vp_w - kGutter) + 0.5f)) need_h = true;
+            if (need_h && !need_v && (m_min_h > std::max(0.0f, vp_h - kGutter) + 0.5f)) need_v = true;
+            const float avail_w = std::max(0.0f, vp_w - (need_v ? kGutter : 0.0f));
+            const float avail_h = std::max(0.0f, vp_h - (need_h ? kGutter : 0.0f));
+            const float content_w = std::max(m_min_w, avail_w);
+            const float content_h = std::max(m_min_h, avail_h);
+            if (m_content_box) {
+                m_content_box->set_width(content_w);
+                m_content_box->set_height(content_h);
+            }
+            if (m_scroll_view) {
+                m_scroll_view->layout(ktui::BoxConstraints::tight(ktui::Vec2{vp_w, vp_h}), true);
+                m_scroll_view->set_offset(ktui::Vec2{0.0f, 0.0f});
+            }
+            set_size(ktui::Vec2{vp_w, vp_h});
+        }
+
+        void paint(ktui::PaintContext& ctx) override {
+            if (m_scroll_view) {
+                m_scroll_view->paint(ctx);
+            }
+        }
+
+        bool hit_test(ktui::HitTestResult& result, ktui::PointF local_position) override {
+            if (!m_scroll_view) return false;
+            return m_scroll_view->hit_test(result, local_position);
+        }
+
+        bool hit_test_touch(ktui::HitTestResult& result, ktui::PointF local_position) override {
+            if (!m_scroll_view) return false;
+            return m_scroll_view->hit_test_touch(result, local_position);
+        }
+
+    private:
+        float m_min_w{480.0f};
+        float m_min_h{500.0f};
+        std::shared_ptr<ktui::RenderDecoratedBox> m_content_box;
+        std::shared_ptr<ktui::RenderScrollView> m_scroll_view;
+    };
+
+    class PerfScrollHostWidget final : public ktui::Widget {
+    public:
+        PerfScrollHostWidget(float min_w, float min_h, ktui::WidgetPtr child)
+            : m_min_w(min_w), m_min_h(min_h), m_child(std::move(child)) {}
+        std::shared_ptr<ktui::RenderBox> create_render_node() override {
+            std::shared_ptr<ktui::RenderBox> inner;
+            if (m_child) {
+                inner = m_child->create_render_node();
+                m_child->set_render_node(inner);
+            }
+            auto node = std::make_shared<RenderPerfScrollHost>(m_min_w, m_min_h, std::move(inner));
+            apply_bindings(node);
+            return node;
+        }
+        void update_render_node(std::shared_ptr<ktui::RenderBox> node) override {
+            apply_bindings(std::move(node));
+        }
+    private:
+        float m_min_w{480.0f};
+        float m_min_h{500.0f};
+        ktui::WidgetPtr m_child;
+    };
+
+    ktui::WidgetPtr splitter_widget = std::make_shared<PerfSplitterWidget>(state, default_left_w);
+    ktui::WidgetPtr right_scroll_widget = std::make_shared<PerfScrollHostWidget>(
+        kRightMinW, kRightMinH, ktui::WidgetPtr(std::move(right_pane)));
+
     // Keep all widgets inside one permanent KTUI widget tree (never orphan BindingGroups!)
     return ktui::HStack {
         ktui::Box { std::move(left_pane) }
-            .width(left_w),
+            .width(init_left_w)
+            .bind(state.perf_sidebar_width, [resolve_left_w](ktui::RenderDecoratedBox& b, float w) {
+                b.set_width(resolve_left_w(w));
+            }),
 
-        ktui::Box()
-            .width(1.0f)
-            .background_color(ktui::Color{0.5f, 0.5f, 0.5f, 0.14f}),
+        std::move(splitter_widget),
 
-        ktui::Expanded { std::move(right_pane) }
+        ktui::Expanded { std::move(right_scroll_widget) }
     }
     .spacing(0.0f)
     .align_items(ktui::AlignItems::Stretch);

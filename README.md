@@ -152,6 +152,10 @@ cmake --build --preset win-msvc-release
 ctest --preset win-msvc-release --output-on-failure
 ```
 
+### 3. KerneTile UI Framework Development Policy
+- **Do NOT edit `third_party/kernetile/` directly** in this repository.
+- Any bug fixes or changes to the [KerneTile](https://github.com/Laster-dev/KerneTile) UI framework must be implemented in the sibling upstream `../KerneTile` repository, packaged via `python scripts/amalgamate.py --out dist/amalgamation`, and then synced into `third_party/kernetile/` using only the packaged amalgamation outputs (`kernetile.hpp` / `kernetile.cpp`).
+
 </details>
 
 ## Code Signing Policy

@@ -313,6 +313,10 @@ AppConfig AppConfig::load(const std::string& path) {
         }
         cfg.perf_sidebar_order = std::move(order);
     }
+    if (auto it = kv.find("perf_sidebar_width"); it != kv.end() && !it->second.empty()) {
+        const float w = static_cast<float>(std::atof(it->second.c_str()));
+        cfg.perf_sidebar_width = (w >= 120.0f && w <= 600.0f) ? w : 0.0f;
+    }
     cfg.startup_pivot_idx = std::clamp(get_int("startup_pivot_idx", cfg.startup_pivot_idx), 0, 6);
     cfg.settings_pivot_idx = std::clamp(get_int("settings_pivot_idx", cfg.settings_pivot_idx), 0, 4);
     cfg.app_history_reset_time_ft = get_u64("app_history_reset_time_ft", cfg.app_history_reset_time_ft);
@@ -403,6 +407,11 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
             joined += cfg.perf_sidebar_order[i];
         }
         put("perf_sidebar_order", joined);
+    }
+    if (cfg.perf_sidebar_width > 0.0f) {
+        char wb[32]{};
+        std::snprintf(wb, sizeof(wb), "%.1f", cfg.perf_sidebar_width);
+        put("perf_sidebar_width", wb);
     }
     put("startup_pivot_idx", std::to_string(cfg.startup_pivot_idx));
     put("settings_pivot_idx", std::to_string(cfg.settings_pivot_idx));
