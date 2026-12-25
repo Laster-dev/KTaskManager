@@ -2,6 +2,10 @@
 #include "context_menu_kit.hpp"
 #include "ktm/platform_hooks.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
