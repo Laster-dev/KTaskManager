@@ -20,12 +20,16 @@ namespace {
 inline std::string lower_copy(const std::string& s) { return ktm::win::to_lower_ascii(s); }
 
 std::string current_exe_utf8() {
+#if defined(_WIN32)
     wchar_t buf[MAX_PATH]{};
     const DWORD len = ::GetModuleFileNameW(nullptr, buf, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) {
         return "KTaskManager.exe";
     }
     return ktm::win::wide_to_utf8(buf, static_cast<int>(len));
+#else
+    return "C:\\Tools\\KTaskManager-windows-x64.exe";
+#endif
 }
 
 std::string escape_json_literal(const std::string& s) {
