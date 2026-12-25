@@ -8,6 +8,7 @@
 #include "ktm/i18n.hpp"
 #include "ktm/icon_cache.hpp"
 #include "ktm/models.hpp"
+#include "ktm/platform_hooks.hpp"
 #include "ktm/process_etw_monitor.hpp"
 #include "ktm/signature_cache.hpp"
 #include "ktm/updater.hpp"
@@ -26,7 +27,49 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
+
 namespace ktm {
+
+#if defined(__EMSCRIPTEN__)
+EM_JS(void, ktm_mock_copy_clipboard, (const char* utf8), {
+    try {
+        var s = UTF8ToString(utf8);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(s);
+        }
+    } catch (_) {}
+});
+#endif
+
+namespace platform {
+
+bool copy_text_to_clipboard(const std::string& utf8_text) {
+    if (utf8_text.empty()) return false;
+#if defined(__EMSCRIPTEN__)
+    ktm_mock_copy_clipboard(utf8_text.c_str());
+    return true;
+#else
+    return false;
+#endif
+}
+
+std::vector<std::string> enumerate_system_font_families() {
+    return {"Segoe UI", "Microsoft YaHei UI", "Cascadia Code", "Consolas"};
+}
+
+bool system_prefers_dark_theme() noexcept { return true; }
+bool is_ctrl_key_held() noexcept { return false; }
+void open_system_uri(const std::string&) {}
+void trim_current_process_memory() noexcept {}
+std::string current_executable_path() { return "C:\\Tools\\KTaskManager-windows-x64.exe"; }
+std::string default_service_icon_path() { return "C:\\Windows\\System32\\filemgmt.dll"; }
+std::string native_task_manager_icon_path() { return "C:\\Windows\\System32\\Taskmgr.exe"; }
+bool relaunch_current_executable() { return false; }
+
+} // namespace platform
 
 // ==================== ktm::win pure C++20 helpers ====================
 namespace win {

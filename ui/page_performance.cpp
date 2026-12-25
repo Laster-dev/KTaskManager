@@ -1,12 +1,6 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
-
-#if defined(_WIN32)
-#include <Windows.h>
-#endif
-#if defined(_WIN32)
-#include <shellapi.h>
-#endif
+#include "ktm/platform_hooks.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -2537,9 +2531,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         mitems.push_back(ktui::MenuFlyoutItem(KTMT("Open Bluetooth settings"))
                             .svg(menu_icons::kMonitor)
                             .on_click([]() {
-#if defined(_WIN32)
-                                ::ShellExecuteW(nullptr, L"open", L"ms-settings:bluetooth", nullptr, nullptr, SW_SHOWNORMAL);
-#endif
+                                ktm::platform::open_system_uri("ms-settings:bluetooth");
                             }));
                         return mitems;
                     }));
@@ -2794,9 +2786,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem(KTMT("Open Bluetooth settings"))
                 .svg(menu_icons::kMonitor)
                 .on_click([]() {
-#if defined(_WIN32)
-                    ::ShellExecuteW(nullptr, L"open", L"ms-settings:bluetooth", nullptr, nullptr, SW_SHOWNORMAL);
-#endif
+                    ktm::platform::open_system_uri("ms-settings:bluetooth");
                 }));
             items.push_back(ktui::MenuFlyoutItem::separator());
         }

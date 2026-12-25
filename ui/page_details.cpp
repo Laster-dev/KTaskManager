@@ -1,10 +1,7 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
+#include "ktm/platform_hooks.hpp"
 #include "ktm/win_utils.hpp"
-
-#if defined(_WIN32)
-#include <Windows.h>
-#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -342,11 +339,7 @@ void update_details_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool all
     }
 
     // Native Task Manager parity: hold Ctrl to freeze list ordering & additions/removals
-#if defined(_WIN32)
-    const bool ctrl_held = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
-#else
-    const bool ctrl_held = false;
-#endif
+    const bool ctrl_held = ktm::platform::is_ctrl_key_held();
     if (allow_freeze && ctrl_held && !cols_changed && !state.detail_row_pids.empty() &&
         state.pending_select_detail_pid == 0) {
         return;

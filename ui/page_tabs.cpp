@@ -1,5 +1,6 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
+#include "ktm/platform_hooks.hpp"
 #include "ktm/win_utils.hpp"
 
 #if defined(_WIN32)
@@ -20,16 +21,7 @@ namespace {
 inline std::string lower_copy(const std::string& s) { return ktm::win::to_lower_ascii(s); }
 
 std::string current_exe_utf8() {
-#if defined(_WIN32)
-    wchar_t buf[MAX_PATH]{};
-    const DWORD len = ::GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    if (len == 0 || len >= MAX_PATH) {
-        return "KTaskManager.exe";
-    }
-    return ktm::win::wide_to_utf8(buf, static_cast<int>(len));
-#else
-    return "C:\\Tools\\KTaskManager-windows-x64.exe";
-#endif
+    return ktm::platform::current_executable_path();
 }
 
 std::string escape_json_literal(const std::string& s) {
@@ -873,20 +865,7 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
         state.service_row_names.reserve(list.size());
         state.service_row_pids.reserve(list.size());
 
-        static const std::string kSystemServiceIconPath = []() -> std::string {
-#if defined(_WIN32)
-            wchar_t sys_dir[MAX_PATH]{};
-            const UINT len = ::GetSystemDirectoryW(sys_dir, MAX_PATH);
-            if (len > 0 && len < MAX_PATH) {
-                std::wstring full(sys_dir, len);
-                if (!full.empty() && full.back() != L'\\') full += L'\\';
-                full += L"filemgmt.dll";
-                std::string u8 = ktm::win::wide_to_utf8(full);
-                if (!u8.empty()) return u8;
-            }
-#endif
-            return "C:\\Windows\\System32\\filemgmt.dll";
-        }();
+        static const std::string kSystemServiceIconPath = ktm::platform::default_service_icon_path();
         const CachedRowIcon svc_icon = resolve_row_icon(state.engine.icon_cache(), kSystemServiceIconPath);
 
         std::vector<ktui::DataGridRow> rows;

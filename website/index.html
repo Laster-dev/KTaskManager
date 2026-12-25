@@ -9,24 +9,24 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- Mica ambient wallpaper glow -->
-  <div class="mica-backdrop" aria-hidden="true">
-    <div class="mica-orb mica-orb-1"></div>
-    <div class="mica-orb mica-orb-2"></div>
-    <div class="mica-orb mica-orb-3"></div>
+  <!-- DeepMind Gemini-inspired Ambient Nebula Glow -->
+  <div class="nebula-backdrop" aria-hidden="true">
+    <div class="nebula nebula-1"></div>
+    <div class="nebula nebula-2"></div>
+    <div class="nebula nebula-3"></div>
   </div>
 
-  <!-- Top Fluent 2 Title / Navigation Bar -->
+  <!-- Minimal Floating Glass Header -->
   <header class="topbar">
     <div class="topbar-inner">
       <a href="#top" class="brand">
         <img src="./favicon.ico" alt="KTaskManager" class="brand-icon" width="22" height="22" />
         <span class="brand-name">KTaskManager</span>
-        <span class="version-pill" id="nav-version">v0.7.0</span>
+        <span class="version-pill tabular" id="nav-version">v0.7.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
-        <a href="#preview" data-i18n="nav.preview">界面预览</a>
+        <a href="#stage" data-i18n="nav.preview">实时体验</a>
         <a href="#features" data-i18n="nav.features">核心特性</a>
         <a href="#compare" data-i18n="nav.compare">横向对比</a>
         <a href="#mcp" data-i18n="nav.mcp">CLI &amp; MCP</a>
@@ -50,7 +50,6 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
             <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.64-1.38-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/>
           </svg>
-          <span>GitHub</span>
           <span class="gh-stars tabular" id="gh-stars">179</span>
         </a>
       </div>
@@ -58,167 +57,179 @@
   </header>
 
   <main id="top">
-    <!-- Hero Section -->
+    <!-- Centered Editorial Hero (DeepMind Gemini Style) -->
     <section class="hero">
-      <div class="container hero-grid">
-        <div class="hero-copy">
-          <div class="hero-badge">
-            <span class="pulse-dot"></span>
-            <span data-i18n="hero.badge">C++20 原生单文件 · Windows 10 &amp; 11</span>
-          </div>
-          <h1 class="hero-title">
-            <span data-i18n="hero.title1">极致轻快的原生</span><br />
-            <span class="accent-gradient" data-i18n="hero.title2">Fluent 2 任务管理器</span>
-          </h1>
-          <p class="hero-desc" data-i18n="hero.desc">
-            零外部运行时依赖、约 2.8 MB 单文件便携版。100% 对齐 Windows 原生系统指标，融合 Mica / Acrylic 视觉层次与 144Hz 丝滑渲染，内置单进程 ETW 监控、数字签名深度校验、文件锁检查器、WSL 进程监控与 AI MCP Server。
-          </p>
+      <div class="container hero-center">
+        <div class="hero-eyebrow">
+          <span class="pulse-dot"></span>
+          <span data-i18n="hero.badge">C++20 原生单文件 · Windows 10 &amp; 11</span>
+        </div>
 
-          <div class="hero-cta">
-            <a id="hero-download-btn" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/KTaskManager-windows-x64.exe" download="KTaskManager-windows-x64.exe" class="btn btn-primary">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
-                <path d="M12 3.25a.75.75 0 0 1 .75.75v9.19l3.22-3.22a.75.75 0 1 1 1.06 1.06l-4.5 4.5a.75.75 0 0 1-1.06 0l-4.5-4.5a.75.75 0 1 1 1.06-1.06l3.22 3.22V4a.75.75 0 0 1 .75-.75ZM4.75 17.5a.75.75 0 0 1 .75.75v.5c0 .41.34.75.75.75h11.5c.41 0 .75-.34.75-.75v-.5a.75.75 0 0 1 1.5 0v.5A2.25 2.25 0 0 1 17.75 21H6.25A2.25 2.25 0 0 1 4 18.75v-.5a.75.75 0 0 1 .75-.75Z"/>
-              </svg>
-              <span data-i18n="hero.download">直接下载 Windows x64</span>
-              <span class="btn-sub tabular" id="hero-size">v0.7.0 · ~2.8 MB</span>
-            </a>
-            <button type="button" class="btn btn-secondary" id="hero-try-wasm-btn">
-              <span class="wasm-dot"></span>
-              <span data-i18n="hero.trywasm">在线体验 (WASM)</span>
-            </button>
-          </div>
+        <h1 class="hero-title">
+          <span data-i18n="hero.title1">极致轻快的原生</span>
+          <span class="gemini-gradient" data-i18n="hero.title2">Fluent 2 任务管理器</span>
+        </h1>
 
-          <div class="route-bar" id="hero-route-bar">
-            <span class="route-status" id="route-status">
-              <span class="route-dot probing" id="route-dot"></span>
-              <span id="route-status-text" data-i18n="route.probing">正在自动检测最快下载线路...</span>
-            </span>
-            <div class="route-pills" role="group" aria-label="Download Mirror">
-              <button type="button" class="route-pill active" data-route="auto" data-i18n="route.auto">自动</button>
-              <button type="button" class="route-pill" data-route="direct" data-i18n="route.direct">直连</button>
-              <button type="button" class="route-pill" data-route="ghproxy">gh-proxy</button>
-              <button type="button" class="route-pill" data-route="ghfast">ghfast</button>
-            </div>
-          </div>
+        <p class="hero-desc" data-i18n="hero.desc">
+          零外部运行时依赖、约 2.8 MB 单文件便携版。100% 对齐 Windows 原生系统指标，融合 Mica / Acrylic 视觉层次与 144Hz 丝滑渲染，内置单进程 ETW 监控、数字签名深度校验、文件锁检查器、WSL 监控与 AI MCP Server。
+        </p>
 
-          <div class="hero-metrics">
-            <div class="metric-chip">
-              <span class="metric-val tabular">~2.8 MB</span>
-              <span class="metric-lbl" data-i18n="metric.size">单文件零依赖</span>
-            </div>
-            <div class="metric-chip">
-              <span class="metric-val tabular">144 Hz</span>
-              <span class="metric-lbl" data-i18n="metric.fps">硬件加速 / CPU 回退</span>
-            </div>
-            <div class="metric-chip">
-              <span class="metric-val tabular">100%</span>
-              <span class="metric-lbl" data-i18n="metric.parity">原生指标对齐</span>
-            </div>
-            <div class="metric-chip">
-              <span class="metric-val tabular">0</span>
-              <span class="metric-lbl" data-i18n="metric.telemetry">遥测与后台残留</span>
-            </div>
+        <div class="hero-cta">
+          <a id="hero-download-btn" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/KTaskManager-windows-x64.exe" download="KTaskManager-windows-x64.exe" class="btn btn-primary">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M12 3.25a.75.75 0 0 1 .75.75v9.19l3.22-3.22a.75.75 0 1 1 1.06 1.06l-4.5 4.5a.75.75 0 0 1-1.06 0l-4.5-4.5a.75.75 0 1 1 1.06-1.06l3.22 3.22V4a.75.75 0 0 1 .75-.75ZM4.75 17.5a.75.75 0 0 1 .75.75v.5c0 .41.34.75.75.75h11.5c.41 0 .75-.34.75-.75v-.5a.75.75 0 0 1 1.5 0v.5A2.25 2.25 0 0 1 17.75 21H6.25A2.25 2.25 0 0 1 4 18.75v-.5a.75.75 0 0 1 .75-.75Z"/>
+            </svg>
+            <span data-i18n="hero.download">直接下载 Windows x64</span>
+            <span class="btn-sub tabular" id="hero-size">v0.7.0 · ~2.8 MB</span>
+          </a>
+          <button type="button" class="btn btn-glass" id="hero-try-wasm-btn">
+            <span class="wasm-dot"></span>
+            <span data-i18n="hero.trywasm">在网页内直接体验 (WASM)</span>
+          </button>
+        </div>
+
+        <!-- Auto-Accelerated Download Route Selector -->
+        <div class="route-bar" id="hero-route-bar">
+          <span class="route-status" id="route-status">
+            <span class="route-dot probing" id="route-dot"></span>
+            <span id="route-status-text" data-i18n="route.probing">正在自动检测最快下载线路...</span>
+          </span>
+          <div class="route-pills" role="group" aria-label="Download Mirror">
+            <button type="button" class="route-pill active" data-route="auto" data-i18n="route.auto">自动</button>
+            <button type="button" class="route-pill" data-route="direct" data-i18n="route.direct">直连</button>
+            <button type="button" class="route-pill" data-route="ghproxy">gh-proxy</button>
+            <button type="button" class="route-pill" data-route="ghfast">ghfast</button>
           </div>
         </div>
 
-        <!-- Interactive Live App Window Preview + Embedded C++20 WASM Sandbox -->
-        <div class="app-window-shell reveal-card" id="preview">
-          <div class="win-titlebar">
+        <!-- Minimal Hero Stats -->
+        <div class="hero-stats">
+          <div class="stat-item">
+            <span class="stat-val tabular">~2.8 MB</span>
+            <span class="stat-lbl" data-i18n="metric.size">单文件零依赖</span>
+          </div>
+          <div class="stat-divider" aria-hidden="true"></div>
+          <div class="stat-item">
+            <span class="stat-val tabular">144 Hz</span>
+            <span class="stat-lbl" data-i18n="metric.fps">硬件加速 / CPU 回退</span>
+          </div>
+          <div class="stat-divider" aria-hidden="true"></div>
+          <div class="stat-item">
+            <span class="stat-val tabular">100%</span>
+            <span class="stat-lbl" data-i18n="metric.parity">原生指标对齐</span>
+          </div>
+          <div class="stat-divider" aria-hidden="true"></div>
+          <div class="stat-item">
+            <span class="stat-val tabular">0</span>
+            <span class="stat-lbl" data-i18n="metric.telemetry">遥测与后台残留</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Fixed-Size Inline Stage: Screenshots (with Shimmer Skeleton) + Embedded Real C++20 WASM -->
+    <section class="stage-section" id="stage">
+      <div class="container">
+        <div class="stage-shell" id="preview">
+          <div class="stage-toolbar">
             <div class="win-title-left">
               <img src="./favicon.ico" alt="" width="15" height="15" />
-              <span data-i18n="win.title">任务管理器</span>
+              <span data-i18n="win.title">KTaskManager</span>
             </div>
-            <div class="win-mode-switch">
-              <div class="segmented" role="tablist" aria-label="Preview Mode">
-                <button type="button" class="seg-btn active" data-stage-mode="shots" data-i18n="mode.shots">高清截图</button>
-                <button type="button" class="seg-btn seg-wasm" data-stage-mode="wasm">
-                  <span class="wasm-dot"></span>
-                  <span data-i18n="mode.wasm">▶ WASM 实时体验</span>
-                </button>
-              </div>
-              <a href="./demo/" target="_blank" rel="noopener" class="win-popout-btn" title="Fullscreen WASM Demo" data-i18n="mode.fullscreen">↗ 全屏体验</a>
+
+            <div class="segmented stage-mode-seg" role="tablist" aria-label="Preview Mode">
+              <button type="button" class="seg-btn active" data-stage-mode="shots" data-i18n="mode.shots">高清界面预览</button>
+              <button type="button" class="seg-btn seg-wasm" data-stage-mode="wasm">
+                <span class="wasm-dot"></span>
+                <span data-i18n="mode.wasm">▶ 原版 WASM 实时体验</span>
+              </button>
             </div>
+
             <div class="win-controls" aria-hidden="true">
-              <span>─</span><span>☐</span><span class="win-close">✕</span>
+              <span>─</span><span>☐</span><span>✕</span>
             </div>
           </div>
 
-          <div class="win-body" id="shots-panel">
-            <aside class="win-nav" role="tablist" aria-label="KTaskManager Pages">
-              <button class="win-nav-item active" data-shot="processes" role="tab" aria-selected="true">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.processes">进程</span>
-              </button>
-              <button class="win-nav-item" data-shot="performance" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.performance">性能</span>
-              </button>
-              <button class="win-nav-item" data-shot="app-history" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.apphistory">应用历史</span>
-              </button>
-              <button class="win-nav-item" data-shot="startup" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.startup">启动应用</span>
-              </button>
-              <button class="win-nav-item" data-shot="users" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.users">用户</span>
-              </button>
-              <button class="win-nav-item" data-shot="details" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.details">详细信息</span>
-              </button>
-              <button class="win-nav-item" data-shot="services" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.services">服务</span>
-              </button>
-              <button class="win-nav-item" data-shot="connections" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.connections">连接</span>
-              </button>
-              <button class="win-nav-item" data-shot="file-lock" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.filelock">文件锁</span>
-              </button>
-              <button class="win-nav-item" data-shot="run-new-task" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.run">运行新任务</span>
-              </button>
-              <button class="win-nav-item" data-shot="settings-system" role="tab" aria-selected="false">
-                <span class="nav-indicator"></span>
-                <span class="win-nav-label" data-i18n="tab.settings">设置 &amp; MCP</span>
-              </button>
-            </aside>
-            <div class="win-stage">
-              <div class="shot-frame is-loading" id="shot-frame">
-                <!-- Shimmer Skeleton Loader matching KTaskManager layout -->
-                <div class="shot-skeleton" aria-hidden="true">
-                  <div class="sk-header-row">
-                    <div class="sk-pulse" style="width:28%;height:14px;"></div>
-                    <div class="sk-pulse" style="width:12%;height:14px;"></div>
-                    <div class="sk-pulse" style="width:12%;height:14px;"></div>
-                    <div class="sk-pulse" style="width:12%;height:14px;"></div>
-                    <div class="sk-pulse" style="width:16%;height:14px;"></div>
+          <!-- Fixed-Height Stage Container (660px desktop, stays strictly inside this page) -->
+          <div class="stage-viewport">
+            <div class="win-body" id="shots-panel">
+              <aside class="win-nav" role="tablist" aria-label="KTaskManager Pages">
+                <button class="win-nav-item active" data-shot="processes" role="tab" aria-selected="true">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.processes">进程</span>
+                </button>
+                <button class="win-nav-item" data-shot="performance" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.performance">性能</span>
+                </button>
+                <button class="win-nav-item" data-shot="app-history" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.apphistory">应用历史</span>
+                </button>
+                <button class="win-nav-item" data-shot="startup" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.startup">启动应用</span>
+                </button>
+                <button class="win-nav-item" data-shot="users" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.users">用户</span>
+                </button>
+                <button class="win-nav-item" data-shot="details" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.details">详细信息</span>
+                </button>
+                <button class="win-nav-item" data-shot="services" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.services">服务</span>
+                </button>
+                <button class="win-nav-item" data-shot="connections" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.connections">连接</span>
+                </button>
+                <button class="win-nav-item" data-shot="file-lock" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.filelock">文件锁</span>
+                </button>
+                <button class="win-nav-item" data-shot="run-new-task" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.run">运行新任务</span>
+                </button>
+                <button class="win-nav-item" data-shot="settings-system" role="tab" aria-selected="false">
+                  <span class="nav-indicator"></span>
+                  <span data-i18n="tab.settings">设置 &amp; MCP</span>
+                </button>
+              </aside>
+
+              <div class="win-stage">
+                <div class="shot-frame is-loading" id="shot-frame">
+                  <div class="shot-skeleton" aria-hidden="true">
+                    <div class="sk-header-row">
+                      <div class="sk-pulse" style="width:28%;height:14px;"></div>
+                      <div class="sk-pulse" style="width:12%;height:14px;"></div>
+                      <div class="sk-pulse" style="width:12%;height:14px;"></div>
+                      <div class="sk-pulse" style="width:12%;height:14px;"></div>
+                      <div class="sk-pulse" style="width:16%;height:14px;"></div>
+                    </div>
+                    <div class="sk-table-row"><div class="sk-pulse" style="width:34%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:18%"></div></div>
+                    <div class="sk-table-row"><div class="sk-pulse" style="width:42%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:14%"></div></div>
+                    <div class="sk-table-row"><div class="sk-pulse" style="width:26%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:20%"></div></div>
+                    <div class="sk-table-row"><div class="sk-pulse" style="width:38%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse" style="width:16%"></div><div class="sk-pulse" style="width:16%"></div></div>
+                    <div class="sk-table-row"><div class="sk-pulse" style="width:30%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:19%"></div></div>
+                    <div class="sk-table-row"><div class="sk-pulse" style="width:44%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:12%"></div></div>
+                    <div class="sk-table-row"><div class="sk-pulse" style="width:32%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse" style="width:16%"></div><div class="sk-pulse" style="width:15%"></div></div>
                   </div>
-                  <div class="sk-table-row"><div class="sk-pulse" style="width:34%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:18%"></div></div>
-                  <div class="sk-table-row"><div class="sk-pulse" style="width:42%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:14%"></div></div>
-                  <div class="sk-table-row"><div class="sk-pulse" style="width:26%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:20%"></div></div>
-                  <div class="sk-table-row"><div class="sk-pulse" style="width:38%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse" style="width:16%"></div><div class="sk-pulse" style="width:16%"></div></div>
-                  <div class="sk-table-row"><div class="sk-pulse" style="width:30%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:19%"></div></div>
-                  <div class="sk-table-row"><div class="sk-pulse" style="width:44%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:12%"></div></div>
-                  <div class="sk-table-row"><div class="sk-pulse" style="width:32%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse" style="width:16%"></div><div class="sk-pulse" style="width:15%"></div></div>
+                  <img id="preview-img" src="./screenshots/processes.png" alt="KTaskManager Processes View" loading="eager" />
                 </div>
-                <img id="preview-img" src="./screenshots/processes.png" alt="KTaskManager Processes View" loading="eager" />
-              </div>
-              <div class="win-stage-caption" id="preview-caption" data-i18n="cap.processes">
-                进程视图：原生分组与进程树切换、数字签名校验、管理员盾牌、热力图与 GPU 引擎
+                <div class="win-stage-caption" id="preview-caption" data-i18n="cap.processes">
+                  进程视图：原生分组与进程树切换、数字签名校验、管理员盾牌、热力图与 GPU 引擎
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class="wasm-stage" id="wasm-panel" hidden>
-            <iframe id="wasm-iframe" title="KTaskManager Live WASM Demo" sandbox="allow-scripts allow-same-origin allow-clipboard-write"></iframe>
+            <!-- Embedded Fixed-Size Real C++20 WASM Sandbox -->
+            <div class="wasm-stage" id="wasm-panel" hidden>
+              <iframe id="wasm-iframe" title="KTaskManager Live WASM Demo" sandbox="allow-scripts allow-same-origin allow-clipboard-write"></iframe>
+            </div>
           </div>
         </div>
       </div>
@@ -227,7 +238,7 @@
     <!-- Core Features Bento Grid -->
     <section class="section" id="features">
       <div class="container">
-        <div class="section-head">
+        <div class="section-head centered">
           <h2 data-i18n="feat.heading">为极致观测体验而生</h2>
           <p data-i18n="feat.sub">打开即看、看得更透、关掉无残留——把 Windows 系统内核指标与现代桌面渲染合二为一。</p>
         </div>
@@ -244,7 +255,7 @@
                 <span class="mini-name">KTaskManager.exe <span class="shield-badge">UAC</span></span>
                 <span class="mini-cell heat-low tabular">0.3%</span>
                 <span class="mini-cell heat-mid tabular">34.1 MB</span>
-                <span class="mini-cell tabular">GPU 1 - 3D</span>
+                <span class="mini-cell tabular">GPU 0 - 3D</span>
               </div>
               <div class="mini-row">
                 <span class="mini-name warn-unsigned">unsigned_tool.exe</span>
@@ -276,7 +287,7 @@
             <div class="card-tag" data-i18n="f3.tag">KerneTile 渲染引擎</div>
             <h3 data-i18n="f3.title">144Hz 丝滑流畅，可选零 GPU 模式</h3>
             <p data-i18n="f3.desc">
-              基于自研 C++20 KerneTile UI 框架，采用分层瓦片着色器与脏区合成，原生支持 Windows 11 Mica / Mica Alt / Acrylic 与浅深色切换；在 Windows Server 或远程桌面下自动支持纯 CPU 软件绘制。
+              基于自研 C++20 KerneTile UI 框架，数据与平台层完全解耦（已支持 Windows 与 WebAssembly，面向 Linux / macOS 扩展），原生支持 Mica / Acrylic 与纯 CPU 软件回退。
             </p>
           </article>
 
@@ -302,7 +313,7 @@
     <!-- Comparison Table -->
     <section class="section" id="compare">
       <div class="container">
-        <div class="section-head">
+        <div class="section-head centered">
           <h2 data-i18n="cmp.heading">横向对比</h2>
           <p data-i18n="cmp.sub">在低资源占用、原生指标精度与现代流畅界面之间取得平衡。</p>
         </div>
@@ -356,7 +367,7 @@
     <!-- CLI & MCP Section -->
     <section class="section" id="mcp">
       <div class="container">
-        <div class="section-head">
+        <div class="section-head centered">
           <h2 data-i18n="mcp.heading">原生 CLI &amp; AI MCP Server</h2>
           <p data-i18n="mcp.sub">同一个 KTaskManager.exe 即可直接输出结构化 JSON，或作为本地 stdio MCP Server 接入任意 AI 助手排查系统瓶颈。</p>
         </div>
@@ -395,10 +406,10 @@
               <a id="dl-exe-btn" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/KTaskManager-windows-x64.exe" download="KTaskManager-windows-x64.exe" class="btn btn-primary">
                 <span data-i18n="dl.btn">直接下载 KTaskManager-windows-x64.exe</span>
               </a>
-              <a id="dl-sha-link" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/SHA256SUMS.txt" download="SHA256SUMS.txt" class="btn btn-secondary">
+              <a id="dl-sha-link" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/SHA256SUMS.txt" download="SHA256SUMS.txt" class="btn btn-glass">
                 SHA256SUMS.txt
               </a>
-              <a href="https://github.com/Laster-dev/KTaskManager/releases" target="_blank" rel="noopener" class="btn btn-secondary" data-i18n="hero.releases">
+              <a href="https://github.com/Laster-dev/KTaskManager/releases" target="_blank" rel="noopener" class="btn btn-glass" data-i18n="hero.releases">
                 全部版本
               </a>
             </div>

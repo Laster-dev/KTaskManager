@@ -2,6 +2,7 @@
 #include "win32_tray.hpp"
 
 #include "ktm/config.hpp"
+#include "ktm/platform_hooks.hpp"
 #include "ktm/updater.hpp"
 #include "ktm/win_utils.hpp"
 
@@ -819,13 +820,7 @@ int main(int argc, char** argv) {
     };
 
     auto build_root_content = [st, is_admin, build_nav_menu_items]() -> ktui::WidgetPtr {
-#if defined(_WIN32)
-        wchar_t sys_dir[MAX_PATH]{};
-        ::GetSystemDirectoryW(sys_dir, MAX_PATH);
-        const std::string native_taskmgr_path = ktm::win::wide_to_utf8(sys_dir) + "\\Taskmgr.exe";
-#else
-        const std::string native_taskmgr_path = "C:\\Windows\\System32\\Taskmgr.exe";
-#endif
+        const std::string native_taskmgr_path = ktm::platform::native_task_manager_icon_path();
         ktm::RgbaImagePtr native_taskmgr_icon = st->engine.icon_cache().get_icon_for_path(native_taskmgr_path, false);
 
         auto native_taskmgr_item = ktui::NavigationViewItem(

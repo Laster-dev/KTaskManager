@@ -1,6 +1,7 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
 #include "win32_tray.hpp"
+#include "ktm/platform_hooks.hpp"
 #include "ktm/win_utils.hpp"
 
 #if defined(_WIN32)
@@ -1133,11 +1134,7 @@ void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool a
 
     // Native Task Manager parity: holding Ctrl temporarily freezes row sorting and row additions/removals
     const bool has_pending_pick = (state.pending_select_proc_pid != 0);
-#if defined(_WIN32)
-    const bool ctrl_held = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
-#else
-    const bool ctrl_held = false;
-#endif
+    const bool ctrl_held = ktm::platform::is_ctrl_key_held();
     if (allow_freeze && ctrl_held && !cols_changed && !has_pending_pick && !state.proc_row_pids.empty()) {
         return;
     }

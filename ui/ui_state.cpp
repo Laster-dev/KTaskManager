@@ -2,13 +2,12 @@
 #include "context_menu_kit.hpp"
 #include "win32_tray.hpp"
 #include "ktm/config.hpp"
+#include "ktm/platform_hooks.hpp"
 #include "ktm/win_utils.hpp"
 
 #if defined(_WIN32)
 #include <Windows.h>
 #include <objbase.h>
-#elif defined(__EMSCRIPTEN__)
-#include <emscripten.h>
 #endif
 #include <algorithm>
 #include <chrono>
@@ -31,45 +30,9 @@ void mark_subtree_needs_layout(ktui::RenderNode* node) {
     }
 }
 
-#if defined(_WIN32)
-int CALLBACK enum_font_family_proc(const LOGFONTW* lf, const TEXTMETRICW*, DWORD, LPARAM lparam) {
-    auto* names = reinterpret_cast<std::vector<std::wstring>*>(lparam);
-    if (lf && lf->lfFaceName[0] != L'\0' && lf->lfFaceName[0] != L'@') {
-        names->emplace_back(lf->lfFaceName);
-    }
-    return 1;
-}
-
 std::vector<std::string> enumerate_system_font_families() {
-    std::vector<std::wstring> names;
-    if (HDC hdc = ::GetDC(nullptr)) {
-        LOGFONTW lf{};
-        lf.lfCharSet = DEFAULT_CHARSET;
-        ::EnumFontFamiliesExW(hdc, &lf, enum_font_family_proc,
-                              reinterpret_cast<LPARAM>(&names), 0);
-        ::ReleaseDC(nullptr, hdc);
-    }
-    std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) {
-        return ::_wcsicmp(a.c_str(), b.c_str()) < 0;
-    });
-    names.erase(std::unique(names.begin(), names.end(),
-                            [](const std::wstring& a, const std::wstring& b) {
-                                return ::_wcsicmp(a.c_str(), b.c_str()) == 0;
-                            }),
-                names.end());
-
-    std::vector<std::string> result;
-    result.reserve(names.size());
-    for (const auto& name : names) {
-        result.push_back(ktm::win::wide_to_utf8(name));
-    }
-    return result;
+    return ktm::platform::enumerate_system_font_families();
 }
-#else
-std::vector<std::string> enumerate_system_font_families() {
-    return {"Segoe UI", "Microsoft YaHei UI", "Cascadia Code", "Consolas"};
-}
-#endif
 } // namespace
 
 void apply_motion_settings(int animation_mode, bool pointer_reveal_enabled) noexcept {
@@ -588,29 +551,12 @@ void notify_status(const std::string& title, const ktm::Status& st) {
 }
 
 void relaunch_self(UiAppState& state) {
-#if !defined(_WIN32)
-    (void)state;
-    return;
-#else
     save_ui_config(state);
     if (state.window) {
         state.window->hide();
     }
     ktm::win32_tray::release_single_instance_mutex();
-    wchar_t exe_path[1024]{};
-    const DWORD len = ::GetModuleFileNameW(nullptr, exe_path, 1024);
-    bool ok = false;
-    if (len > 0 && len < 1024) {
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi{};
-        std::wstring cmd = std::wstring(L"\"") + exe_path + L"\"";
-        if (::CreateProcessW(exe_path, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-            ::CloseHandle(pi.hThread);
-            ::CloseHandle(pi.hProcess);
-            ok = true;
-        }
-    }
+    const bool ok = ktm::platform::relaunch_current_executable();
     if (ok && state.app) {
         state.force_quitting = true;
         state.app->quit(0);
@@ -624,7 +570,6 @@ void relaunch_self(UiAppState& state) {
             .severity(ktui::ToastSeverity::Error)
             .show();
     }
-#endif
 }
 
 void relaunch_self_as_admin(UiAppState& state) {
@@ -946,49 +891,8 @@ void show_create_dump_flow(uint32_t pid, const std::string& proc_name) {
     });
 }
 
-#if defined(__EMSCRIPTEN__)
-EM_JS(void, ktm_web_copy_clipboard, (const char* utf8), {
-    try {
-        var s = UTF8ToString(utf8);
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(s);
-        }
-    } catch (_) {}
-});
-#endif
-
 bool copy_text_to_clipboard(const std::string& utf8_text) {
-    if (utf8_text.empty()) return false;
-#if defined(_WIN32)
-    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, utf8_text.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return false;
-    HGLOBAL hmem = ::GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wlen) * sizeof(wchar_t));
-    if (!hmem) return false;
-    auto* ptr = static_cast<wchar_t*>(::GlobalLock(hmem));
-    if (!ptr) {
-        ::GlobalFree(hmem);
-        return false;
-    }
-    ::MultiByteToWideChar(CP_UTF8, 0, utf8_text.c_str(), -1, ptr, wlen);
-    ::GlobalUnlock(hmem);
-    if (!::OpenClipboard(nullptr)) {
-        ::GlobalFree(hmem);
-        return false;
-    }
-    ::EmptyClipboard();
-    if (!::SetClipboardData(CF_UNICODETEXT, hmem)) {
-        ::CloseClipboard();
-        ::GlobalFree(hmem);
-        return false;
-    }
-    ::CloseClipboard();
-    return true;
-#elif defined(__EMSCRIPTEN__)
-    ktm_web_copy_clipboard(utf8_text.c_str());
-    return true;
-#else
-    return false;
-#endif
+    return ktm::platform::copy_text_to_clipboard(utf8_text);
 }
 
 void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
@@ -1315,20 +1219,7 @@ void apply_font_weight(UiAppState& state, int idx) {
 namespace {
 
 bool query_system_prefers_dark() noexcept {
-#if defined(_WIN32)
-    DWORD val = 0;
-    DWORD sz = sizeof(val);
-    if (::RegGetValueW(HKEY_CURRENT_USER,
-                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                       L"AppsUseLightTheme",
-                       RRF_RT_REG_DWORD,
-                       nullptr,
-                       &val,
-                       &sz) == ERROR_SUCCESS) {
-        return val == 0;
-    }
-#endif
-    return true;
+    return ktm::platform::system_prefers_dark_theme();
 }
 
 bool resolve_theme_is_dark(int theme_mode) noexcept {
@@ -1432,10 +1323,7 @@ void trim_process_memory(UiAppState& state, bool deep_tray_release) {
         state.system_fonts_loaded = false;
         state.snapshot.reset();
     }
-#if defined(_WIN32)
-    ::HeapCompact(::GetProcessHeap(), 0);
-    ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
-#endif
+    ktm::platform::trim_current_process_memory();
 }
 
 void apply_menu_scale(UiAppState& state, int idx) noexcept {
