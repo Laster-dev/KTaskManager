@@ -527,6 +527,7 @@ ktui::MenuFlyoutItem make_proc_priority_cores_item(
     UiAppState& state, uint32_t pid, ktm::ProcessPriority cur_prio);
 ktui::MenuFlyoutItem make_proc_go_to_details_item(UiAppState& state, uint32_t pid);
 ktui::MenuFlyoutItem make_proc_open_location_item(const std::string& ppath);
+ktui::MenuFlyoutItem make_proc_copy_item(const ktm::ProcessInfo* proc, uint32_t pid);
 ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath);
 ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname, const char* dump_label);
 

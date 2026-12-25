@@ -1745,6 +1745,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem::separator());
             items.push_back(make_proc_go_to_details_item(state, pid));
             items.push_back(make_proc_open_location_item(ppath));
+            items.push_back(make_proc_copy_item(proc, pid));
             items.push_back(ktui::MenuFlyoutItem(KTMT("Search online"))
                 .svg(menu_icons::kSearch)
                 .on_click([pname]() {

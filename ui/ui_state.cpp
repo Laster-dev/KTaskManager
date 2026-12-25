@@ -2296,6 +2296,39 @@ ktui::MenuFlyoutItem make_proc_open_location_item(const std::string& ppath) {
         });
 }
 
+ktui::MenuFlyoutItem make_proc_copy_item(const ktm::ProcessInfo* proc, uint32_t pid) {
+    const std::string name = proc ? proc->name : std::string{};
+    const std::string pid_str = (pid > 0) ? std::to_string(pid) : std::string{};
+    const std::string path = proc ? proc->image_path : std::string{};
+    const std::string cmdline = proc ? proc->command_line : std::string{};
+    const std::string user = proc ? proc->user_name : std::string{};
+
+    auto make_copy_entry = [](const char* label, std::string value) {
+        const bool empty = value.empty();
+        std::string title(label);
+        return ktui::MenuFlyoutItem(label)
+            .disabled(empty)
+            .on_click([value = std::move(value), title = std::move(title)]() {
+                if (copy_text_to_clipboard(value)) {
+                    ktui::Toast(KTMT("Copied to clipboard"))
+                        .title(title)
+                        .severity(ktui::ToastSeverity::Success)
+                        .show();
+                }
+            });
+    };
+
+    return ktui::MenuFlyoutItem(KTMT("Copy"))
+        .svg(menu_icons::kCopy)
+        .sub_items({
+            make_copy_entry(KTMT("Process name"), name),
+            make_copy_entry("PID", pid_str),
+            make_copy_entry(KTMT("File path"), path),
+            make_copy_entry(KTMT("Command line"), cmdline),
+            make_copy_entry(KTMT("User name"), user),
+        });
+}
+
 ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath) {
     return ktui::MenuFlyoutItem(KTMT("Properties"))
         .svg(menu_icons::kInfo)

@@ -833,6 +833,7 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                     ktui::MenuFlyoutItem::separator(),
                     make_proc_go_to_details_item(state, pid),
                     make_proc_open_location_item(ppath),
+                    make_proc_copy_item(proc, pid),
                     ktui::MenuFlyoutItem::separator(),
                     make_proc_properties_item(ppath)
                 };

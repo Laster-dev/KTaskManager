@@ -529,6 +529,7 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
                     state.nav_selected.set("services");
                 }));
             items.push_back(make_proc_open_location_item(ppath));
+            items.push_back(make_proc_copy_item(proc, pid));
 
             // 5. Properties (always at bottom)
             items.push_back(ktui::MenuFlyoutItem::separator());
