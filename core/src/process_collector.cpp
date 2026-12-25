@@ -1477,13 +1477,41 @@ bool query_process_break_on_termination(HANDLE hproc, uint32_t pid) noexcept {
     return (st >= 0) && (break_val != 0);
 }
 
-std::string resolve_window_relaunch_display_name(uint64_t hwnd_val) {
+std::string resolve_window_relaunch_display_name(uint64_t hwnd_val, uint64_t proc_create_time) {
     HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
     if (!hwnd || !::IsWindow(hwnd)) {
         return {};
     }
+
+    static std::mutex s_mu;
+    static std::unordered_map<uint64_t, std::pair<uint64_t, std::string>> s_cache;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        if (auto it = s_cache.find(hwnd_val); it != s_cache.end() && it->second.first == proc_create_time) {
+            return it->second.second;
+        }
+    }
+
+    // SHGetPropertyStoreForWindow -> propsys -> combase dereferences thread COM TLS;
+    // ensure COM is initialized on the calling worker thread before invoking it.
+    const HRESULT hr_co = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr_co) && hr_co != RPC_E_CHANGED_MODE) {
+        return {};
+    }
+    struct CoGuard {
+        bool need_uninit = false;
+        ~CoGuard() {
+            if (need_uninit) {
+                ::CoUninitialize();
+            }
+        }
+    } co_guard{SUCCEEDED(hr_co)};
+
     IPropertyStore* pstore = nullptr;
     if (FAILED(::SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&pstore))) || !pstore) {
+        std::lock_guard<std::mutex> lock(s_mu);
+        if (s_cache.size() > 256) s_cache.clear();
+        s_cache[hwnd_val] = {proc_create_time, {}};
         return {};
     }
     static const PROPERTYKEY kPkeyRelaunchDisplayName = {
@@ -1513,6 +1541,12 @@ std::string resolve_window_relaunch_display_name(uint64_t hwnd_val) {
     }
     ::PropVariantClear(&pv);
     pstore->Release();
+
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        if (s_cache.size() > 256) s_cache.clear();
+        s_cache[hwnd_val] = {proc_create_time, out};
+    }
     return out;
 }
 
@@ -2573,7 +2607,8 @@ std::vector<ProcessGroup> ProcessCollector::build_process_groups(const std::vect
                 } else {
                     std::string relaunch_name;
                     if (prim.has_visible_window && !prim.windows.empty()) {
-                        relaunch_name = resolve_window_relaunch_display_name(prim.windows.front().hwnd);
+                        relaunch_name = resolve_window_relaunch_display_name(
+                            prim.windows.front().hwnd, prim.create_time_100ns);
                     }
                     if (!relaunch_name.empty()) {
                         g.name = std::move(relaunch_name);
