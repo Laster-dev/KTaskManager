@@ -25,6 +25,13 @@ public:
     static Status set_priority(uint32_t pid, ProcessPriority priority);
     static Result<ProcessPriority> get_priority(uint32_t pid);
 
+    static Status set_io_priority(uint32_t pid, ProcessIoPriority priority);
+    static Result<ProcessIoPriority> get_io_priority(uint32_t pid);
+
+    // Windows MEMORY_PRIORITY_* values: 1=VeryLow, 2=Low, 3=Medium, 4=BelowNormal, 5=Normal
+    static Status set_memory_priority(uint32_t pid, uint32_t memory_priority);
+    static Result<uint32_t> get_memory_priority(uint32_t pid);
+
     static Status set_affinity(uint32_t pid, uint64_t affinity_mask);
     static Result<AffinityInfo> get_affinity(uint32_t pid);
 
@@ -94,11 +101,13 @@ public:
     static Status open_resource_monitor();
     static Status open_services_mmc();
     static Status search_online(const std::string& query);
-    static Status relaunch_as_admin();
+    static Status relaunch_as_admin(const std::string& args = {});
     static bool try_launch_via_scheduled_task();
     static Status sync_auto_elevate_scheduled_task(bool enable);
     static bool is_replacing_system_task_manager() noexcept;
     static Status set_replace_system_task_manager(bool enable);
+    static bool is_file_lock_context_menu_enabled() noexcept;
+    static Status set_file_lock_context_menu_enabled(bool enable);
     static Status open_native_task_manager();
     static std::vector<std::string> get_run_mru_history();
     static void record_run_mru_history(const std::string& command);

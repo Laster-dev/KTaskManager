@@ -822,6 +822,8 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
                                 notify_status(KTMT("Suspend process"), ktm::ProcessController::suspend_process(pid));
                             }),
                     make_proc_efficiency_item(pid, is_eff),
+                    make_proc_priority_cores_item(
+                        state, pid, proc ? proc->priority : ktm::ProcessPriority::Unknown),
                     ktui::MenuFlyoutItem::separator(),
                     ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
                         .svg(menu_icons::kInspector)
@@ -2004,6 +2006,29 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                             }
                         })
                         .bind_two_way(state.replace_system_taskmgr)
+                )
+        );
+        cards.push_back(
+            ktui::SettingsCard(KTMT("Explorer context menu: Inspect file locks with KTaskmgr"))
+                .description(KTMT("Add 'Inspect file locks with KTaskmgr' to the Windows Explorer right-click menu for files and folders"))
+                .child(
+                    ktui::ToggleSwitch()
+                        .checked(state.file_lock_context_menu.get())
+                        .on_change([&state](bool enable) {
+                            auto st = ktm::SystemController::set_file_lock_context_menu_enabled(enable);
+                            if (!st.ok()) {
+                                notify_status(KTMT("Explorer context menu: Inspect file locks with KTaskmgr"), st);
+                                const bool actual = ktm::SystemController::is_file_lock_context_menu_enabled();
+                                if (state.app) {
+                                    state.app->dispatcher().post_task([&state, actual]() {
+                                        state.file_lock_context_menu.set(actual);
+                                    });
+                                } else {
+                                    state.file_lock_context_menu.set(actual);
+                                }
+                            }
+                        })
+                        .bind_two_way(state.file_lock_context_menu)
                 )
         );
         const std::string mcp_json_preview = build_mcp_config_json();

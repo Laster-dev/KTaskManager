@@ -20440,9 +20440,10 @@ void Window::record_scene_primitives(Vec2 sz, float scale) {
     if (m_owner_window && m_platform_window && !m_pending_close && !m_is_closed) {
         const Vec2 content_sz = m_root_render_box->size();
         const Vec2 target_win_sz{content_sz.x + pad * 2.0f, content_sz.y + pad * 2.0f};
+        const Vec2 cur_win_sz = size();
         if (content_sz.x >= 1.0f && content_sz.y >= 1.0f &&
-            (std::abs(target_win_sz.x - sz.x) > 0.5f || std::abs(target_win_sz.y - sz.y) > 0.5f)) {
-            m_platform_window->set_size(target_win_sz);
+            (std::abs(target_win_sz.x - cur_win_sz.x) > 0.5f || std::abs(target_win_sz.y - cur_win_sz.y) > 0.5f)) {
+            set_size(target_win_sz);
             request_redraw();
         }
     }
@@ -20823,6 +20824,15 @@ bool Window::hit_test_ui(Vec2 logical_pos) const {
 
 void Window::render_frame(bool force_full_present) {
     if (!m_root_render_box || !m_platform_window) return;
+    if (m_in_render_frame) {
+        request_redraw();
+        return;
+    }
+    struct RenderFrameGuard {
+        bool& flag;
+        explicit RenderFrameGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~RenderFrameGuard() noexcept { flag = false; }
+    } render_guard(m_in_render_frame);
     if (!FrameClock::global().is_app_tick_active()) {
         FrameClock::global().begin_frame();
     }
@@ -21438,6 +21448,16 @@ void Window::render_frame(bool force_full_present) {
     record_scene_primitives(sz, scale);
     if (m_is_closed || m_pending_close || !m_renderer || !m_platform_window) {
         return;
+    }
+    {
+        const Vec2 post_sz = size();
+        if (post_sz.x > 0.0f && post_sz.y > 0.0f &&
+            (std::abs(post_sz.x - sz.x) > 0.5f || std::abs(post_sz.y - sz.y) > 0.5f)) {
+            // 布局阶段动态调整了窗口尺寸（如自适应子菜单 OS 浮窗）：放弃以旧尺寸提交，立刻用新尺寸重绘一帧
+            m_in_render_frame = false;
+            render_frame(true);
+            return;
+        }
     }
 
     // 5. GPU 计算呈现或 CPU 软件回退呈现
@@ -40126,6 +40146,17 @@ void RenderMenuFlyout::perform_layout() {
     auto res = m_style->layout(m_items, m_has_leading_col, m_custom_boxes, m_trailing_boxes);
     m_row_rects = std::move(res.row_rects);
     set_size(res.size);
+    if (m_on_size_changed &&
+        (std::abs(res.size.x - m_last_reported_size.x) > 0.5f ||
+         std::abs(res.size.y - m_last_reported_size.y) > 0.5f)) {
+        const bool had_prev = (m_last_reported_size.x > 0.0f && m_last_reported_size.y > 0.0f);
+        m_last_reported_size = res.size;
+        if (had_prev) {
+            m_on_size_changed(res.size);
+        }
+    } else if (m_last_reported_size.x <= 0.0f && m_last_reported_size.y <= 0.0f) {
+        m_last_reported_size = res.size;
+    }
 }
 
 bool RenderMenuFlyout::hit_test(HitTestResult& result, PointF local_position) {
@@ -40332,6 +40363,41 @@ void RenderMenuFlyout::open_submenu_for(int idx) {
         m_open_sub_index = -1;
     } else {
         m_open_sub_index = idx;
+        const float anchor_gx = std::round(gx);
+        const float anchor_gy = std::round(gy);
+        auto cur_pos_state = std::make_shared<Vec2>(Vec2{anchor_gx, anchor_gy});
+        sub->set_on_size_changed([this, alive, win, sub_id, anchor_gx, anchor_gy, cur_pos_state, use_os, my_pos](Vec2 new_sz) {
+            if (*sub_id == 0 || !win || !Window::is_live_window(win) || win->is_closed()) return;
+            float nx = anchor_gx;
+            float ny = anchor_gy;
+            if (use_os) {
+                const Rect bounds = win->monitor_work_area_in_window_coords_at(my_pos);
+                if (nx + new_sz.x > bounds.max_x - 4.0f) {
+                    nx = std::max(bounds.min_x + 4.0f, bounds.max_x - new_sz.x - 4.0f);
+                }
+                if (ny + new_sz.y > bounds.max_y - 4.0f) {
+                    ny = std::max(bounds.min_y + 4.0f, bounds.max_y - new_sz.y - 4.0f);
+                }
+            } else {
+                Vec2 win_sz = win->size();
+                if (nx + new_sz.x > win_sz.x - 6.0f) {
+                    nx = std::max(6.0f, win_sz.x - new_sz.x - 6.0f);
+                }
+                if (ny + new_sz.y > win_sz.y - 6.0f) {
+                    ny = std::max(win->titlebar_height() + 6.0f, win_sz.y - new_sz.y - 6.0f);
+                }
+            }
+            nx = std::round(nx);
+            ny = std::round(ny);
+            if (std::abs(nx - cur_pos_state->x) > 0.5f || std::abs(ny - cur_pos_state->y) > 0.5f) {
+                *cur_pos_state = Vec2{nx, ny};
+                win->set_overlay_position(*sub_id, Vec2{nx, ny});
+            }
+            win->set_overlay_size(*sub_id, new_sz);
+            if (*alive && m_sub_overlay_id == *sub_id) {
+                m_sub_client_rect = Rect::from_xywh(nx, ny - win->titlebar_height(), new_sz.x, new_sz.y);
+            }
+        });
     }
     mark_needs_paint();
 }
@@ -40669,7 +40735,8 @@ Vec2 FluentMenuFlyoutStyle::measure_ideal_size(
             continue;
         }
         if (i < custom_boxes.size() && custom_boxes[i]) {
-            custom_boxes[i]->layout(BoxConstraints::loose(Vec2{320.0f, 240.0f}), true);
+            const float max_custom_h = std::max(420.0f, it.custom_height());
+            custom_boxes[i]->layout(BoxConstraints::loose(Vec2{320.0f, max_custom_h}), true);
             float cw = custom_boxes[i]->size().x + px(14.0f);
             float ch = (it.custom_height() > 0.0f) ? it.custom_height() : (custom_boxes[i]->size().y + px(6.0f));
             max_w = std::max(max_w, cw);
@@ -40713,8 +40780,9 @@ MenuFlyoutLayoutResult FluentMenuFlyoutStyle::layout(
         }
         if (i < custom_boxes.size() && custom_boxes[i]) {
             float avail_w = std::max(px(40.0f), out.size.x - px(14.0f));
-            custom_boxes[i]->layout(BoxConstraints{avail_w, avail_w, 0.0f, 240.0f}, true);
-            float ch = (it.custom_height() > 0.0f) ? it.custom_height() : (custom_boxes[i]->size().y + 6.0f);
+            const float max_custom_h = std::max(420.0f, it.custom_height());
+            custom_boxes[i]->layout(BoxConstraints{avail_w, avail_w, 0.0f, max_custom_h}, true);
+            float ch = (it.custom_height() > 0.0f) ? it.custom_height() : (custom_boxes[i]->size().y + px(6.0f));
             ch = std::max(px(26.0f), ch);
             float wy = y + std::max(0.0f, (ch - custom_boxes[i]->size().y) * 0.5f);
             custom_boxes[i]->set_offset(Vec2{px(7.0f), std::round(wy)});
@@ -45264,7 +45332,7 @@ void RenderPivot::perform_layout() {
     const Theme& theme = ThemeContext::current();
     PivotData d{m_items, m_width, m_height, m_font_size, m_item_spacing, m_equal_width, m_show_divider,
                 static_cast<bool>(m_content_builder) || static_cast<bool>(m_active_content_box),
-                m_overflow_mode};
+                m_overflow_mode, m_header_height};
     if (m_style) {
         m_strip_layout = m_style->layout_strip(d, m_constraints, theme);
     } else {
@@ -45277,7 +45345,8 @@ void RenderPivot::perform_layout() {
     const float w = m_strip_layout.width;
 
     if (m_active_content_box) {
-        float content_top = m_strip_layout.strip_total_h + 6.0f;
+        const float strip_gap = (m_header_height > 0.0f && m_header_height < 34.0f) ? 2.0f : 6.0f;
+        float content_top = m_strip_layout.strip_total_h + strip_gap;
         float min_total_h = content_top + 80.0f;
         float eff_m_h = (m_height > 0.0f) ? std::max(m_height, min_total_h) : 0.0f;
         float avail_h = std::isfinite(m_constraints.max_height)
@@ -45344,7 +45413,7 @@ void RenderPivot::paint(PaintContext& ctx) {
 
     if (m_style) {
         PivotData d{m_items, m_width, m_height, m_font_size, m_item_spacing, m_equal_width, m_show_divider,
-                    static_cast<bool>(m_active_content_box), m_overflow_mode};
+                    static_cast<bool>(m_active_content_box), m_overflow_mode, m_header_height};
         PivotInteractiveState st{m_selected, m_hovered, m_pressed, m_scroll_x};
         m_style->paint_strip(ctx, size(), d, st, m_strip_layout, theme, *this);
     }
@@ -45656,9 +45725,12 @@ PivotStripLayout FluentPivotStyle::layout_strip(
     const BoxConstraints& constraints,
     const Theme& /*theme*/) const {
     PivotStripLayout out;
-    // WinUI 3 PivotHeaderItem 规范：行高 >= 40dp，左右各 12dp 内边距，大气通透
-    const float row_h = std::max(40.0f, std::ceil(data.font_size + 22.0f));
-    const float item_hpad = 24.0f;
+    // WinUI 3 PivotHeaderItem 规范：默认行高 >= 40dp，左右各 12dp 内边距；若显式指定 header_height 则按紧凑高度排布
+    const bool compact_header = (data.header_height > 0.0f && data.header_height < 34.0f);
+    const float row_h = (data.header_height > 0.0f)
+        ? std::max(22.0f, data.header_height)
+        : std::max(40.0f, std::ceil(data.font_size + 22.0f));
+    const float item_hpad = compact_header ? 16.0f : 24.0f;
 
     float natural_w = 0.0f;
     for (size_t i = 0; i < data.items.size(); ++i) {
@@ -45720,9 +45792,10 @@ PivotStripLayout FluentPivotStyle::layout_strip(
 
     if (data.overflow_mode == PivotOverflowMode::Scroll) {
         float x = 0.0f;
+        const float min_item_w = compact_header ? 32.0f : 40.0f;
         for (size_t i = 0; i < n; ++i) {
             float cw = item_content_width(data.items[i], data.font_size);
-            float iw = std::max(40.0f, std::ceil(cw) + item_hpad);
+            float iw = std::max(min_item_w, std::ceil(cw) + item_hpad);
             Rect r = Rect::from_xywh(x, 0.0f, iw, row_h);
             out.item_rects.push_back(r);
             float span_w = std::max(16.0f, std::min(iw - 8.0f, cw));

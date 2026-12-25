@@ -486,15 +486,6 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
             bool is_uac = proc ? proc->is_uac_virtualized : false;
             auto cur_prio = proc ? proc->priority : ktm::ProcessPriority::Unknown;
 
-            auto make_prio_item = [&](const char* label, ktm::ProcessPriority p) {
-                return ktui::MenuFlyoutItem(label)
-                    .is_radio(true)
-                    .checked(cur_prio == p)
-                    .on_click([pid, p]() {
-                        notify_status(KTMT("Set priority"), ktm::ProcessController::set_priority(pid, p));
-                    });
-            };
-
             std::vector<ktui::MenuFlyoutItem> items;
 
             // 1. Process lifecycle control
@@ -512,20 +503,8 @@ ktui::WidgetPtr build_details_page(UiAppState& state) {
 
             // 2. Scheduling & execution policy
             items.push_back(ktui::MenuFlyoutItem::separator());
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Set priority"))
-                .svg(menu_icons::kPriority)
-                .sub_items({
-                    make_prio_item(KTMT("Realtime"), ktm::ProcessPriority::Realtime),
-                    make_prio_item(KTMT("High"), ktm::ProcessPriority::High),
-                    make_prio_item(KTMT("Above normal"), ktm::ProcessPriority::AboveNormal),
-                    make_prio_item(KTMT("Normal"), ktm::ProcessPriority::Normal),
-                    make_prio_item(KTMT("Below normal"), ktm::ProcessPriority::BelowNormal),
-                    make_prio_item(KTMT("Low"), ktm::ProcessPriority::Idle)
-                }));
-            items.push_back(ktui::MenuFlyoutItem(KTMT("Set affinity"))
-                .svg(menu_icons::kChip)
-                .on_click([&state, pid, pname]() { show_set_affinity_dialog(state, pid, pname); }));
             items.push_back(make_proc_efficiency_item(pid, is_eff));
+            items.push_back(make_proc_priority_cores_item(state, pid, cur_prio));
             items.push_back(ktui::MenuFlyoutItem(KTMT("UAC virtualization"))
                 .is_checkable(true)
                 .checked(is_uac)

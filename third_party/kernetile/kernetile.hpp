@@ -19412,6 +19412,7 @@ private:
     bool m_is_closed{false};
     bool m_pending_close{false};
     bool m_needs_redraw{true};
+    bool m_in_render_frame{false};
     bool m_compute_was_ready{false};
     std::vector<uint8_t> m_ripple_old_fb;
     std::vector<uint8_t> m_ripple_new_fb;
@@ -30874,6 +30875,7 @@ public:
 
     void set_popup_mode(PopupPresentationMode mode) noexcept { m_popup_mode = mode; }
     [[nodiscard]] PopupPresentationMode popup_mode() const noexcept { return m_popup_mode; }
+    void set_on_size_changed(Fn<void(Vec2)> cb) { m_on_size_changed = std::move(cb); }
 
 private:
     static constexpr int64_t kAimDwellMs = 300;
@@ -30914,6 +30916,8 @@ private:
     Fn<void()> m_on_close;
     Fn<void()> m_on_close_all;
     Fn<void()> m_on_pointer_activity;
+    Fn<void(Vec2)> m_on_size_changed;
+    Vec2 m_last_reported_size{0.0f, 0.0f};
     std::shared_ptr<bool> m_alive{std::make_shared<bool>(true)};
     bool m_has_leading_col{false};
     int m_hovered_index{-1};
@@ -30992,6 +30996,11 @@ struct MenuFlyout {
         entry.on_dismiss = std::move(on_dismiss);
 
         *overlay_id = win->show_overlay(std::move(entry));
+        menu->set_on_size_changed([win, overlay_id](Vec2 new_sz) {
+            if (*overlay_id != 0 && win && Window::is_live_window(win) && !win->is_closed()) {
+                win->set_overlay_size(*overlay_id, new_sz);
+            }
+        });
         return *overlay_id;
     }
 };
@@ -48784,6 +48793,7 @@ struct PivotData {
     bool show_divider{false};
     bool has_content{false};
     PivotOverflowMode overflow_mode{PivotOverflowMode::Wrap};
+    float header_height{0.0f};
 };
 
 // Pivot 交互状态快照
@@ -49063,6 +49073,7 @@ private:
     float m_touch_start_y{0.0f};
     float m_width{0.0f};
     float m_height{0.0f};
+    float m_header_height{0.0f};
     float m_font_size{18.0f};
     float m_item_spacing{4.0f};
     bool m_equal_width{false};
@@ -49079,6 +49090,16 @@ private:
     uintptr_t m_style_tag{0};
 
 public:
+    void set_header_height(float h) {
+        float clamped = std::max(0.0f, h);
+        if (std::abs(m_header_height - clamped) > 0.01f) {
+            m_header_height = clamped;
+            mark_needs_layout();
+            mark_needs_paint();
+        }
+    }
+    [[nodiscard]] float header_height() const noexcept { return m_header_height; }
+
     void wrap_on_selected(Fn<void(int)> extra) {
         auto prev = std::move(m_on_selected);
         m_on_selected = [prev = std::move(prev), extra = std::move(extra)](int idx) {
@@ -49093,6 +49114,7 @@ struct PivotProps {
     int selected_index{0};
     float width{0.0f};
     float height{0.0f};
+    float header_height{0.0f};
     float font_size{18.0f};
     float item_spacing{4.0f};
     bool equal_width{false};
@@ -49119,6 +49141,7 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.selected_index, selected_index, int) ///< 当前选中项的索引（从 0 开始）
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.width, width, float) ///< 显式宽度（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.height, height, float) ///< 显式高度（逻辑像素）
+    KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.header_height, header_height, float) ///< 页签标题栏自定义高度（0 表示采用默认 WinUI 3 高度）
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.font_size, font_size, float) ///< 文本字号（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.item_spacing, item_spacing, float) ///< 子项之间的间距（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(Pivot, m_props.equal_width, equal_width, bool) ///< 各页签是否采用等宽分布
@@ -49263,6 +49286,7 @@ private:
             m_desc.content_builder,
             m_desc.on_change
         );
+        node->set_header_height(m_desc.header_height);
     }
 
     PivotProps m_desc;

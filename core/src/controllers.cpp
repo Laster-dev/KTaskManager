@@ -348,6 +348,87 @@ Result<ProcessPriority> ProcessController::get_priority(uint32_t pid) {
     return Result<ProcessPriority>::success(from_win32_priority_class(cls));
 }
 
+Status ProcessController::set_io_priority(uint32_t pid, ProcessIoPriority priority) {
+    if (priority == ProcessIoPriority::Unknown) {
+        return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Invalid I/O priority");
+    }
+    using NtSetInfoProcFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG);
+    static const auto fn = reinterpret_cast<NtSetInfoProcFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtSetInformationProcess"));
+    if (!fn) {
+        return Status::error(ErrorCode::NotSupported, ERROR_PROC_NOT_FOUND, "NtSetInformationProcess unavailable");
+    }
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_SET_INFORMATION, "OpenProcess(PROCESS_SET_INFORMATION)", h); !st.ok()) {
+        return st;
+    }
+    ULONG io_val = static_cast<ULONG>(priority);
+    constexpr ULONG kProcessIoPriority = 33;
+    const LONG nt = fn(h.get(), kProcessIoPriority, &io_val, sizeof(io_val));
+    if (nt < 0) {
+        return Status::error(
+            (nt == static_cast<LONG>(0xC0000022L) || nt == static_cast<LONG>(0xC0000061L))
+                ? ErrorCode::AccessDenied
+                : ErrorCode::SystemError,
+            static_cast<uint32_t>(nt),
+            "NtSetInformationProcess(ProcessIoPriority)");
+    }
+    return Status::success();
+}
+
+Result<ProcessIoPriority> ProcessController::get_io_priority(uint32_t pid) {
+    using NtQueryInfoProcFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static const auto fn = reinterpret_cast<NtQueryInfoProcFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
+    if (!fn) {
+        return Result<ProcessIoPriority>{
+            Status::error(ErrorCode::NotSupported, ERROR_PROC_NOT_FOUND, "NtQueryInformationProcess unavailable"),
+            ProcessIoPriority::Unknown};
+    }
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION, "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)", h); !st.ok()) {
+        return Result<ProcessIoPriority>{std::move(st), ProcessIoPriority::Unknown};
+    }
+    ULONG io_val = 2;
+    ULONG ret_len = 0;
+    constexpr ULONG kProcessIoPriority = 33;
+    const LONG nt = fn(h.get(), kProcessIoPriority, &io_val, sizeof(io_val), &ret_len);
+    if (nt < 0 || io_val > 3) {
+        return Result<ProcessIoPriority>{
+            Status::error(ErrorCode::SystemError, static_cast<uint32_t>(nt), "NtQueryInformationProcess(ProcessIoPriority)"),
+            ProcessIoPriority::Unknown};
+    }
+    return Result<ProcessIoPriority>::success(static_cast<ProcessIoPriority>(io_val));
+}
+
+Status ProcessController::set_memory_priority(uint32_t pid, uint32_t memory_priority) {
+    if (memory_priority < MEMORY_PRIORITY_VERY_LOW || memory_priority > MEMORY_PRIORITY_NORMAL) {
+        return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Invalid memory priority");
+    }
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_SET_INFORMATION, "OpenProcess(PROCESS_SET_INFORMATION)", h); !st.ok()) {
+        return st;
+    }
+    MEMORY_PRIORITY_INFORMATION mpi{};
+    mpi.MemoryPriority = memory_priority;
+    if (!::SetProcessInformation(h.get(), ProcessMemoryPriority, &mpi, sizeof(mpi))) {
+        return status_from_last_error("SetProcessInformation(ProcessMemoryPriority)");
+    }
+    return Status::success();
+}
+
+Result<uint32_t> ProcessController::get_memory_priority(uint32_t pid) {
+    win::UniqueHandle h;
+    if (Status st = open_process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION, "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)", h); !st.ok()) {
+        return Result<uint32_t>{std::move(st), 0};
+    }
+    MEMORY_PRIORITY_INFORMATION mpi{};
+    if (!::GetProcessInformation(h.get(), ProcessMemoryPriority, &mpi, sizeof(mpi))) {
+        return Result<uint32_t>{status_from_last_error("GetProcessInformation(ProcessMemoryPriority)"), 0};
+    }
+    return Result<uint32_t>::success(static_cast<uint32_t>(mpi.MemoryPriority));
+}
+
 Status ProcessController::set_affinity(uint32_t pid, uint64_t affinity_mask) {
     if (affinity_mask == 0) {
         return Status::error(ErrorCode::InvalidArgument, ERROR_INVALID_PARAMETER, "Affinity mask cannot be zero");
@@ -1431,14 +1512,14 @@ Status SystemController::search_online(const std::string& query) {
     return run_new_task("https://www.bing.com/search?q=" + encoded, {}, false);
 }
 
-Status SystemController::relaunch_as_admin() {
+Status SystemController::relaunch_as_admin(const std::string& args) {
     wchar_t exe_path[1024]{};
     DWORD len = ::GetModuleFileNameW(nullptr, exe_path, 1024);
     if (len == 0) {
         return status_from_last_error("GetModuleFileNameW");
     }
     const std::string quoted_exe = "\"" + win::wide_to_utf8(exe_path, static_cast<int>(len)) + "\"";
-    return run_new_task(quoted_exe, {}, RunPrivilegeLevel::Administrator);
+    return run_new_task(quoted_exe, args, RunPrivilegeLevel::Administrator);
 }
 
 namespace {
@@ -1754,6 +1835,90 @@ bool SystemController::is_replacing_system_task_manager() noexcept {
     if (self_exe.empty()) return false;
     const std::wstring dbg_exe = read_taskmgr_ifeo_debugger_w();
     return !dbg_exe.empty() && ::_wcsicmp(dbg_exe.c_str(), self_exe.c_str()) == 0;
+}
+
+namespace {
+
+constexpr const wchar_t* kFileLockShellKeys[] = {
+    L"Software\\Classes\\*\\shell\\KTaskManagerFileLock",
+    L"Software\\Classes\\Directory\\shell\\KTaskManagerFileLock"
+};
+
+} // namespace
+
+bool SystemController::is_file_lock_context_menu_enabled() noexcept {
+    win::UniqueRegKey key;
+    const std::wstring cmd_key = std::wstring(kFileLockShellKeys[0]) + L"\\command";
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER, cmd_key.c_str(), 0, KEY_QUERY_VALUE, key.put()) != ERROR_SUCCESS) {
+        return false;
+    }
+    wchar_t buf[1024]{};
+    DWORD bytes = sizeof(buf);
+    DWORD type = 0;
+    if (::RegQueryValueExW(key.get(), nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &bytes) != ERROR_SUCCESS) {
+        return false;
+    }
+    return (type == REG_SZ || type == REG_EXPAND_SZ) && buf[0] != L'\0';
+}
+
+Status SystemController::set_file_lock_context_menu_enabled(bool enable) {
+    if (!enable) {
+        for (const wchar_t* subkey : kFileLockShellKeys) {
+            const LONG rc = ::RegDeleteTreeW(HKEY_CURRENT_USER, subkey);
+            if (rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND && rc != ERROR_PATH_NOT_FOUND) {
+                return Status::error(
+                    rc == ERROR_ACCESS_DENIED ? ErrorCode::AccessDenied : ErrorCode::SystemError,
+                    static_cast<uint32_t>(rc),
+                    "RegDeleteTreeW(KTaskManagerFileLock)");
+            }
+        }
+        return Status::success();
+    }
+
+    const std::wstring self_exe = get_current_exe_path_w();
+    if (self_exe.empty()) {
+        return status_from_last_error("GetModuleFileNameW");
+    }
+    const std::wstring label_w = win::utf8_to_wide(KTMT("Inspect file locks with KTaskmgr"));
+    const std::wstring icon_val = L"\"" + self_exe + L"\",0";
+    const std::wstring cmd_val = L"\"" + self_exe + L"\" --check-lock \"%1\"";
+
+    auto write_sz = [](HKEY hkey, const wchar_t* name, const std::wstring& val) -> LONG {
+        return ::RegSetValueExW(
+            hkey, name, 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(val.c_str()),
+            static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t)));
+    };
+
+    for (const wchar_t* subkey : kFileLockShellKeys) {
+        win::UniqueRegKey root_key;
+        LONG rc = ::RegCreateKeyExW(
+            HKEY_CURRENT_USER, subkey, 0, nullptr, REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE, nullptr, root_key.put(), nullptr);
+        if (rc != ERROR_SUCCESS) {
+            return Status::error(
+                rc == ERROR_ACCESS_DENIED ? ErrorCode::AccessDenied : ErrorCode::SystemError,
+                static_cast<uint32_t>(rc),
+                "RegCreateKeyExW(KTaskManagerFileLock)");
+        }
+        if ((rc = write_sz(root_key.get(), nullptr, label_w)) != ERROR_SUCCESS ||
+            (rc = write_sz(root_key.get(), L"Icon", icon_val)) != ERROR_SUCCESS) {
+            return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(rc), "RegSetValueExW(KTaskManagerFileLock)");
+        }
+
+        win::UniqueRegKey cmd_key;
+        const std::wstring cmd_sub = std::wstring(subkey) + L"\\command";
+        rc = ::RegCreateKeyExW(
+            HKEY_CURRENT_USER, cmd_sub.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE, nullptr, cmd_key.put(), nullptr);
+        if (rc != ERROR_SUCCESS) {
+            return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(rc), "RegCreateKeyExW(command)");
+        }
+        if ((rc = write_sz(cmd_key.get(), nullptr, cmd_val)) != ERROR_SUCCESS) {
+            return Status::error(ErrorCode::SystemError, static_cast<uint32_t>(rc), "RegSetValueExW(command)");
+        }
+    }
+    return Status::success();
 }
 
 Status SystemController::set_replace_system_task_manager(bool enable) {

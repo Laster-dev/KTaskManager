@@ -252,6 +252,34 @@ bool notify_existing_instance() noexcept {
     return false;
 }
 
+inline constexpr ULONG_PTR kCopyDataCheckLock = 0x4B544D4Cu;
+
+bool notify_existing_instance_check_lock(const wchar_t* path) noexcept {
+    if (!path || path[0] == L'\0') return notify_existing_instance();
+    const size_t len = ::wcslen(path);
+    COPYDATASTRUCT cds{};
+    cds.dwData = kCopyDataCheckLock;
+    cds.cbData = static_cast<DWORD>((len + 1) * sizeof(wchar_t));
+    cds.lpData = const_cast<wchar_t*>(path);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        HWND existing = ::FindWindowW(kTrayWndClass, kTrayWndTitle);
+        if (existing && ::IsWindow(existing)) {
+            DWORD pid = 0;
+            ::GetWindowThreadProcessId(existing, &pid);
+            if (pid != 0) {
+                ::AllowSetForegroundWindow(pid);
+            }
+            DWORD_PTR res = 0;
+            if (::SendMessageTimeoutW(existing, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
+                                      SMTO_ABORTIFHUNG, 3000, &res) != 0) {
+                return true;
+            }
+        }
+        ::Sleep(80);
+    }
+    return false;
+}
+
 SystemTrayIcon::~SystemTrayIcon() {
     shutdown();
 }
@@ -286,9 +314,10 @@ bool SystemTrayIcon::init(HWND target_hwnd, HINSTANCE hinst, UINT icon_res_id, T
         return false;
     }
     if (activate_instance_msg_ != 0) {
-        // Allow lower-integrity second instances (e.g. Ctrl+Shift+Esc) to wake an elevated instance across UIPI
+        // Allow lower-integrity second instances (e.g. Ctrl+Shift+Esc / Explorer context menu) to wake an elevated instance across UIPI
         ::ChangeWindowMessageFilterEx(tray_hwnd_, activate_instance_msg_, MSGFLT_ALLOW, nullptr);
     }
+    ::ChangeWindowMessageFilterEx(tray_hwnd_, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
 
     const int sm_cx = ::GetSystemMetrics(SM_CXSMICON);
     const int sm_cy = ::GetSystemMetrics(SM_CYSMICON);
@@ -497,6 +526,27 @@ LRESULT SystemTrayIcon::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             } else {
                 activate_window_foreground(target_hwnd_);
             }
+        }
+        return 0;
+    }
+
+    if (msg == WM_COPYDATA) {
+        const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if (cds && cds->dwData == kCopyDataCheckLock && cds->lpData && cds->cbData >= sizeof(wchar_t)) {
+            const size_t wlen = cds->cbData / sizeof(wchar_t);
+            std::wstring wpath(reinterpret_cast<const wchar_t*>(cds->lpData), wlen);
+            while (!wpath.empty() && wpath.back() == L'\0') wpath.pop_back();
+            if (!wpath.empty() && callbacks_.on_check_file_lock) {
+                const int need = ::WideCharToMultiByte(CP_UTF8, 0, wpath.c_str(), static_cast<int>(wpath.size()),
+                                                       nullptr, 0, nullptr, nullptr);
+                if (need > 0) {
+                    std::string utf8(static_cast<size_t>(need), '\0');
+                    ::WideCharToMultiByte(CP_UTF8, 0, wpath.c_str(), static_cast<int>(wpath.size()),
+                                          utf8.data(), need, nullptr, nullptr);
+                    callbacks_.on_check_file_lock(callbacks_.user_data, utf8.c_str());
+                }
+            }
+            return 1;
         }
         return 0;
     }

@@ -163,6 +163,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::function<void(int)> on_tray_metric_mode_changed;
     ktui::State<bool> auto_elevate_on_startup{false};
     ktui::State<bool> replace_system_taskmgr{false};
+    ktui::State<bool> file_lock_context_menu{false};
 
     // Auto-update & acceleration proxy settings
     ktui::State<bool> auto_check_updates{true};
@@ -522,6 +523,8 @@ void append_column_header_menu_actions(
 void append_proc_terminate_items(std::vector<ktui::MenuFlyoutItem>& items, uint32_t pid);
 void append_proc_inspect_items(std::vector<ktui::MenuFlyoutItem>& items, UiAppState& state, uint32_t pid);
 ktui::MenuFlyoutItem make_proc_efficiency_item(uint32_t pid, bool is_eff);
+ktui::MenuFlyoutItem make_proc_priority_cores_item(
+    UiAppState& state, uint32_t pid, ktm::ProcessPriority cur_prio);
 ktui::MenuFlyoutItem make_proc_go_to_details_item(UiAppState& state, uint32_t pid);
 ktui::MenuFlyoutItem make_proc_open_location_item(const std::string& ppath);
 ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath);

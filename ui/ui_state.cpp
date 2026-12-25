@@ -1993,6 +1993,289 @@ ktui::MenuFlyoutItem make_proc_efficiency_item(uint32_t pid, bool is_eff) {
         });
 }
 
+ktui::MenuFlyoutItem make_proc_priority_cores_item(
+    UiAppState& state, uint32_t pid, ktm::ProcessPriority cur_prio) {
+    const auto& theme = ktui::ThemeContext::current();
+    const ktui::Color text_secondary = theme.colors.text_secondary;
+
+    auto prio_state = std::make_shared<ktui::State<int>>(static_cast<int>(cur_prio));
+    auto prio_committed = std::make_shared<int>(static_cast<int>(cur_prio));
+
+    const auto io_res = ktm::ProcessController::get_io_priority(pid);
+    const int init_io = io_res.ok() ? static_cast<int>(io_res.value) : -1;
+    auto io_state = std::make_shared<ktui::State<int>>(init_io);
+    auto io_committed = std::make_shared<int>(init_io);
+
+    const auto mem_res = ktm::ProcessController::get_memory_priority(pid);
+    const int init_mem = mem_res.ok() ? static_cast<int>(mem_res.value) : -1;
+    auto mem_state = std::make_shared<ktui::State<int>>(init_mem);
+    auto mem_committed = std::make_shared<int>(init_mem);
+
+    const auto aff_res = ktm::ProcessController::get_affinity(pid);
+    const bool aff_ok = aff_res.ok() && aff_res.value.system_mask != 0;
+    const uint64_t sys_mask = aff_ok ? aff_res.value.system_mask : 0ULL;
+    auto aff_state = std::make_shared<ktui::State<uint64_t>>(aff_ok ? aff_res.value.process_mask : 0ULL);
+
+    std::vector<uint8_t> is_p_core;
+    if (state.snapshot) {
+        is_p_core = state.snapshot->performance.cpu.logical_is_p_core;
+    }
+
+    const std::string tab_lbls[4] = {
+        KTMT("Process"),
+        "I/O",
+        KTMT("Memory"),
+        KTMT("CPU cores")
+    };
+    float pivot_w = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        const float item_w = std::max(32.0f, std::ceil(ktui::TextMeasure::measure_width(tab_lbls[i], 12.5f)) + 16.0f);
+        pivot_w += item_w;
+        if (i + 1 < 4) pivot_w += 2.0f;
+    }
+    pivot_w = std::clamp(std::ceil(pivot_w), 188.0f, 260.0f);
+
+    auto panel = ktui::Pivot({
+            ktui::PivotItem(tab_lbls[0]),
+            ktui::PivotItem(tab_lbls[1]),
+            ktui::PivotItem(tab_lbls[2]),
+            ktui::PivotItem(tab_lbls[3])
+        })
+        .width(pivot_w)
+        .header_height(28.0f)
+        .font_size(12.5f)
+        .item_spacing(2.0f)
+        .show_divider(true)
+        .scrollable(true)
+        .content_builder([pid, text_secondary, prio_state, prio_committed,
+                          io_state, io_committed, mem_state, mem_committed,
+                          aff_ok, sys_mask, aff_state, is_p_core](int tab) -> ktui::WidgetPtr {
+            if (tab == 0) {
+                return ktui::Box {
+                    ktui::RadioGroup({
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessPriority::Realtime), KTMT("Realtime")),
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessPriority::High), KTMT("High")),
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessPriority::AboveNormal), KTMT("Above normal")),
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessPriority::Normal), KTMT("Normal")),
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessPriority::BelowNormal), KTMT("Below normal")),
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessPriority::Idle), KTMT("Low"))
+                    })
+                    .font_size(12.5f)
+                    .spacing(2.0f)
+                    .bind_two_way(*prio_state)
+                    .on_change([pid, prio_state, prio_committed](int v) {
+                        if (v == *prio_committed) return;
+                        auto st = ktm::ProcessController::set_priority(pid, static_cast<ktm::ProcessPriority>(v));
+                        if (st.ok()) {
+                            *prio_committed = v;
+                        } else {
+                            prio_state->set(*prio_committed);
+                        }
+                        notify_status(KTMT("Set priority"), st);
+                    })
+                }
+                .padding(ktui::EdgeInsets(2.0f, 8.0f, 4.0f, 8.0f));
+            }
+            if (tab == 1) {
+                return ktui::Box {
+                    ktui::RadioGroup({
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessIoPriority::High), KTMT("High")),
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessIoPriority::Normal), KTMT("Normal")),
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessIoPriority::Low), KTMT("Low")),
+                        ktui::RadioOption(static_cast<int>(ktm::ProcessIoPriority::VeryLow), KTMT("Very low"))
+                    })
+                    .font_size(12.5f)
+                    .spacing(2.0f)
+                    .bind_two_way(*io_state)
+                    .on_change([pid, io_state, io_committed](int v) {
+                        if (v == *io_committed) return;
+                        auto st = ktm::ProcessController::set_io_priority(pid, static_cast<ktm::ProcessIoPriority>(v));
+                        if (st.ok()) {
+                            *io_committed = v;
+                        } else {
+                            io_state->set(*io_committed);
+                        }
+                        notify_status(KTMT("Set I/O priority"), st);
+                    })
+                }
+                .padding(ktui::EdgeInsets(2.0f, 8.0f, 4.0f, 8.0f));
+            }
+            if (tab == 2) {
+                auto mem_lbl = [](const char* k, uint32_t v) {
+                    return std::string(KTMT(k)) + " (" + std::to_string(v) + ")";
+                };
+                return ktui::Box {
+                    ktui::RadioGroup({
+                        ktui::RadioOption(5, mem_lbl("Normal", 5u)),
+                        ktui::RadioOption(4, mem_lbl("Below normal", 4u)),
+                        ktui::RadioOption(3, mem_lbl("Medium", 3u)),
+                        ktui::RadioOption(2, mem_lbl("Low", 2u)),
+                        ktui::RadioOption(1, mem_lbl("Very low", 1u))
+                    })
+                    .font_size(12.5f)
+                    .spacing(2.0f)
+                    .bind_two_way(*mem_state)
+                    .on_change([pid, mem_state, mem_committed](int v) {
+                        if (v == *mem_committed) return;
+                        auto st = ktm::ProcessController::set_memory_priority(pid, static_cast<uint32_t>(v));
+                        if (st.ok()) {
+                            *mem_committed = v;
+                        } else {
+                            mem_state->set(*mem_committed);
+                        }
+                        notify_status(KTMT("Set memory priority"), st);
+                    })
+                }
+                .padding(ktui::EdgeInsets(2.0f, 8.0f, 4.0f, 8.0f));
+            }
+
+            // Tab 3: CPU cores (native Button presets + native ToggleButton 4-column grid)
+            if (!aff_ok) {
+                return ktui::Box {
+                    ktui::Text(KTMT("Unable to access CPU affinity"))
+                        .font_size(12.5f)
+                        .color(text_secondary)
+                }
+                .padding(ktui::EdgeInsets(12.0f, 8.0f));
+            }
+
+            const bool hybrid_cpu = !is_p_core.empty();
+            uint64_t p_mask = 0;
+            uint64_t e_mask = 0;
+            if (hybrid_cpu) {
+                for (uint32_t cpu = 0; cpu < 64 && cpu < is_p_core.size(); ++cpu) {
+                    if ((sys_mask & (1ULL << cpu)) == 0) continue;
+                    if (is_p_core[cpu] != 0) p_mask |= (1ULL << cpu);
+                    else e_mask |= (1ULL << cpu);
+                }
+            }
+
+            auto syncing = std::make_shared<bool>(false);
+            auto apply_mask = [pid, aff_state, syncing](uint64_t next_mask) {
+                if (next_mask == 0) return;
+                auto st = ktm::ProcessController::set_affinity(pid, next_mask);
+                if (st.ok()) {
+                    *syncing = true;
+                    aff_state->set(next_mask);
+                    *syncing = false;
+                }
+                notify_status(KTMT("Set affinity"), st);
+            };
+
+            std::vector<ktui::WidgetPtr> preset_btns;
+            preset_btns.push_back(
+                ktui::Button(KTMT("All"))
+                    .variant(ktui::ButtonVariant::Subtle)
+                    .size(ktui::ButtonSize::Compact)
+                    .height(24.0f)
+                    .padding(ktui::EdgeInsets(0.0f, 8.0f))
+                    .on_click([apply_mask, sys_mask]() { apply_mask(sys_mask); })
+            );
+            if (hybrid_cpu && p_mask != 0 && e_mask != 0) {
+                preset_btns.push_back(
+                    ktui::Button(KTMT("P-cores"))
+                        .variant(ktui::ButtonVariant::Subtle)
+                        .size(ktui::ButtonSize::Compact)
+                        .height(24.0f)
+                        .padding(ktui::EdgeInsets(0.0f, 8.0f))
+                        .on_click([apply_mask, p_mask]() { apply_mask(p_mask); })
+                );
+                preset_btns.push_back(
+                    ktui::Button(KTMT("E-cores"))
+                        .variant(ktui::ButtonVariant::Subtle)
+                        .size(ktui::ButtonSize::Compact)
+                        .height(24.0f)
+                        .padding(ktui::EdgeInsets(0.0f, 8.0f))
+                        .on_click([apply_mask, e_mask]() { apply_mask(e_mask); })
+                );
+            }
+
+            std::vector<ktui::WidgetPtr> grid_rows;
+            std::vector<ktui::WidgetPtr> cur_row;
+            for (uint32_t cpu = 0; cpu < 64; ++cpu) {
+                if ((sys_mask & (1ULL << cpu)) == 0) continue;
+                std::string lbl;
+                if (hybrid_cpu && cpu < is_p_core.size()) {
+                    lbl = (is_p_core[cpu] != 0 ? "P" : "E") + std::to_string(cpu);
+                } else {
+                    lbl = "C" + std::to_string(cpu);
+                }
+                const bool init_on = (aff_state->get() & (1ULL << cpu)) != 0;
+                cur_row.push_back(
+                    ktui::Expanded {
+                        ktui::ToggleButton(std::move(lbl))
+                            .checked(init_on)
+                            .size(ktui::ButtonSize::Compact)
+                            .height(22.0f)
+                            .font_size(11.0f)
+                            .corner_radius(4.0f)
+                            .bind(*aff_state, [syncing, cpu](ktui::RenderButton& b, uint64_t m) {
+                                const bool want = (m & (1ULL << cpu)) != 0;
+                                if (b.checked() != want) {
+                                    *syncing = true;
+                                    b.set_checked(want);
+                                    *syncing = false;
+                                }
+                            })
+                            .on_change([aff_state, apply_mask, syncing, cpu](bool want_on) {
+                                if (*syncing) return;
+                                const uint64_t cur = aff_state->get();
+                                const uint64_t next = want_on ? (cur | (1ULL << cpu)) : (cur & ~(1ULL << cpu));
+                                if (next == 0) {
+                                    // 至少保留一个核心，回滚视觉选中态
+                                    *syncing = true;
+                                    aff_state->set(cur);
+                                    *syncing = false;
+                                    return;
+                                }
+                                apply_mask(next);
+                            })
+                    }
+                );
+                if (cur_row.size() == 4) {
+                    grid_rows.push_back(
+                        ktui::HStack(std::move(cur_row))
+                            .align_items(ktui::AlignItems::Center)
+                            .spacing(4.0f));
+                    cur_row.clear();
+                }
+            }
+            if (!cur_row.empty()) {
+                while (cur_row.size() < 4) {
+                    cur_row.push_back(ktui::Expanded { ktui::Box().height(22.0f) });
+                }
+                grid_rows.push_back(
+                    ktui::HStack(std::move(cur_row))
+                        .align_items(ktui::AlignItems::Center)
+                        .spacing(3.0f));
+            }
+
+            return ktui::Box {
+                ktui::VStack {
+                    ktui::HStack(std::move(preset_btns))
+                        .align_items(ktui::AlignItems::Center)
+                        .spacing(4.0f),
+                    ktui::ScrollView {
+                        ktui::VStack(std::move(grid_rows))
+                            .align_items(ktui::AlignItems::Stretch)
+                            .spacing(3.0f)
+                    }
+                    .max_height(136.0f)
+                    .reserve_scrollbar_space(true)
+                }
+                .align_items(ktui::AlignItems::Stretch)
+                .spacing(5.0f)
+            }
+            .padding(ktui::EdgeInsets(4.0f, 4.0f, 4.0f, 4.0f));
+        });
+
+    return ktui::MenuFlyoutItem(KTMT("Priority & cores"))
+        .svg(menu_icons::kPriority)
+        .sub_items({
+            ktui::MenuFlyoutItem::widget(std::move(panel))
+        });
+}
+
 ktui::MenuFlyoutItem make_proc_go_to_details_item(UiAppState& state, uint32_t pid) {
     return ktui::MenuFlyoutItem(KTMT("Go to details"))
         .svg(menu_icons::kGoTo)

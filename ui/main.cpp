@@ -19,6 +19,7 @@
 #include <thread>
 #include <dbghelp.h>
 #include <objbase.h>
+#include <shellapi.h>
 
 namespace {
 
@@ -403,6 +404,20 @@ int main(int argc, char** argv) {
         }
     }
 
+    std::wstring startup_check_lock_wpath;
+    {
+        int wargc = 0;
+        if (LPWSTR* wargv = ::CommandLineToArgvW(::GetCommandLineW(), &wargc)) {
+            for (int i = 1; i + 1 < wargc; ++i) {
+                if (::wcscmp(wargv[i], L"--check-lock") == 0 && wargv[i + 1] && wargv[i + 1][0] != L'\0') {
+                    startup_check_lock_wpath = wargv[i + 1];
+                    break;
+                }
+            }
+            ::LocalFree(wargv);
+        }
+    }
+
     const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
     // Route Administrator / SYSTEM / TrustedInstaller launches through the
@@ -413,21 +428,46 @@ int main(int argc, char** argv) {
     // 避免非管理员进程白白跑完一整套初始化后立刻退出。
     const bool is_admin = ktm::SystemController::is_elevated();
     if (!smoke_pages) {
-        if (!is_admin) {
-            const ktm::AppConfig boot_cfg = ktm::AppConfig::load();
-            if (boot_cfg.auto_elevate_on_startup) {
-                ::AllowSetForegroundWindow(ASFW_ANY);
-                if (ktm::SystemController::try_launch_via_scheduled_task() ||
-                    ktm::SystemController::relaunch_as_admin().ok()) {
-                    if (SUCCEEDED(com_hr)) ::CoUninitialize();
-                    return 0;
+        // When launched via Explorer context menu (--check-lock), hand off directly to any
+        // already-running instance first (works across UIPI from Medium IL to High IL).
+        if (!startup_check_lock_wpath.empty()) {
+            if (!ktm::win32_tray::acquire_single_instance_mutex()) {
+                ktm::win32_tray::notify_existing_instance_check_lock(startup_check_lock_wpath.c_str());
+                if (SUCCEEDED(com_hr)) ::CoUninitialize();
+                return 0;
+            }
+            // No existing instance: respect auto_elevate_on_startup and forward --check-lock to the elevated process.
+            if (!is_admin) {
+                const ktm::AppConfig boot_cfg = ktm::AppConfig::load();
+                if (boot_cfg.auto_elevate_on_startup) {
+                    ktm::win32_tray::release_single_instance_mutex();
+                    ::AllowSetForegroundWindow(ASFW_ANY);
+                    const std::string lock_arg = "--check-lock \"" + ktm::win::wide_to_utf8(startup_check_lock_wpath) + "\"";
+                    if (ktm::SystemController::relaunch_as_admin(lock_arg).ok()) {
+                        if (SUCCEEDED(com_hr)) ::CoUninitialize();
+                        return 0;
+                    }
+                    // Elevation failed/cancelled: re-acquire mutex and continue non-elevated.
+                    (void)ktm::win32_tray::acquire_single_instance_mutex();
                 }
             }
-        }
-        if (!ktm::win32_tray::acquire_single_instance_mutex()) {
-            ktm::win32_tray::notify_existing_instance();
-            if (SUCCEEDED(com_hr)) ::CoUninitialize();
-            return 0;
+        } else {
+            if (!is_admin) {
+                const ktm::AppConfig boot_cfg = ktm::AppConfig::load();
+                if (boot_cfg.auto_elevate_on_startup) {
+                    ::AllowSetForegroundWindow(ASFW_ANY);
+                    if (ktm::SystemController::try_launch_via_scheduled_task() ||
+                        ktm::SystemController::relaunch_as_admin().ok()) {
+                        if (SUCCEEDED(com_hr)) ::CoUninitialize();
+                        return 0;
+                    }
+                }
+            }
+            if (!ktm::win32_tray::acquire_single_instance_mutex()) {
+                ktm::win32_tray::notify_existing_instance();
+                if (SUCCEEDED(com_hr)) ::CoUninitialize();
+                return 0;
+            }
         }
     }
 
@@ -541,6 +581,10 @@ int main(int argc, char** argv) {
     state->engine.start(kStartSpeeds[sp_idx]);
 
     state->replace_system_taskmgr.set(ktm::SystemController::is_replacing_system_task_manager());
+    state->file_lock_context_menu.set(ktm::SystemController::is_file_lock_context_menu_enabled());
+    if (!startup_check_lock_wpath.empty()) {
+        state->nav_selected.set("file_lock");
+    }
 
     app.set_theme(state->is_dark.get() ? ktui::Theme::dark() : ktui::Theme::light());
 
@@ -1085,6 +1129,31 @@ int main(int argc, char** argv) {
                 st->restore_from_tray();
             }
         };
+        tray_cbs.on_check_file_lock = [](void* ud, const char* path_utf8) {
+            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
+            if (!st || !path_utf8 || path_utf8[0] == '\0') return;
+            std::string p(path_utf8);
+            st->post_to_ui([st, p = std::move(p)]() {
+                if (st->restore_from_tray) {
+                    st->restore_from_tray();
+                }
+                if (st->nav_selected.get() != "file_lock") {
+                    st->nav_selected.set("file_lock");
+                }
+                ktm::ui::run_file_lock_check(*st, p);
+            });
+        };
+        if (!startup_check_lock_wpath.empty()) {
+            const std::string init_lock_path = ktm::win::wide_to_utf8(startup_check_lock_wpath);
+            if (!init_lock_path.empty()) {
+                state->post_to_ui([state, init_lock_path]() {
+                    if (state->nav_selected.get() != "file_lock") {
+                        state->nav_selected.set("file_lock");
+                    }
+                    ktm::ui::run_file_lock_check(*state, init_lock_path);
+                });
+            }
+        }
         tray_cbs.on_toggle_topmost = [](void* ud) {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (st && st->window) {

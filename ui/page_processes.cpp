@@ -1702,6 +1702,8 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
                     }));
             }
             items.push_back(make_proc_efficiency_item(pid, is_eff));
+            items.push_back(make_proc_priority_cores_item(
+                state, pid, proc ? proc->priority : ktm::ProcessPriority::Unknown));
 
             // 3. Diagnostics & monitoring
             items.push_back(ktui::MenuFlyoutItem::separator());

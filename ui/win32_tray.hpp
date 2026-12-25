@@ -24,6 +24,7 @@ void activate_window_foreground(HWND hwnd) noexcept;
 bool acquire_single_instance_mutex() noexcept;
 void release_single_instance_mutex() noexcept;
 bool notify_existing_instance() noexcept;
+bool notify_existing_instance_check_lock(const wchar_t* path) noexcept;
 
 enum class TrayMetricMode : int {
     Cpu = 0,
@@ -56,6 +57,7 @@ struct TrayCallbacks {
     void (*on_exit)(void* user_data) = nullptr;
     bool (*on_show_context_menu)(void* user_data, int screen_x, int screen_y) = nullptr;
     void (*on_context_menu_dismiss)(void* user_data) = nullptr;
+    void (*on_check_file_lock)(void* user_data, const char* path_utf8) = nullptr;
 };
 
 // Direct Win32 Shell_NotifyIconW tray controller with dynamic Task-Manager-style

@@ -139,6 +139,14 @@ enum class ProcessPriority : uint8_t {
     Unknown = 255
 };
 
+enum class ProcessIoPriority : uint8_t {
+    VeryLow = 0,
+    Low = 1,
+    Normal = 2,
+    High = 3,
+    Unknown = 255
+};
+
 enum class ProcessArchitecture : uint8_t {
     Unknown = 0,
     X86,
