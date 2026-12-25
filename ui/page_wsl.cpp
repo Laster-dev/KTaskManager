@@ -292,6 +292,11 @@ std::string running_distro_signature(const std::vector<ktm::WslDistroInfo>& dist
 } // namespace
 
 void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
+#if !defined(_WIN32)
+    (void)state;
+    (void)snap;
+    return;
+#else
     uint64_t vmmem_ws = 0;
     bool has_vmmem = false;
     if (snap && state.update_speed_idx.get() != 3) {
@@ -433,6 +438,7 @@ void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
             }
         }).detach();
     }
+#endif
 }
 
 ktui::WidgetPtr build_wsl_page(UiAppState& state, const std::string& distro_name) {
@@ -470,6 +476,7 @@ ktui::WidgetPtr build_wsl_page(UiAppState& state, const std::string& distro_name
                     }
                 }
                 auto distros_copy = s->wsl_distros;
+#if defined(_WIN32)
                 std::thread([weak_st, vmmem_ws, distros_copy = std::move(distros_copy)]() mutable {
                     if (auto st = weak_st.lock()) {
                         auto snap_wsl = st->wsl_manager.collect_snapshot(vmmem_ws, distros_copy);
@@ -481,6 +488,9 @@ ktui::WidgetPtr build_wsl_page(UiAppState& state, const std::string& distro_name
                         });
                     }
                 }).detach();
+#else
+                (void)distros_copy;
+#endif
             }
         });
     }

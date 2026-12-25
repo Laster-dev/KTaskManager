@@ -3,8 +3,12 @@
 #include "win32_tray.hpp"
 #include "ktm/win_utils.hpp"
 
+#if defined(_WIN32)
 #include <Windows.h>
+#endif
+#if defined(_WIN32)
 #include <dwmapi.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -1297,6 +1301,7 @@ uint32_t resolve_picked_window_pid(HWND hwnd) {
     return static_cast<uint32_t>(pid);
 }
 
+#if defined(_WIN32)
 struct WindowPickerSession {
     HWND cap_hwnd = nullptr;
     HWND hl_hwnd = nullptr;
@@ -1516,6 +1521,14 @@ void start_window_picker(UiAppState& state) {
         });
     }).detach();
 }
+#else
+void start_window_picker(UiAppState&) {
+    ktui::Toast("Window picker is only available in the native Windows app.")
+        .title(KTMT("Pick window to locate process"))
+        .severity(ktui::ToastSeverity::Warning)
+        .show();
+}
+#endif
 
 } // namespace
 

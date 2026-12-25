@@ -4,8 +4,12 @@
 #include "ktm/config.hpp"
 #include "ktm/win_utils.hpp"
 
+#if defined(_WIN32)
 #include <Windows.h>
 #include <objbase.h>
+#elif defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -578,6 +582,10 @@ void notify_status(const std::string& title, const ktm::Status& st) {
 }
 
 void relaunch_self(UiAppState& state) {
+#if !defined(_WIN32)
+    (void)state;
+    return;
+#else
     save_ui_config(state);
     if (state.window) {
         state.window->hide();
@@ -610,9 +618,14 @@ void relaunch_self(UiAppState& state) {
             .severity(ktui::ToastSeverity::Error)
             .show();
     }
+#endif
 }
 
 void relaunch_self_as_admin(UiAppState& state) {
+#if !defined(_WIN32)
+    (void)state;
+    return;
+#else
     save_ui_config(state);
     // Hide the old window immediately and run elevation off the UI thread so the old window
     // never freezes or appears "Not Responding" while COM/TaskScheduler/UAC spawns the new process.
@@ -647,6 +660,7 @@ void relaunch_self_as_admin(UiAppState& state) {
             }
         });
     }).detach();
+#endif
 }
 
 void show_run_new_task_dialog(UiAppState& state) {
@@ -926,8 +940,20 @@ void show_create_dump_flow(uint32_t pid, const std::string& proc_name) {
     });
 }
 
+#if defined(__EMSCRIPTEN__)
+EM_JS(void, ktm_web_copy_clipboard, (const char* utf8), {
+    try {
+        var s = UTF8ToString(utf8);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(s);
+        }
+    } catch (_) {}
+});
+#endif
+
 bool copy_text_to_clipboard(const std::string& utf8_text) {
     if (utf8_text.empty()) return false;
+#if defined(_WIN32)
     int wlen = ::MultiByteToWideChar(CP_UTF8, 0, utf8_text.c_str(), -1, nullptr, 0);
     if (wlen <= 0) return false;
     HGLOBAL hmem = ::GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wlen) * sizeof(wchar_t));
@@ -951,6 +977,12 @@ bool copy_text_to_clipboard(const std::string& utf8_text) {
     }
     ::CloseClipboard();
     return true;
+#elif defined(__EMSCRIPTEN__)
+    ktm_web_copy_clipboard(utf8_text.c_str());
+    return true;
+#else
+    return false;
+#endif
 }
 
 void show_process_inspector_dialog(UiAppState& state, uint32_t pid) {
@@ -1609,6 +1641,7 @@ void save_ui_config(UiAppState& state) {
     cfg.app_history_reset_time_ft = state.app_history_reset_time_ft;
 
     if (state.window) {
+#if defined(_WIN32)
         HWND hwnd = state.window->platform_window()
             ? static_cast<HWND>(state.window->platform_window()->get_native_handle())
             : nullptr;
@@ -1630,7 +1663,9 @@ void save_ui_config(UiAppState& state) {
                 state.saved_window_y = rc.top;
                 state.has_saved_window_pos = true;
             }
-        } else {
+        } else
+#endif
+        {
             const auto sz = state.window->size();
             if (sz.x >= 500.0f && sz.y >= 400.0f) {
                 state.saved_normal_width = sz.x;
@@ -1695,6 +1730,11 @@ void apply_downloaded_update(UiAppState& state) {
 }
 
 void start_download_update(const std::shared_ptr<UiAppState>& state, bool auto_install_when_ready) {
+#if !defined(_WIN32)
+    (void)state;
+    (void)auto_install_when_ready;
+    return;
+#else
     if (!state || !state->app || state->latest_release.download_url.empty()) return;
     if (state->update_busy->exchange(true, std::memory_order_acq_rel)) {
         return;
@@ -1803,9 +1843,17 @@ void start_download_update(const std::shared_ptr<UiAppState>& state, bool auto_i
             });
         }
     }).detach();
+#endif
 }
 
 void start_check_for_updates(const std::shared_ptr<UiAppState>& state, bool manual) {
+#if !defined(_WIN32)
+    if (!state) return;
+    state->update_stage.set(2);
+    state->update_status_text.set(std::string(KTMT("Already up to date")) + " (v" + ktm::Updater::current_version() + ")");
+    (void)manual;
+    return;
+#else
     if (!state || !state->app) return;
     if (state->update_busy->exchange(true, std::memory_order_acq_rel)) {
         return;
@@ -1890,6 +1938,7 @@ void start_check_for_updates(const std::shared_ptr<UiAppState>& state, bool manu
             });
         }
     }).detach();
+#endif
 }
 
 void show_select_columns_modal(

@@ -1,9 +1,7 @@
 #include "ui_state.hpp"
 #include "win32_tray.hpp"
 
-#include "app_modes.hpp"
 #include "ktm/config.hpp"
-#include "ktm/elevated_privilege_launcher.hpp"
 #include "ktm/updater.hpp"
 #include "ktm/win_utils.hpp"
 
@@ -17,9 +15,16 @@
 #include <memory>
 #include <string>
 #include <thread>
+#if defined(_WIN32)
+#include "app_modes.hpp"
+#include "ktm/elevated_privilege_launcher.hpp"
 #include <dbghelp.h>
 #include <objbase.h>
 #include <shellapi.h>
+#elif defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#include <emscripten/html5.h>
+#endif
 
 namespace {
 
@@ -213,6 +218,7 @@ auto make_color_svg_icon_painter(const char* svg_xml) {
     };
 }
 
+#if defined(_WIN32)
 wchar_t g_crash_log_path[MAX_PATH]{};
 wchar_t g_crash_dmp_path[MAX_PATH]{};
 
@@ -360,11 +366,22 @@ void install_crash_handler() noexcept {
     ::SetUnhandledExceptionFilter(ktm_unhandled_exception_filter);
     std::set_terminate(ktm_terminate_handler);
 }
+#else
+void install_crash_handler() noexcept {}
+#endif
+
+#if defined(__EMSCRIPTEN__)
+std::unique_ptr<ktui::Application> g_wasm_app;
+std::shared_ptr<ktm::ui::UiAppState> g_wasm_state;
+std::shared_ptr<ktui::Window> g_wasm_win;
+std::shared_ptr<std::atomic<bool>> g_wasm_on_perf;
+#endif
 
 } // namespace
 
 int main(int argc, char** argv) {
     install_crash_handler();
+#if defined(_WIN32)
     // Handle self-update helper (`--apply-update`) or post-update cleanup (`--cleanup-update`).
     if (ktm::Updater::handle_update_cli(argc, argv)) {
         return 0;
@@ -396,8 +413,13 @@ int main(int argc, char** argv) {
             return headless_rc;
         }
     }
+#else
+    (void)argc;
+    (void)argv;
+#endif
 
     bool smoke_pages = false;
+#if defined(_WIN32)
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--smoke-pages") == 0) {
             smoke_pages = true;
@@ -472,6 +494,12 @@ int main(int argc, char** argv) {
     }
 
     ktui::Application app;
+#else
+    std::wstring startup_check_lock_wpath;
+    const bool is_admin = ktm::SystemController::is_elevated();
+    g_wasm_app = std::make_unique<ktui::Application>(ktui::create_platform_backend(false));
+    ktui::Application& app = *g_wasm_app;
+#endif
 
     auto state = std::make_shared<ktm::ui::UiAppState>();
     state->app = &app;
@@ -601,22 +629,28 @@ int main(int argc, char** argv) {
         state->engine.icon_cache().set_async_ready_callback(nullptr);
         state->engine.stop();
         ktm::win32_tray::release_single_instance_mutex();
+#if defined(_WIN32)
         if (SUCCEEDED(com_hr)) {
             ::CoUninitialize();
         }
+#endif
         return 1;
     }
 
+#if defined(_WIN32)
     // Use native OS-level floating windows for popups/menus/flyouts instead of in-window overlays
     win->set_popup_presentation_mode(ktui::PopupPresentationMode::OsWindow);
+#endif
 
     state->window = win.get();
 
+#if defined(_WIN32)
     HWND main_hwnd = win->platform_window()
         ? static_cast<HWND>(win->platform_window()->get_native_handle())
         : nullptr;
     ktm::win32_tray::apply_window_icon(
         main_hwnd, ::GetModuleHandleW(nullptr), ktm::win32_tray::kAppIconResourceId);
+#endif
 
     win->titlebar().set_icon_painter([](ktui::PaintContext& ctx, ktui::Rect r) {
         ktui::SvgEngine::draw_svg_xml_color(ctx, kSvgIconAppBrand, r, 1.0f);
@@ -995,9 +1029,11 @@ int main(int argc, char** argv) {
         }
         if (w) {
             w->show();
+#if defined(_WIN32)
             if (auto* pw = w->platform_window()) {
                 ktm::win32_tray::activate_window_foreground(static_cast<HWND>(pw->get_native_handle()));
             }
+#endif
             w->activate();
             w->request_redraw();
         }
@@ -1067,6 +1103,7 @@ int main(int argc, char** argv) {
             state->rev.set(state->rev.get() + 1);
         }
     }
+#if defined(_WIN32)
     if (main_hwnd && state->has_saved_window_pos) {
         const UINT dpi = ::GetDpiForWindow(main_hwnd);
         const float dpi_s = (dpi >= 96u) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
@@ -1652,4 +1689,56 @@ int main(int argc, char** argv) {
         ::CoUninitialize();
     }
     return rc;
+#else
+    win->show();
+#if defined(__EMSCRIPTEN__)
+    g_wasm_state = state;
+    g_wasm_win = win;
+    g_wasm_on_perf = on_perf_page;
+    // Initial synchronous sample so first frame has full live data immediately
+    if (auto snap = state->engine.sample_once(effective_mask(*state, state->nav_selected.get()))) {
+        state->snapshot = snap;
+        state->last_sample_time = std::chrono::steady_clock::now();
+        state->rev.set(state->rev.get() + 1);
+    }
+    // Single-threaded Emscripten periodic sampler (respects user's update_speed_idx)
+    emscripten_set_interval([](void*) {
+        if (!g_wasm_state) return;
+        const int sp = g_wasm_state->update_speed_idx.get();
+        if (sp == 3) return; // Paused
+        static int tick_div = 0;
+        ++tick_div;
+        const int mod = (sp == 0) ? 1 : ((sp == 2) ? 4 : 2); // 500ms base -> 0.5s / 1s / 2s
+        if ((tick_div % mod) != 0) return;
+        const auto cur_mask = effective_mask(*g_wasm_state, g_wasm_state->nav_selected.get());
+        if (auto snap = g_wasm_state->engine.sample_once(cur_mask)) {
+            const auto now = std::chrono::steady_clock::now();
+            const float measured = std::chrono::duration<float>(now - g_wasm_state->last_sample_time).count();
+            if (measured > 0.05f && measured < 10.0f) {
+                g_wasm_state->last_sample_period = measured;
+            }
+            g_wasm_state->last_sample_time = now;
+            g_wasm_state->snapshot = snap;
+            g_wasm_state->chart_scroll_phase.set(1.0f);
+            g_wasm_state->rev.set(g_wasm_state->rev.get() + 1);
+        }
+    }, 500, nullptr);
+    // Smooth performance chart scroll phase animation (~30fps on Performance page)
+    emscripten_set_interval([](void*) {
+        if (!g_wasm_state || !g_wasm_on_perf || !g_wasm_on_perf->load(std::memory_order_relaxed)) return;
+        if (!ktui::MotionSettings::animations_enabled()) return;
+        const int sp = g_wasm_state->update_speed_idx.get();
+        if (sp == 3) return;
+        const float interval = (sp == 0) ? 0.5f : ((sp == 2) ? 2.0f : 1.0f);
+        const float slide = std::clamp(g_wasm_state->last_sample_period, interval * 0.5f, interval * 2.0f);
+        const float elapsed = std::chrono::duration<float>(
+            std::chrono::steady_clock::now() - g_wasm_state->last_sample_time).count();
+        const float lead = 1.0f - std::clamp(elapsed / slide, 0.0f, 1.0f);
+        if (std::abs(g_wasm_state->chart_scroll_phase.get() - lead) > 1e-4f) {
+            g_wasm_state->chart_scroll_phase.set(lead);
+        }
+    }, 33, nullptr);
+#endif
+    return app.run();
+#endif
 }

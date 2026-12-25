@@ -1,5 +1,6 @@
 #pragma once
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -7,11 +8,19 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cstdint>
+#endif
 
 namespace ktm::win32_tray {
 
+#if defined(_WIN32)
 inline constexpr UINT kAppIconResourceId = 101;
+#else
+inline constexpr unsigned int kAppIconResourceId = 101;
+#endif
 
+#if defined(_WIN32)
 // Loads the embedded multi-size .ico resource and binds ICON_BIG / ICON_SMALL
 // onto the target HWND so the Windows taskbar and Alt+Tab switcher display it.
 void apply_window_icon(HWND hwnd, HINSTANCE hinst, UINT icon_res_id = kAppIconResourceId) noexcept;
@@ -25,6 +34,12 @@ bool acquire_single_instance_mutex() noexcept;
 void release_single_instance_mutex() noexcept;
 bool notify_existing_instance() noexcept;
 bool notify_existing_instance_check_lock(const wchar_t* path) noexcept;
+#else
+inline bool acquire_single_instance_mutex() noexcept { return true; }
+inline void release_single_instance_mutex() noexcept {}
+inline bool notify_existing_instance() noexcept { return false; }
+inline bool notify_existing_instance_check_lock(const wchar_t*) noexcept { return false; }
+#endif
 
 enum class TrayMetricMode : int {
     Cpu = 0,
@@ -60,6 +75,7 @@ struct TrayCallbacks {
     void (*on_check_file_lock)(void* user_data, const char* path_utf8) = nullptr;
 };
 
+#if defined(_WIN32)
 // Direct Win32 Shell_NotifyIconW tray controller with dynamic Task-Manager-style
 // live metric bar icon (CPU/Memory/Disk/Network/GPU/Static) and native context menu.
 class SystemTrayIcon {
@@ -101,5 +117,14 @@ private:
     int last_tip_hash_ = -1;
     wchar_t tooltip_[128]{};
 };
+#else
+class SystemTrayIcon {
+public:
+    void set_metric_mode(TrayMetricMode) {}
+    void update_metrics(const TrayMetricsSnapshot&) {}
+    void show_balloon_notification(const char*, const char*) {}
+    void shutdown() {}
+};
+#endif
 
 } // namespace ktm::win32_tray

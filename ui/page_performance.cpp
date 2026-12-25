@@ -1,8 +1,12 @@
 #include "ui_state.hpp"
 #include "context_menu_kit.hpp"
 
+#if defined(_WIN32)
 #include <Windows.h>
+#endif
+#if defined(_WIN32)
 #include <shellapi.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -2529,7 +2533,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                         mitems.push_back(ktui::MenuFlyoutItem(KTMT("Open Bluetooth settings"))
                             .svg(menu_icons::kMonitor)
                             .on_click([]() {
+#if defined(_WIN32)
                                 ::ShellExecuteW(nullptr, L"open", L"ms-settings:bluetooth", nullptr, nullptr, SW_SHOWNORMAL);
+#endif
                             }));
                         return mitems;
                     }));
@@ -2784,7 +2790,9 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem(KTMT("Open Bluetooth settings"))
                 .svg(menu_icons::kMonitor)
                 .on_click([]() {
+#if defined(_WIN32)
                     ::ShellExecuteW(nullptr, L"open", L"ms-settings:bluetooth", nullptr, nullptr, SW_SHOWNORMAL);
+#endif
                 }));
             items.push_back(ktui::MenuFlyoutItem::separator());
         }

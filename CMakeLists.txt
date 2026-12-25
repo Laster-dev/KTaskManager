@@ -26,9 +26,21 @@ if (EMSCRIPTEN)
     )
 
     add_executable(KTaskManagerWasm
-        wasm/ktaskmgr_wasm.cpp
+        wasm/mock_core.cpp
+        core/src/query.cpp
+        core/src/i18n.cpp
+        ui/ui_state.cpp
+        ui/page_processes.cpp
+        ui/page_performance.cpp
+        ui/page_process_monitor.cpp
+        ui/page_details.cpp
+        ui/page_tabs.cpp
+        ui/page_connections.cpp
+        ui/page_wsl.cpp
+        ui/main.cpp
     )
     target_include_directories(KTaskManagerWasm PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/include
         ${CMAKE_CURRENT_SOURCE_DIR}/ui
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile
     )

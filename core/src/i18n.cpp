@@ -9,7 +9,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#if defined(_WIN32)
 #include <windows.h>
+#elif defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
 
 namespace ktm::i18n {
 
@@ -52,7 +56,25 @@ int translation_index(Language lang) noexcept {
 
 } // namespace
 
+#if defined(__EMSCRIPTEN__)
+EM_JS(int, ktm_web_browser_lang_code, (), {
+    try {
+        var l = (navigator.language || 'en').toLowerCase();
+        if (l.startsWith('zh-tw') || l.startsWith('zh-hk') || l.startsWith('zh-mo') || l.indexOf('hant') >= 0) return 3;
+        if (l.startsWith('zh')) return 2;
+        if (l.startsWith('ja')) return 4;
+        if (l.startsWith('ko')) return 5;
+        if (l.startsWith('fr')) return 6;
+        if (l.startsWith('de')) return 7;
+        if (l.startsWith('es')) return 8;
+        if (l.startsWith('ru')) return 9;
+    } catch (_) {}
+    return 1;
+});
+#endif
+
 Language system_language() noexcept {
+#if defined(_WIN32)
     const LANGID langid = ::GetUserDefaultUILanguage();
     switch (PRIMARYLANGID(langid)) {
         case LANG_CHINESE: {
@@ -72,6 +94,11 @@ Language system_language() noexcept {
         case LANG_RUSSIAN:  return Language::Russian;
         default:            return Language::English;
     }
+#elif defined(__EMSCRIPTEN__)
+    return static_cast<Language>(ktm_web_browser_lang_code());
+#else
+    return Language::English;
+#endif
 }
 
 Language effective_language(Language lang) noexcept {

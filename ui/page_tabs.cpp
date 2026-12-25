@@ -2,8 +2,10 @@
 #include "context_menu_kit.hpp"
 #include "ktm/win_utils.hpp"
 
+#if defined(_WIN32)
 #include <Windows.h>
 #include <objbase.h>
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -868,6 +870,7 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
         state.service_row_pids.reserve(list.size());
 
         static const std::string kSystemServiceIconPath = []() -> std::string {
+#if defined(_WIN32)
             wchar_t sys_dir[MAX_PATH]{};
             const UINT len = ::GetSystemDirectoryW(sys_dir, MAX_PATH);
             if (len > 0 && len < MAX_PATH) {
@@ -877,6 +880,7 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 std::string u8 = ktm::win::wide_to_utf8(full);
                 if (!u8.empty()) return u8;
             }
+#endif
             return "C:\\Windows\\System32\\filemgmt.dll";
         }();
         const CachedRowIcon svc_icon = resolve_row_icon(state.engine.icon_cache(), kSystemServiceIconPath);
@@ -1975,6 +1979,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                         .checked(state.auto_elevate_on_startup.get())
                         .on_change([&state](bool checked) {
                             save_ui_config(state);
+#if defined(_WIN32)
                             if (checked && ktm::SystemController::is_elevated()) {
                                 std::thread([]() {
                                     const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1982,6 +1987,9 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                                     if (SUCCEEDED(hr)) ::CoUninitialize();
                                 }).detach();
                             }
+#else
+                            (void)checked;
+#endif
                         })
                         .bind_two_way(state.auto_elevate_on_startup)
                 )

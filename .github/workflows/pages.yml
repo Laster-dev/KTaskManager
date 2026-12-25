@@ -6,10 +6,13 @@ on:
     paths:
       - 'website/**'
       - 'wasm/**'
+      - 'ui/**'
+      - 'core/include/ktm/**'
+      - 'core/src/i18n/**'
+      - 'core/src/i18n.cpp'
+      - 'core/src/query.cpp'
       - 'third_party/kernetile/**'
       - 'docs/screenshots/**'
-      - 'ui/resources/ktaskmgr.ico'
-      - 'ui/context_menu_kit.hpp'
       - 'CMakeLists.txt'
       - '.github/workflows/pages.yml'
   release:
