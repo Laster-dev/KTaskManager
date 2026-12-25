@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KTaskManager — Native Fluent 2 Task Manager for Windows 10 &amp; 11</title>
+  <meta name="description" content="A blazing-fast, ultra-lightweight, single-file native Fluent 2 Task Manager for Windows 10 & 11 written in C++20. Zero dependencies, 100% native metric parity, zero telemetry." />
+  <link rel="icon" href="./favicon.ico" type="image/x-icon" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Mica ambient wallpaper glow -->
+  <div class="mica-backdrop" aria-hidden="true">
+    <div class="mica-orb mica-orb-1"></div>
+    <div class="mica-orb mica-orb-2"></div>
+    <div class="mica-orb mica-orb-3"></div>
+  </div>
+
+  <!-- Top Fluent 2 Title / Navigation Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#top" class="brand">
+        <img src="./favicon.ico" alt="KTaskManager" class="brand-icon" width="22" height="22" />
+        <span class="brand-name">KTaskManager</span>
+        <span class="version-pill" id="nav-version">v0.7.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#preview" data-i18n="nav.preview">界面预览</a>
+        <a href="#features" data-i18n="nav.features">核心特性</a>
+        <a href="#compare" data-i18n="nav.compare">横向对比</a>
+        <a href="#mcp" data-i18n="nav.mcp">CLI &amp; MCP</a>
+        <a href="#download" data-i18n="nav.download">下载与签名</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="segmented" role="group" aria-label="Language">
+          <button type="button" class="seg-btn active" data-lang="zh">中文</button>
+          <button type="button" class="seg-btn" data-lang="en">EN</button>
+        </div>
+        <button type="button" class="icon-btn" id="theme-toggle" title="Toggle Theme" aria-label="Toggle Theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <path d="M12 2.25a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V3a.75.75 0 0 1 .75-.75ZM12 18.75a.75.75 0 0 1 .75.75V21a.75.75 0 0 1-1.5 0v-1.5a.75.75 0 0 1 .75-.75ZM4.5 12a.75.75 0 0 1-.75.75H2.25a.75.75 0 0 1 0-1.5h1.5a.75.75 0 0 1 .75.75Zm17.25 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5H21a.75.75 0 0 1 .75.75ZM6.7 6.7a.75.75 0 0 1-1.06 0L4.58 5.64a.75.75 0 0 1 1.06-1.06L6.7 5.64a.75.75 0 0 1 0 1.06Zm12.72 12.72a.75.75 0 0 1-1.06 0l-1.06-1.06a.75.75 0 1 1 1.06-1.06l1.06 1.06a.75.75 0 0 1 0 1.06Zm0-13.78a.75.75 0 0 1 0 1.06l-1.06 1.06a.75.75 0 1 1-1.06-1.06l1.06-1.06a.75.75 0 0 1 1.06 0ZM6.7 17.3a.75.75 0 0 1 0 1.06L5.64 19.42a.75.75 0 0 1-1.06-1.06l1.06-1.06a.75.75 0 0 1 1.06 0ZM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 1.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <path d="M12.1 2.25a.75.75 0 0 1 .66 1.11 7.25 7.25 0 0 0 8.88 10.17.75.75 0 0 1 .95.98A9.5 9.5 0 1 1 11.49 2.3a.75.75 0 0 1 .61-.05ZM10.8 4.02a8 8 0 1 0 9.67 11.43 8.75 8.75 0 0 1-9.67-11.43Z"/>
+          </svg>
+        </button>
+        <a href="https://github.com/Laster-dev/KTaskManager" target="_blank" rel="noopener" class="gh-btn">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.64-1.38-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/>
+          </svg>
+          <span>GitHub</span>
+          <span class="gh-stars tabular" id="gh-stars">179</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-badge">
+            <span class="pulse-dot"></span>
+            <span data-i18n="hero.badge">C++20 原生单文件 · Windows 10 &amp; 11</span>
+          </div>
+          <h1 class="hero-title">
+            <span data-i18n="hero.title1">极致轻快的原生</span><br />
+            <span class="accent-gradient" data-i18n="hero.title2">Fluent 2 任务管理器</span>
+          </h1>
+          <p class="hero-desc" data-i18n="hero.desc">
+            零外部运行时依赖、约 2.8 MB 单文件便携版。100% 对齐 Windows 原生系统指标，融合 Mica / Acrylic 视觉层次与 144Hz 丝滑渲染，内置单进程 ETW 监控、数字签名深度校验、文件锁检查器、WSL 进程监控与 AI MCP Server。
+          </p>
+
+          <div class="hero-cta">
+            <a id="hero-download-btn" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/KTaskManager-windows-x64.exe" class="btn btn-primary">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                <path d="M12 3.25a.75.75 0 0 1 .75.75v9.19l3.22-3.22a.75.75 0 1 1 1.06 1.06l-4.5 4.5a.75.75 0 0 1-1.06 0l-4.5-4.5a.75.75 0 1 1 1.06-1.06l3.22 3.22V4a.75.75 0 0 1 .75-.75ZM4.75 17.5a.75.75 0 0 1 .75.75v.5c0 .41.34.75.75.75h11.5c.41 0 .75-.34.75-.75v-.5a.75.75 0 0 1 1.5 0v.5A2.25 2.25 0 0 1 17.75 21H6.25A2.25 2.25 0 0 1 4 18.75v-.5a.75.75 0 0 1 .75-.75Z"/>
+              </svg>
+              <span data-i18n="hero.download">下载 Windows x64</span>
+              <span class="btn-sub tabular" id="hero-size">v0.7.0 · ~2.8 MB</span>
+            </a>
+            <a href="https://github.com/Laster-dev/KTaskManager/releases" target="_blank" rel="noopener" class="btn btn-secondary" data-i18n="hero.releases">
+              全部版本与更新日志
+            </a>
+          </div>
+
+          <div class="hero-metrics">
+            <div class="metric-chip">
+              <span class="metric-val tabular">~2.8 MB</span>
+              <span class="metric-lbl" data-i18n="metric.size">单文件零依赖</span>
+            </div>
+            <div class="metric-chip">
+              <span class="metric-val tabular">144 Hz</span>
+              <span class="metric-lbl" data-i18n="metric.fps">硬件加速 / CPU 回退</span>
+            </div>
+            <div class="metric-chip">
+              <span class="metric-val tabular">100%</span>
+              <span class="metric-lbl" data-i18n="metric.parity">原生指标对齐</span>
+            </div>
+            <div class="metric-chip">
+              <span class="metric-val tabular">0</span>
+              <span class="metric-lbl" data-i18n="metric.telemetry">遥测与后台残留</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Live App Window Preview -->
+        <div class="app-window-shell" id="preview">
+          <div class="win-titlebar">
+            <div class="win-title-left">
+              <img src="./favicon.ico" alt="" width="15" height="15" />
+              <span data-i18n="win.title">任务管理器</span>
+            </div>
+            <div class="win-search-pill">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" opacity="0.65">
+                <path d="M10.5 3.5a7 7 0 1 0 4.38 12.46l4.33 4.33a.75.75 0 1 0 1.06-1.06l-4.33-4.33A7 7 0 0 0 10.5 3.5Zm0 1.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Z"/>
+              </svg>
+              <span data-i18n="win.search">键入要搜索的名称、发布者或 PID</span>
+            </div>
+            <div class="win-controls" aria-hidden="true">
+              <span>─</span><span>☐</span><span class="win-close">✕</span>
+            </div>
+          </div>
+
+          <div class="win-body">
+            <aside class="win-nav" role="tablist" aria-label="KTaskManager Pages">
+              <button class="win-nav-item active" data-shot="processes" role="tab" aria-selected="true">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.processes">进程</span>
+              </button>
+              <button class="win-nav-item" data-shot="performance" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.performance">性能</span>
+              </button>
+              <button class="win-nav-item" data-shot="app-history" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.apphistory">应用历史</span>
+              </button>
+              <button class="win-nav-item" data-shot="startup" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.startup">启动应用</span>
+              </button>
+              <button class="win-nav-item" data-shot="users" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.users">用户</span>
+              </button>
+              <button class="win-nav-item" data-shot="details" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.details">详细信息</span>
+              </button>
+              <button class="win-nav-item" data-shot="services" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.services">服务</span>
+              </button>
+              <button class="win-nav-item" data-shot="connections" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.connections">连接</span>
+              </button>
+              <button class="win-nav-item" data-shot="file-lock" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.filelock">文件锁</span>
+              </button>
+              <button class="win-nav-item" data-shot="run-new-task" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.run">运行新任务</span>
+              </button>
+              <button class="win-nav-item" data-shot="settings-system" role="tab" aria-selected="false">
+                <span class="nav-indicator"></span>
+                <span class="win-nav-label" data-i18n="tab.settings">设置 &amp; MCP</span>
+              </button>
+            </aside>
+            <div class="win-stage">
+              <img id="preview-img" src="./screenshots/processes.png" alt="KTaskManager Processes View" loading="eager" />
+              <div class="win-stage-caption" id="preview-caption" data-i18n="cap.processes">
+                进程视图：原生分组与进程树切换、数字签名校验、管理员盾牌、热力图与 GPU 引擎
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features Bento Grid -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="feat.heading">为极致观测体验而生</h2>
+          <p data-i18n="feat.sub">打开即看、看得更透、关掉无残留——把 Windows 系统内核指标与现代桌面渲染合二为一。</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="card card-wide">
+            <div class="card-tag" data-i18n="f1.tag">进程洞察 &amp; 安全校验</div>
+            <h3 data-i18n="f1.title">一眼识别进程状态、权限与签名真伪</h3>
+            <p data-i18n="f1.desc">
+              支持应用分组与父子进程树一键切换、拾取窗口直达目标进程；内置二进制数字签名深度校验（未签名标黄、伪造签名标红）、管理员权限盾牌、原生「优先级与核心」二级菜单（进程 / I/O / 内存 / CPU 亲和性）以及右键「复制」子菜单。
+            </p>
+            <div class="mini-grid-demo" aria-hidden="true">
+              <div class="mini-row">
+                <span class="mini-name">KTaskManager.exe <span class="shield-badge">UAC</span></span>
+                <span class="mini-cell heat-low tabular">0.3%</span>
+                <span class="mini-cell heat-mid tabular">34.1 MB</span>
+                <span class="mini-cell tabular">GPU 1 - 3D</span>
+              </div>
+              <div class="mini-row">
+                <span class="mini-name warn-unsigned">unsigned_tool.exe</span>
+                <span class="mini-cell heat-mid tabular">4.2%</span>
+                <span class="mini-cell heat-low tabular">128.4 MB</span>
+                <span class="mini-cell tabular">Low ↑</span>
+              </div>
+              <div class="mini-row">
+                <span class="mini-name warn-invalid">forged_sig.exe</span>
+                <span class="mini-cell heat-high tabular">18.6%</span>
+                <span class="mini-cell heat-high tabular">612.0 MB</span>
+                <span class="mini-cell tabular">High ↑</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-tag" data-i18n="f2.tag">硬件与 AI PC</div>
+            <h3 data-i18n="f2.title">完整硬件性能套件</h3>
+            <p data-i18n="f2.desc">
+              覆盖 CPU（P/E 核心拓扑与 EMI 功耗）、内存组成与备用列表清理、磁盘（SATA/USB/NVMe 识别与 SMART 温度）、网络、D3DKMT 多引擎 GPU、MCDM 独立 NPU、电池与电源计划一键切换，以及零 WinRT 依赖的蓝牙电量查看。
+            </p>
+            <div class="pill-list">
+              <span>CPU P/E-Core</span><span>NPU (AI PC)</span><span>D3DKMT GPU</span><span>SMART</span><span>Bluetooth</span>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-tag" data-i18n="f3.tag">KerneTile 渲染引擎</div>
+            <h3 data-i18n="f3.title">144Hz 丝滑流畅，可选零 GPU 模式</h3>
+            <p data-i18n="f3.desc">
+              基于自研 C++20 KerneTile UI 框架，采用分层瓦片着色器与脏区合成，原生支持 Windows 11 Mica / Mica Alt / Acrylic 与浅深色切换；在 Windows Server 或远程桌面下自动支持纯 CPU 软件绘制。
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-tag" data-i18n="f4.tag">深度诊断工具</div>
+            <h3 data-i18n="f4.title">单进程 ETW 监控与文件锁检查器</h3>
+            <p data-i18n="f4.desc">
+              右键任意进程打开实时监控标签页，追踪 CPU/内存/GPU 曲线、ETW 文件 I/O、网络与 DNS、线程与加载模块；支持拖拽文件或系统资源管理器右键直查文件占用句柄。
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-tag" data-i18n="f5.tag">高阶系统能力</div>
+            <h3 data-i18n="f5.title">WSL 2 进程监控 &amp; 5 级权限启动</h3>
+            <p data-i18n="f5.desc">
+              通过 AF_HYPERV 直接查看运行中的 WSL 发行版与 Linux 进程；内置 5 级权限「运行新任务」（低 / 标准 / 管理员 / SYSTEM / TrustedInstaller），同步系统 Win+R 历史。
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comparison Table -->
+    <section class="section" id="compare">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="cmp.heading">横向对比</h2>
+          <p data-i18n="cmp.sub">在低资源占用、原生指标精度与现代流畅界面之间取得平衡。</p>
+        </div>
+
+        <div class="table-card">
+          <table class="fluent-table">
+            <thead>
+              <tr>
+                <th data-i18n="cmp.dim">维度</th>
+                <th class="col-highlight">KTaskManager</th>
+                <th data-i18n="cmp.win">Windows 原生任务管理器</th>
+                <th>Argus</th>
+                <th>Process Explorer</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="cmp.r1">体积与占用</td>
+                <td class="col-highlight" data-i18n="cmp.r1.ktm">~2.8 MB 单文件，极低内存，可选零 GPU</td>
+                <td data-i18n="cmp.r1.win">系统内置</td>
+                <td data-i18n="cmp.r1.arg">内存占用较高（常见 200 MB+）</td>
+                <td data-i18n="cmp.r1.pe">轻量经典 Win32</td>
+              </tr>
+              <tr>
+                <td data-i18n="cmp.r2">界面与流畅度</td>
+                <td class="col-highlight" data-i18n="cmp.r2.ktm">原生 Fluent 2（Mica / Acrylic），144Hz</td>
+                <td data-i18n="cmp.r2.win">基础 Mica，高负载偶发卡顿</td>
+                <td data-i18n="cmp.r2.arg">现代 GPU 渲染 UI</td>
+                <td data-i18n="cmp.r2.pe">传统高密度列表</td>
+              </tr>
+              <tr>
+                <td data-i18n="cmp.r3">原生指标对齐</td>
+                <td class="col-highlight" data-i18n="cmp.r3.ktm">100% 对齐（含 SRUM 应用历史）</td>
+                <td data-i18n="cmp.r3.win">基准</td>
+                <td data-i18n="cmp.r3.arg">自定义统计指标</td>
+                <td data-i18n="cmp.r3.pe">偏内核/句柄视图</td>
+              </tr>
+              <tr>
+                <td data-i18n="cmp.r4">内置扩展能力</td>
+                <td class="col-highlight" data-i18n="cmp.r4.ktm">ETW 监控、签名校验、文件锁、NPU/蓝牙、WSL、5 级提权、CLI + MCP</td>
+                <td data-i18n="cmp.r4.win">基础标签页</td>
+                <td data-i18n="cmp.r4.arg">30 天历史、自动规则、MCP</td>
+                <td data-i18n="cmp.r4.pe">深度句柄与 DLL 调试</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- CLI & MCP Section -->
+    <section class="section" id="mcp">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="mcp.heading">原生 CLI &amp; AI MCP Server</h2>
+          <p data-i18n="mcp.sub">同一个 KTaskManager.exe 即可直接输出结构化 JSON，或作为本地 stdio MCP Server 接入任意 AI 助手排查系统瓶颈。</p>
+        </div>
+
+        <div class="code-card">
+          <div class="code-card-head">
+            <div class="segmented" role="tablist">
+              <button type="button" class="seg-btn active" data-code-tab="mcp">MCP Config (stdio)</button>
+              <button type="button" class="seg-btn" data-code-tab="cli">CLI JSON</button>
+            </div>
+            <button type="button" class="copy-btn" id="copy-code-btn" data-i18n="btn.copy">复制</button>
+          </div>
+          <pre class="code-block" id="code-display"><code>{
+  "mcpServers": {
+    "ktaskmanager": {
+      "command": "C:\\Tools\\KTaskManager-windows-x64.exe",
+      "args": ["--mcp"]
+    }
+  }
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download, Code Signing & Privacy Policy -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="download-grid">
+          <div class="card download-card">
+            <div class="card-tag" data-i18n="dl.tag">立即获取</div>
+            <h2 data-i18n="dl.title">下载 KTaskManager</h2>
+            <p class="dl-meta">
+              <span data-i18n="dl.req">系统要求：Windows 10 1607 (Build 14393) / Windows Server 2016 及以上 (x64)，推荐 Windows 11 22H2+。</span>
+            </p>
+            <div class="dl-actions">
+              <a id="dl-exe-btn" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/KTaskManager-windows-x64.exe" class="btn btn-primary">
+                <span data-i18n="dl.btn">下载 KTaskManager-windows-x64.exe</span>
+              </a>
+              <a id="dl-sha-link" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener" class="btn btn-secondary">
+                SHA256SUMS.txt
+              </a>
+            </div>
+            <div class="sha-box" id="sha-box">
+              <span class="sha-label">SHA-256</span>
+              <code class="sha-value tabular" id="sha-value">Loading latest release checksum...</code>
+            </div>
+            <details class="changelog-box">
+              <summary data-i18n="dl.notes">查看最新版本更新日志</summary>
+              <pre id="release-notes-pre" class="release-notes-pre">Loading release notes...</pre>
+            </details>
+          </div>
+
+          <div class="card policy-card" id="code-signing-policy">
+            <div class="card-tag" data-i18n="pol.tag">透明与信任</div>
+            <h3 data-i18n="pol.signing.title">Code Signing Policy</h3>
+            <p data-i18n="pol.signing.desc">
+              Free code signing provided by <a href="https://signpath.io/" target="_blank" rel="noopener">SignPath.io</a>, certificate by <a href="https://signpath.org/" target="_blank" rel="noopener">SignPath Foundation</a>.
+              All official releases are built deterministically via GitHub Actions directly from this public repository.
+            </p>
+            <ul class="policy-list">
+              <li><strong>Committers, Reviewers &amp; Approvers:</strong> <a href="https://github.com/Laster-dev" target="_blank" rel="noopener">Laster-dev</a></li>
+              <li><strong>License:</strong> <a href="https://github.com/Laster-dev/KTaskManager/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
+            </ul>
+
+            <h3 class="policy-sub" id="privacy-policy" data-i18n="pol.privacy.title">Privacy Policy</h3>
+            <p data-i18n="pol.privacy.desc">
+              KTaskManager runs completely locally on your device. It does not collect, store, or transmit any personal data, usage analytics, or telemetry. Network access occurs only when you explicitly check for updates or click "Search online".
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img src="./favicon.ico" alt="" width="16" height="16" />
+        <span>KTaskManager · Open-source under MIT License</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/Laster-dev/KTaskManager" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/Laster-dev/KTaskManager/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/Laster-dev/KTaskManager/issues" target="_blank" rel="noopener">Issues</a>
+        <a href="https://github.com/Laster-dev/KerneTile" target="_blank" rel="noopener">KerneTile UI</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
