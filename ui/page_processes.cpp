@@ -1133,7 +1133,11 @@ void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool a
 
     // Native Task Manager parity: holding Ctrl temporarily freezes row sorting and row additions/removals
     const bool has_pending_pick = (state.pending_select_proc_pid != 0);
+#if defined(_WIN32)
     const bool ctrl_held = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+#else
+    const bool ctrl_held = false;
+#endif
     if (allow_freeze && ctrl_held && !cols_changed && !has_pending_pick && !state.proc_row_pids.empty()) {
         return;
     }
@@ -1230,6 +1234,7 @@ void update_processes_grid(UiAppState& state, ktui::RenderDataGrid& grid, bool a
     }
 }
 
+#if defined(_WIN32)
 struct WindowPickHit {
     HWND hwnd = nullptr;
     RECT rect{};
@@ -1301,7 +1306,6 @@ uint32_t resolve_picked_window_pid(HWND hwnd) {
     return static_cast<uint32_t>(pid);
 }
 
-#if defined(_WIN32)
 struct WindowPickerSession {
     HWND cap_hwnd = nullptr;
     HWND hl_hwnd = nullptr;

@@ -31,6 +31,7 @@ void mark_subtree_needs_layout(ktui::RenderNode* node) {
     }
 }
 
+#if defined(_WIN32)
 int CALLBACK enum_font_family_proc(const LOGFONTW* lf, const TEXTMETRICW*, DWORD, LPARAM lparam) {
     auto* names = reinterpret_cast<std::vector<std::wstring>*>(lparam);
     if (lf && lf->lfFaceName[0] != L'\0' && lf->lfFaceName[0] != L'@') {
@@ -64,6 +65,11 @@ std::vector<std::string> enumerate_system_font_families() {
     }
     return result;
 }
+#else
+std::vector<std::string> enumerate_system_font_families() {
+    return {"Segoe UI", "Microsoft YaHei UI", "Cascadia Code", "Consolas"};
+}
+#endif
 } // namespace
 
 void apply_motion_settings(int animation_mode, bool pointer_reveal_enabled) noexcept {
@@ -1264,7 +1270,7 @@ int font_family_index_for(UiAppState& state, const std::string& family) {
     auto it = std::upper_bound(
         state.system_fonts.begin(), state.system_fonts.end(), family,
         [](const std::string& value, const std::string& elem) {
-            return ::_stricmp(value.c_str(), elem.c_str()) < 0;
+            return ktm::win::compare_strings_native(value, elem) < 0;
         });
     const int index = static_cast<int>(it - state.system_fonts.begin()) + 1;
     state.system_fonts.insert(it, family);
@@ -1309,6 +1315,7 @@ void apply_font_weight(UiAppState& state, int idx) {
 namespace {
 
 bool query_system_prefers_dark() noexcept {
+#if defined(_WIN32)
     DWORD val = 0;
     DWORD sz = sizeof(val);
     if (::RegGetValueW(HKEY_CURRENT_USER,
@@ -1320,6 +1327,7 @@ bool query_system_prefers_dark() noexcept {
                        &sz) == ERROR_SUCCESS) {
         return val == 0;
     }
+#endif
     return true;
 }
 
@@ -1424,8 +1432,10 @@ void trim_process_memory(UiAppState& state, bool deep_tray_release) {
         state.system_fonts_loaded = false;
         state.snapshot.reset();
     }
+#if defined(_WIN32)
     ::HeapCompact(::GetProcessHeap(), 0);
     ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+#endif
 }
 
 void apply_menu_scale(UiAppState& state, int idx) noexcept {
