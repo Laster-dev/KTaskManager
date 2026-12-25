@@ -1,12 +1,16 @@
-name: Deploy Website (GitHub Pages)
+name: Deploy Website & WASM Demo (GitHub Pages)
 
 on:
   push:
     branches: [main]
     paths:
       - 'website/**'
+      - 'wasm/**'
+      - 'third_party/kernetile/**'
       - 'docs/screenshots/**'
       - 'ui/resources/ktaskmgr.ico'
+      - 'ui/context_menu_kit.hpp'
+      - 'CMakeLists.txt'
       - '.github/workflows/pages.yml'
   release:
     types: [published]
@@ -22,8 +26,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
-    name: Build & Deploy Official Website
+  build-wasm:
+    name: Build C++20 KerneTile WASM Live Demo
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Ninja
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Setup Emscripten SDK 3.1.56
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.56
+
+      - name: Configure & Build KTaskManagerWasm
+        run: |
+          emcmake cmake -B build-wasm -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=20 \
+            -DBUILD_TESTING=OFF
+          cmake --build build-wasm --target KTaskManagerWasm --parallel
+
+      - name: Prepare WASM Bundle
+        run: |
+          mkdir -p dist-wasm
+          cp build-wasm/ktaskmgr_wasm.js dist-wasm/ktaskmgr_wasm.js
+          cp build-wasm/ktaskmgr_wasm.wasm dist-wasm/ktaskmgr_wasm.wasm
+          cp wasm/demo.html dist-wasm/index.html
+          sed -i "s|__KTM_WASM_VER__|${{ github.sha }}|g" dist-wasm/index.html
+          ls -lh dist-wasm
+
+      - name: Upload WASM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ktm-wasm-demo
+          path: dist-wasm
+          retention-days: 1
+
+  deploy:
+    name: Assemble & Deploy to GitHub Pages
+    needs: [build-wasm]
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -32,6 +76,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download WASM Demo Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ktm-wasm-demo
+          path: _site/demo
+
       - name: Assemble Static Site
         run: |
           mkdir -p _site/screenshots
@@ -39,7 +89,7 @@ jobs:
           cp -r docs/screenshots/* _site/screenshots/
           cp ui/resources/ktaskmgr.ico _site/favicon.ico
           touch _site/.nojekyll
-          ls -la _site
+          ls -lh _site _site/demo
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

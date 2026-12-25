@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KTaskManager — Live C++20 KerneTile WASM Demo</title>
+  <link rel="icon" href="../favicon.ico" type="image/x-icon" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #18171d;
+      color: #eef0f6;
+      font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    }
+    #ktui-stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    /* High-craft Shimmer Skeleton while WASM downloads & initializes */
+    #ktui-loading {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: grid;
+      grid-template-rows: 44px 1fr;
+      background: #18171d;
+    }
+    .sk-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      border-bottom: 1px solid rgba(255,255,255,0.07);
+      background: rgba(255,255,255,0.02);
+    }
+    .sk-body {
+      display: grid;
+      grid-template-columns: 52px 1fr;
+      height: 100%;
+    }
+    .sk-nav {
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      border-right: 1px solid rgba(255,255,255,0.07);
+    }
+    .sk-main {
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sk-bar {
+      border-radius: 6px;
+      background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.11) 50%, rgba(255,255,255,0.04) 75%);
+      background-size: 200% 100%;
+      animation: shimmer 1.4s infinite linear;
+    }
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    .sk-status {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(30, 29, 38, 0.92);
+      border: 1px solid rgba(96, 205, 255, 0.35);
+      font-size: 12.5px;
+      color: #cfeaff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    }
+    .sk-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #60cdff;
+      animation: pulse 1s infinite ease-in-out;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1.15); }
+    }
+  </style>
+</head>
+<body>
+  <div id="ktui-stage"></div>
+
+  <div id="ktui-loading" aria-busy="true">
+    <div class="sk-top">
+      <div class="sk-bar" style="width:140px;height:16px;"></div>
+      <div class="sk-bar" style="width:260px;height:24px;"></div>
+      <div class="sk-bar" style="width:64px;height:20px;"></div>
+    </div>
+    <div class="sk-body">
+      <div class="sk-nav">
+        <div class="sk-bar" style="width:28px;height:28px;"></div>
+        <div class="sk-bar" style="width:28px;height:28px;"></div>
+        <div class="sk-bar" style="width:28px;height:28px;"></div>
+        <div class="sk-bar" style="width:28px;height:28px;"></div>
+      </div>
+      <div class="sk-main">
+        <div class="sk-bar" style="width:100%;height:34px;"></div>
+        <div class="sk-bar" style="width:100%;height:26px;"></div>
+        <div class="sk-bar" style="width:100%;height:26px;"></div>
+        <div class="sk-bar" style="width:100%;height:26px;"></div>
+        <div class="sk-bar" style="width:100%;height:26px;"></div>
+        <div class="sk-bar" style="width:100%;height:26px;"></div>
+        <div class="sk-bar" style="width:100%;height:26px;"></div>
+        <div class="sk-bar" style="width:88%;height:26px;"></div>
+      </div>
+    </div>
+    <div class="sk-status" id="sk-status">
+      <span class="sk-dot"></span>
+      <span>正在加载 C++20 KerneTile WebAssembly 引擎... / Loading WASM Engine...</span>
+    </div>
+  </div>
+
+  <script src="./ktaskmgr_wasm.js?v=__KTM_WASM_VER__"></script>
+  <script>
+    (function () {
+      var statusEl = document.getElementById('sk-status');
+      if (typeof createKtuiApp !== 'function') {
+        if (statusEl) statusEl.textContent = 'Failed to load ktaskmgr_wasm.js';
+        return;
+      }
+      createKtuiApp({
+        locateFile: function (path) {
+          return './' + path + '?v=__KTM_WASM_VER__';
+        },
+        print: function (t) { console.log('[KTaskManager-WASM]', t); },
+        printErr: function (t) { console.error('[KTaskManager-WASM]', t); }
+      }).catch(function (err) {
+        console.error(err);
+        if (statusEl) statusEl.textContent = 'WASM Init Error: ' + err.message;
+      });
+    })();
+  </script>
+</body>
+</html>

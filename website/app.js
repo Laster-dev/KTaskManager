@@ -20,6 +20,9 @@
       "metric.telemetry": "遥测与后台残留",
       "win.title": "任务管理器",
       "win.search": "键入要搜索的名称、发布者或 PID",
+      "mode.shots": "高清截图",
+      "mode.wasm": "▶ WASM 实时体验",
+      "mode.fullscreen": "↗ 全屏体验",
       "tab.processes": "进程",
       "tab.performance": "性能",
       "tab.apphistory": "应用历史",
@@ -114,6 +117,9 @@
       "metric.telemetry": "Telemetry & Bloat",
       "win.title": "Task Manager",
       "win.search": "Type a name, publisher, or PID to search",
+      "mode.shots": "Screenshots",
+      "mode.wasm": "▶ Live WASM Demo",
+      "mode.fullscreen": "↗ Fullscreen",
       "tab.processes": "Processes",
       "tab.performance": "Performance",
       "tab.apphistory": "App history",
@@ -253,25 +259,89 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
     btn.addEventListener("click", () => applyLang(btn.getAttribute("data-lang")));
   });
 
-  // Interactive Window Navigation
+  // Screenshot Shimmer Skeleton + Interactive Window Navigation
+  const shotFrame = document.getElementById("shot-frame");
+  const previewImg = document.getElementById("preview-img");
+  function finishShotLoad() {
+    if (shotFrame) shotFrame.classList.remove("is-loading");
+  }
+  if (previewImg) {
+    if (previewImg.complete && previewImg.naturalWidth > 0) {
+      finishShotLoad();
+    } else {
+      previewImg.addEventListener("load", finishShotLoad);
+      previewImg.addEventListener("error", finishShotLoad);
+    }
+  }
+
   document.querySelectorAll(".win-nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
       const shot = btn.getAttribute("data-shot");
-      if (!shot) return;
+      if (!shot || shot === currentShot) return;
       currentShot = shot;
       document.querySelectorAll(".win-nav-item").forEach((b) => {
         const active = b === btn;
         b.classList.toggle("active", active);
         b.setAttribute("aria-selected", active ? "true" : "false");
       });
-      const img = document.getElementById("preview-img");
-      if (img) {
-        img.src = `./screenshots/${shot}.png`;
-        img.alt = `KTaskManager ${shot}`;
+      if (previewImg && shotFrame) {
+        shotFrame.classList.add("is-loading");
+        previewImg.src = `./screenshots/${shot}.png`;
+        previewImg.alt = `KTaskManager ${shot}`;
+        if (previewImg.complete && previewImg.naturalWidth > 0) {
+          finishShotLoad();
+        }
       }
       updatePreviewCaption();
     });
   });
+
+  // Switch between Screenshots (with Skeleton) & Embedded C++20 WASM Live Sandbox
+  let wasmLoaded = false;
+  const shotsPanel = document.getElementById("shots-panel");
+  const wasmPanel = document.getElementById("wasm-panel");
+  const wasmIframe = document.getElementById("wasm-iframe");
+  document.querySelectorAll("[data-stage-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.getAttribute("data-stage-mode");
+      document.querySelectorAll("[data-stage-mode]").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      const isWasm = mode === "wasm";
+      if (shotsPanel) shotsPanel.style.display = isWasm ? "none" : "";
+      if (wasmPanel) wasmPanel.hidden = !isWasm;
+      if (isWasm && !wasmLoaded && wasmIframe) {
+        wasmLoaded = true;
+        wasmIframe.src = "./demo/index.html";
+      }
+    });
+  });
+
+  // Fluent Reveal pointer spotlight on cards
+  document.querySelectorAll(".card").forEach((card) => {
+    card.addEventListener("pointermove", (e) => {
+      const r = card.getBoundingClientRect();
+      card.style.setProperty("--mx", `${e.clientX - r.left}px`);
+      card.style.setProperty("--my", `${e.clientY - r.top}px`);
+    });
+  });
+
+  // Scroll-in reveal animation
+  if ("IntersectionObserver" in window) {
+    const targets = document.querySelectorAll(".card, .table-card, .code-card");
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (en.isIntersecting) {
+          en.target.classList.add("is-visible");
+          io.unobserve(en.target);
+        }
+      });
+    }, { threshold: 0.08 });
+    targets.forEach((el) => {
+      el.classList.add("reveal-in");
+      io.observe(el);
+    });
+  }
 
   // Code Tabs & Copy
   document.querySelectorAll("[data-code-tab]").forEach((btn) => {

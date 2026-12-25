@@ -5,6 +5,79 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# ==================== Emscripten / WebAssembly Live Demo Target ====================
+if (EMSCRIPTEN)
+    add_library(kernetile_sdk STATIC
+        third_party/kernetile/kernetile.cpp
+    )
+    target_include_directories(kernetile_sdk PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile
+    )
+    target_compile_options(kernetile_sdk PRIVATE
+        -Wno-everything
+        $<$<CONFIG:Release>:-Oz>
+        $<$<CONFIG:Release>:-flto>
+        $<$<CONFIG:Release>:-ffunction-sections>
+        $<$<CONFIG:Release>:-fdata-sections>
+        $<$<CONFIG:Release>:-mbulk-memory>
+        $<$<CONFIG:Release>:-mnontrapping-fptoint>
+        $<$<CONFIG:Release>:-msign-ext>
+        $<$<CONFIG:Release>:-mmutable-globals>
+    )
+
+    add_executable(KTaskManagerWasm
+        wasm/ktaskmgr_wasm.cpp
+    )
+    target_include_directories(KTaskManagerWasm PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/ui
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile
+    )
+    target_compile_definitions(KTaskManagerWasm PRIVATE
+        KTM_APP_VERSION="${PROJECT_VERSION}"
+    )
+    target_link_libraries(KTaskManagerWasm PRIVATE kernetile_sdk)
+    set_target_properties(KTaskManagerWasm PROPERTIES
+        OUTPUT_NAME "ktaskmgr_wasm"
+        SUFFIX ".js"
+    )
+    target_compile_options(KTaskManagerWasm PRIVATE
+        $<$<CONFIG:Release>:-Oz>
+        $<$<CONFIG:Release>:-flto>
+        $<$<CONFIG:Release>:-ffunction-sections>
+        $<$<CONFIG:Release>:-fdata-sections>
+        $<$<CONFIG:Release>:-mbulk-memory>
+        $<$<CONFIG:Release>:-mnontrapping-fptoint>
+        $<$<CONFIG:Release>:-msign-ext>
+        $<$<CONFIG:Release>:-mmutable-globals>
+    )
+    target_link_options(KTaskManagerWasm PRIVATE
+        "-sALLOW_MEMORY_GROWTH=1"
+        "-sNO_EXIT_RUNTIME=1"
+        "-sMODULARIZE=1"
+        "-sEXPORT_NAME=createKtuiApp"
+        "-sENVIRONMENT=web"
+        "-sEXPORTED_RUNTIME_METHODS=['stringToUTF8','UTF8ToString','lengthBytesUTF8']"
+        $<$<CONFIG:Release>:-Oz>
+        $<$<CONFIG:Release>:-flto>
+        $<$<CONFIG:Release>:-mbulk-memory>
+        $<$<CONFIG:Release>:-mnontrapping-fptoint>
+        $<$<CONFIG:Release>:-msign-ext>
+        $<$<CONFIG:Release>:-mmutable-globals>
+        $<$<CONFIG:Release>:-Wl,--gc-sections>
+        $<$<CONFIG:Release>:-Wl,--strip-debug>
+        $<$<CONFIG:Release>:-sASSERTIONS=0>
+        $<$<CONFIG:Release>:-sDISABLE_EXCEPTION_CATCHING=1>
+        $<$<CONFIG:Release>:-sSUPPORT_LONGJMP=0>
+        $<$<CONFIG:Release>:-sMALLOC=emmalloc>
+        $<$<CONFIG:Release>:-sFILESYSTEM=0>
+        $<$<CONFIG:Release>:-sWASM_BIGINT=1>
+        $<$<CONFIG:Release>:-sMIN_CHROME_VERSION=91>
+        $<$<CONFIG:Release>:-sMIN_FIREFOX_VERSION=89>
+        $<$<CONFIG:Release>:-sMIN_SAFARI_VERSION=150000>
+    )
+    return()
+endif()
+
 option(BUILD_TESTING "Build KTaskManager automated test suite" ON)
 option(KTM_BUILD_CLI "Build KTaskManager CLI diagnostic tool" ON)
 option(KTM_ENABLE_MCP "Enable embedded stdio MCP and CLI modes in KTaskManager.exe" ON)

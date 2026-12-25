@@ -107,25 +107,29 @@
           </div>
         </div>
 
-        <!-- Interactive Live App Window Preview -->
-        <div class="app-window-shell" id="preview">
+        <!-- Interactive Live App Window Preview + Embedded C++20 WASM Sandbox -->
+        <div class="app-window-shell reveal-card" id="preview">
           <div class="win-titlebar">
             <div class="win-title-left">
               <img src="./favicon.ico" alt="" width="15" height="15" />
               <span data-i18n="win.title">任务管理器</span>
             </div>
-            <div class="win-search-pill">
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" opacity="0.65">
-                <path d="M10.5 3.5a7 7 0 1 0 4.38 12.46l4.33 4.33a.75.75 0 1 0 1.06-1.06l-4.33-4.33A7 7 0 0 0 10.5 3.5Zm0 1.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Z"/>
-              </svg>
-              <span data-i18n="win.search">键入要搜索的名称、发布者或 PID</span>
+            <div class="win-mode-switch">
+              <div class="segmented" role="tablist" aria-label="Preview Mode">
+                <button type="button" class="seg-btn active" data-stage-mode="shots" data-i18n="mode.shots">高清截图</button>
+                <button type="button" class="seg-btn seg-wasm" data-stage-mode="wasm">
+                  <span class="wasm-dot"></span>
+                  <span data-i18n="mode.wasm">▶ WASM 实时体验</span>
+                </button>
+              </div>
+              <a href="./demo/" target="_blank" rel="noopener" class="win-popout-btn" title="Fullscreen WASM Demo" data-i18n="mode.fullscreen">↗ 全屏体验</a>
             </div>
             <div class="win-controls" aria-hidden="true">
               <span>─</span><span>☐</span><span class="win-close">✕</span>
             </div>
           </div>
 
-          <div class="win-body">
+          <div class="win-body" id="shots-panel">
             <aside class="win-nav" role="tablist" aria-label="KTaskManager Pages">
               <button class="win-nav-item active" data-shot="processes" role="tab" aria-selected="true">
                 <span class="nav-indicator"></span>
@@ -173,11 +177,34 @@
               </button>
             </aside>
             <div class="win-stage">
-              <img id="preview-img" src="./screenshots/processes.png" alt="KTaskManager Processes View" loading="eager" />
+              <div class="shot-frame is-loading" id="shot-frame">
+                <!-- Shimmer Skeleton Loader matching KTaskManager layout -->
+                <div class="shot-skeleton" aria-hidden="true">
+                  <div class="sk-header-row">
+                    <div class="sk-pulse" style="width:28%;height:14px;"></div>
+                    <div class="sk-pulse" style="width:12%;height:14px;"></div>
+                    <div class="sk-pulse" style="width:12%;height:14px;"></div>
+                    <div class="sk-pulse" style="width:12%;height:14px;"></div>
+                    <div class="sk-pulse" style="width:16%;height:14px;"></div>
+                  </div>
+                  <div class="sk-table-row"><div class="sk-pulse" style="width:34%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:18%"></div></div>
+                  <div class="sk-table-row"><div class="sk-pulse" style="width:42%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:14%"></div></div>
+                  <div class="sk-table-row"><div class="sk-pulse" style="width:26%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:20%"></div></div>
+                  <div class="sk-table-row"><div class="sk-pulse" style="width:38%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse" style="width:16%"></div><div class="sk-pulse" style="width:16%"></div></div>
+                  <div class="sk-table-row"><div class="sk-pulse" style="width:30%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:19%"></div></div>
+                  <div class="sk-table-row"><div class="sk-pulse" style="width:44%"></div><div class="sk-pulse sk-heat" style="width:14%"></div><div class="sk-pulse sk-heat" style="width:16%"></div><div class="sk-pulse" style="width:12%"></div></div>
+                  <div class="sk-table-row"><div class="sk-pulse" style="width:32%"></div><div class="sk-pulse" style="width:14%"></div><div class="sk-pulse" style="width:16%"></div><div class="sk-pulse" style="width:15%"></div></div>
+                </div>
+                <img id="preview-img" src="./screenshots/processes.png" alt="KTaskManager Processes View" loading="eager" />
+              </div>
               <div class="win-stage-caption" id="preview-caption" data-i18n="cap.processes">
                 进程视图：原生分组与进程树切换、数字签名校验、管理员盾牌、热力图与 GPU 引擎
               </div>
             </div>
+          </div>
+
+          <div class="wasm-stage" id="wasm-panel" hidden>
+            <iframe id="wasm-iframe" title="KTaskManager Live WASM Demo" sandbox="allow-scripts allow-same-origin allow-clipboard-write"></iframe>
           </div>
         </div>
       </div>
