@@ -1007,7 +1007,7 @@ int main(int argc, char** argv) {
                 const bool vis = st->nav_page_visible[i].get();
                 const bool disable_last = (i < ktm::ui::kNavPageCount && vis && vis_count <= 1);
                 items.push_back(
-                    ktui::MenuFlyoutItem(KTMT(ktm::ui::kNavVisibilitySpecs[i].label_key))
+                    ktui::MenuFlyoutItem(KTMT(ktm::ui::kNavVisibilitySpecs[i].label))
                         .is_checkable(true)
                         .checked(vis)
                         .disabled(disable_last)

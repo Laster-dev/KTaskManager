@@ -1812,7 +1812,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 const bool is_page_item = (i < kNavPageCount);
                 const bool is_last_visible = is_page_item && state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
                 nav_items.push_back(
-                    ktui::SettingsCard(KTMT(kNavVisibilitySpecs[i].label_key))
+                    ktui::SettingsCard(KTMT(kNavVisibilitySpecs[i].label))
                         .child(
                             ktui::ToggleSwitch()
                                 .checked(state.nav_page_visible[i].get())

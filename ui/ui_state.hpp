@@ -128,11 +128,12 @@ inline constexpr int kNavNativeTaskmgrIdx = 10;
 
 struct NavVisibilitySpec {
     const char* id;
-    const char* label_key;
+    const char* label; // 英文原文，兼作 KTMT() 的翻译键
 };
 
 // Single source of truth: indices [0, kNavPageCount) are pages; the rest are footer action items.
 // Used by both ui_state.cpp (config persistence / IDs) and page_tabs.cpp / main.cpp (UI labels).
+// Each `label` holds the English source string, which also serves as the lookup key for KTMT().
 inline constexpr NavVisibilitySpec kNavVisibilitySpecs[kNavToggleItemCount] = {
     {"processes",        "Processes"},
     {"performance",      "Performance"},

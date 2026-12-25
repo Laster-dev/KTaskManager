@@ -1494,7 +1494,7 @@ void save_ui_config(UiAppState& state) {
     cfg.byte_unit_idx = state.byte_unit_idx.get();
     cfg.language_idx = std::clamp(state.language_idx.get(), 0, 8);
 
-    const int def_idx = std::clamp(state.default_page_idx.get(), 0, 8);
+    const int def_idx = std::clamp(state.default_page_idx.get(), 0, kNavPageCount - 1);
     cfg.default_page = kNavVisibilitySpecs[def_idx].id;
     cfg.nav_pane_open = state.nav_pane_open;
     cfg.hidden_nav_pages.clear();
