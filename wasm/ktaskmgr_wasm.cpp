@@ -139,15 +139,15 @@ struct DemoState {
     std::unique_ptr<Application> app;
     std::shared_ptr<Window> window;
 
-    Signal<uint64_t> rev{0};
-    Signal<std::string> nav_selected{"processes"};
-    Signal<std::string> search_query{""};
-    Signal<bool> is_dark{true};
-    Signal<bool> is_zh{true};
-    Signal<bool> paused{false};
-    Signal<bool> sig_check{true};
-    Signal<int> view_mode{0}; // 0=Grouped, 1=Flat
-    Signal<std::string> perf_selected{"cpu"};
+    State<uint64_t> rev{0};
+    State<std::string> nav_selected{"processes"};
+    State<std::string> search_query{""};
+    State<bool> is_dark{true};
+    State<bool> is_zh{true};
+    State<bool> paused{false};
+    State<bool> sig_check{true};
+    State<int> view_mode{0}; // 0=Grouped, 1=Flat
+    State<std::string> perf_selected{"cpu"};
 
     uint32_t rng_state = 0x13579BDFu;
     uint64_t tick_count = 0;
@@ -326,11 +326,11 @@ MenuFlyoutItem make_demo_copy_item(DemoState& st, const MockProc* p) {
 
 MenuFlyoutItem make_demo_priority_cores_item(DemoState& st, uint32_t pid) {
     auto* p = st.find_proc(pid);
-    auto tab_sig = std::make_shared<Signal<int>>(0);
-    auto prio_sig = std::make_shared<Signal<int>>(p ? p->priority : 3);
-    auto io_sig = std::make_shared<Signal<int>>(p ? p->io_priority : 1);
-    auto mem_sig = std::make_shared<Signal<int>>(p ? p->mem_priority : 0);
-    auto mask_sig = std::make_shared<Signal<uint32_t>>(p ? p->affinity : 0xFFFFu);
+    auto tab_sig = std::make_shared<State<int>>(0);
+    auto prio_sig = std::make_shared<State<int>>(p ? p->priority : 3);
+    auto io_sig = std::make_shared<State<int>>(p ? p->io_priority : 1);
+    auto mem_sig = std::make_shared<State<int>>(p ? p->mem_priority : 0);
+    auto mask_sig = std::make_shared<State<uint32_t>>(p ? p->affinity : 0xFFFFu);
 
     std::vector<PivotItem> tabs;
     tabs.emplace_back(st.tr("进程", "Process"));
@@ -338,11 +338,17 @@ MenuFlyoutItem make_demo_priority_cores_item(DemoState& st, uint32_t pid) {
     tabs.emplace_back(st.tr("内存", "Memory"));
     tabs.emplace_back(st.tr("CPU 核心", "CPU cores"));
 
-    auto build_radio = [](std::shared_ptr<Signal<int>> sig, std::vector<std::string> opts, std::function<void(int)> on_sel) -> WidgetPtr {
+    auto build_radio = [](std::shared_ptr<State<int>> sig, std::vector<std::string> opts, std::function<void(int)> on_sel) -> WidgetPtr {
+        std::vector<RadioOption> ropts;
+        ropts.reserve(opts.size());
+        for (int i = 0; i < static_cast<int>(opts.size()); ++i) {
+            ropts.emplace_back(i, std::move(opts[static_cast<size_t>(i)]));
+        }
         return Box {
-            RadioGroup(std::move(opts))
-                .selected_index(sig->get())
+            RadioGroup(std::move(ropts))
+                .font_size(12.5f)
                 .spacing(2.0f)
+                .bind_two_way(*sig)
                 .on_change([sig, on_sel = std::move(on_sel)](int idx) {
                     sig->set(idx);
                     on_sel(idx);
@@ -390,17 +396,17 @@ MenuFlyoutItem make_demo_priority_cores_item(DemoState& st, uint32_t pid) {
                     uint32_t bit = 1u << core;
                     bool on = (mask_sig->get() & bit) != 0;
                     cols.push_back(
-                        ToggleButton(std::to_string(core))
-                            .checked(on)
-                            .width(44.0f)
-                            .height(24.0f)
-                            .on_change([&st, pid, mask_sig, bit](bool ch) {
-                                uint32_t cur = mask_sig->get();
-                                uint32_t next = ch ? (cur | bit) : (cur & ~bit);
-                                if (next == 0) return;
-                                mask_sig->set(next);
-                                if (auto* pr = st.find_proc(pid)) pr->affinity = next;
-                            })
+                        Box {
+                            ToggleButton(std::to_string(core))
+                                .checked(on)
+                                .on_change([&st, pid, mask_sig, bit](bool ch) {
+                                    uint32_t cur = mask_sig->get();
+                                    uint32_t next = ch ? (cur | bit) : (cur & ~bit);
+                                    if (next == 0) return;
+                                    mask_sig->set(next);
+                                    if (auto* pr = st.find_proc(pid)) pr->affinity = next;
+                                })
+                        }.width(44.0f).height(24.0f)
                     );
                 }
                 rows.push_back(HStack(std::move(cols)).spacing(4.0f));
@@ -415,40 +421,46 @@ MenuFlyoutItem make_demo_priority_cores_item(DemoState& st, uint32_t pid) {
         .sub_items({ MenuFlyoutItem::widget(std::move(panel)) });
 }
 
-void draw_waveform(PaintContext& ctx, Rect r, const std::deque<float>& hist, Color stroke, Color fill, bool draw_grid) {
-    ctx.draw_rounded_rect(r, 6.0f, Color{stroke.r, stroke.g, stroke.b, 0.06f});
-    ctx.stroke_rounded_rect(r, 6.0f, Color{stroke.r, stroke.g, stroke.b, 0.35f}, 1.0f);
+void draw_waveform(PaintContext& ctx, Vec2 sz, const std::deque<float>& hist, Color stroke, Color fill, bool draw_grid) {
+    const Rect r = Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
+    ctx.draw_rect(r, Color{stroke.r, stroke.g, stroke.b, 0.06f}, 6.0f, 0.0f);
+    ctx.draw_rect(r, Color{stroke.r, stroke.g, stroke.b, 0.35f}, 6.0f, 1.0f);
+
+    const float rx = r.min_x;
+    const float ry = r.min_y;
+    const float rw = r.width();
+    const float rh = r.height();
 
     if (draw_grid) {
         Color gc{stroke.r, stroke.g, stroke.b, 0.14f};
         for (int i = 1; i < 4; ++i) {
-            float y = r.y + r.height * (i / 4.0f);
-            ctx.draw_line(PointF{r.x + 1, y}, PointF{r.x + r.width - 1, y}, gc, 1.0f);
+            float y = ry + rh * (i / 4.0f);
+            ctx.draw_line(PointF{rx + 1.0f, y}, PointF{rx + rw - 1.0f, y}, gc, 1.0f);
         }
         for (int i = 1; i < 6; ++i) {
-            float x = r.x + r.width * (i / 6.0f);
-            ctx.draw_line(PointF{x, r.y + 1}, PointF{x, r.y + r.height - 1}, gc, 1.0f);
+            float x = rx + rw * (i / 6.0f);
+            ctx.draw_line(PointF{x, ry + 1.0f}, PointF{x, ry + rh - 1.0f}, gc, 1.0f);
         }
     }
 
     if (hist.size() < 2) return;
     const size_t n = hist.size();
-    const float dx = (r.width - 2.0f) / static_cast<float>(n - 1);
+    const float dx = (rw - 2.0f) / static_cast<float>(n - 1);
     std::vector<PointF> pts;
     pts.reserve(n);
     for (size_t i = 0; i < n; ++i) {
-        float x = r.x + 1.0f + dx * static_cast<float>(i);
+        float x = rx + 1.0f + dx * static_cast<float>(i);
         float t = std::clamp(hist[i] / 100.0f, 0.0f, 1.0f);
-        float y = r.y + r.height - 2.0f - t * (r.height - 4.0f);
+        float y = ry + rh - 2.0f - t * (rh - 4.0f);
         pts.push_back(PointF{x, y});
     }
     for (size_t i = 0; i + 1 < pts.size(); ++i) {
         float x0 = pts[i].x;
         float x1 = pts[i + 1].x;
         float top = std::min(pts[i].y, pts[i + 1].y);
-        float bot = r.y + r.height - 1.0f;
+        float bot = ry + rh - 1.0f;
         if (bot > top) {
-            ctx.draw_rect(Rect{x0, top, std::max(1.0f, x1 - x0 + 0.5f), bot - top}, fill);
+            ctx.draw_rect(Rect::from_xywh(x0, top, std::max(1.0f, x1 - x0 + 0.5f), bot - top), fill);
         }
         ctx.draw_line(pts[i], pts[i + 1], stroke, 1.8f);
     }
@@ -555,7 +567,7 @@ WidgetPtr build_processes_view(DemoState& st) {
     auto grid = DataGrid()
         .row_height(30.0f)
         .header_height(46.0f)
-        .on_context_menu([&st](const DataGridContextMenuEvent& ev) -> std::vector<MenuFlyoutItem> {
+        .context_menu_builder([&st](const DataGridContextMenuEvent& ev) -> std::vector<MenuFlyoutItem> {
             if (ev.orig_row < 0 || static_cast<size_t>(ev.orig_row) >= st.proc_row_pids.size()) return {};
             uint32_t pid = st.proc_row_pids[static_cast<size_t>(ev.orig_row)];
             if (pid == 0) return {};
@@ -572,7 +584,7 @@ WidgetPtr build_processes_view(DemoState& st) {
                         st.rev.set(st.rev.get() + 1);
                         Toast(st.tr("已模拟结束进程", "Simulated process termination"))
                             .title("PID " + std::to_string(pid))
-                            .severity(ToastSeverity::Info)
+                            .severity(ToastSeverity::Success)
                             .show();
                     }),
                 MenuFlyoutItem(is_susp ? st.tr("恢复进程", "Resume process") : st.tr("暂停进程", "Suspend process"))
@@ -667,8 +679,8 @@ WidgetPtr build_performance_view(DemoState& st) {
         sidebar_cards.push_back(
             Box {
                 HStack {
-                    Canvas([&st, did, col, get_hist](PaintContext& ctx, Rect r) {
-                        draw_waveform(ctx, r, get_hist(did), col, Color{col.r, col.g, col.b, 0.16f}, false);
+                    Canvas([&st, did, col, get_hist](PaintContext& ctx, Vec2 sz) {
+                        draw_waveform(ctx, sz, get_hist(did), col, Color{col.r, col.g, col.b, 0.16f}, false);
                     }).width(62.0f).height(42.0f),
                     VStack {
                         Text(st.tr(d.title_zh, d.title_en)).font_size(13.0f).font_weight(FontWeight::SemiBold),
@@ -690,20 +702,20 @@ WidgetPtr build_performance_view(DemoState& st) {
             .padding(EdgeInsets(8.0f, 10.0f, 8.0f, 10.0f))
             .corner_radius(8.0f)
             .on_click([&st, did]() { st.perf_selected.set(did); })
-            .bind(st.perf_selected, [did](RenderBox& b, const std::string& sel) {
-                b.set_background(sel == did ? Color{0.45f, 0.48f, 0.65f, 0.24f} : Color::transparent());
+            .bind(st.perf_selected, [did](auto& b, const std::string& sel) {
+                b.set_background_color(sel == did ? Color{0.45f, 0.48f, 0.65f, 0.24f} : Color::transparent());
             })
         );
     }
 
-    auto right_canvas = Canvas([&st, get_hist](PaintContext& ctx, Rect r) {
+    auto right_canvas = Canvas([&st, get_hist](PaintContext& ctx, Vec2 sz) {
         const std::string sel = st.perf_selected.get();
         Color col{0.22f, 0.68f, 0.98f, 1.0f};
         for (const auto& d : kDevs) if (sel == d.id) { col = d.color; break; }
-        draw_waveform(ctx, r, get_hist(sel), col, Color{col.r, col.g, col.b, 0.14f}, true);
+        draw_waveform(ctx, sz, get_hist(sel), col, Color{col.r, col.g, col.b, 0.14f}, true);
     }).height(260.0f)
-      .bind(st.rev, [](RenderCanvas& c, uint64_t) { c.mark_paint_dirty(); })
-      .bind(st.perf_selected, [](RenderCanvas& c, const std::string&) { c.mark_paint_dirty(); });
+      .bind(st.rev, [](RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
+      .bind(st.perf_selected, [](RenderCanvas& c, const std::string&) { c.mark_needs_paint(); });
 
     return HStack {
         Box {
@@ -786,7 +798,7 @@ WidgetPtr build_details_view(DemoState& st) {
 
     return DataGrid()
         .row_height(28.0f)
-        .on_context_menu([&st](const DataGridContextMenuEvent& ev) -> std::vector<MenuFlyoutItem> {
+        .context_menu_builder([&st](const DataGridContextMenuEvent& ev) -> std::vector<MenuFlyoutItem> {
             if (ev.orig_row < 0 || static_cast<size_t>(ev.orig_row) >= st.detail_row_pids.size()) return {};
             uint32_t pid = st.detail_row_pids[static_cast<size_t>(ev.orig_row)];
             auto* p = st.find_proc(pid);
@@ -847,8 +859,8 @@ WidgetPtr build_settings_view(DemoState& st) {
                     .on_change([&st](int idx) {
                         bool dark = (idx == 0);
                         st.is_dark.set(dark);
-                        if (st.window) {
-                            st.window->set_theme(dark ? Theme::fluent_dark() : Theme::fluent_light());
+                        if (st.app) {
+                            st.app->set_theme(dark ? Theme::dark() : Theme::light());
                         }
                     })
                 }.align_items(AlignItems::Center),
@@ -893,30 +905,27 @@ int main() {
 
     st.window = st.app->create_window(desc);
     if (!st.window) return 1;
-    st.window->set_theme(Theme::fluent_dark());
+    st.app->set_theme(Theme::dark());
 
-    std::vector<NavItem> nav_items;
-    nav_items.push_back(NavItem("processes", "进程 / Processes").svg(kNavProcesses));
-    nav_items.push_back(NavItem("performance", "性能 / Performance").svg(kNavPerf));
-    nav_items.push_back(NavItem("details", "详细信息 / Details").svg(kNavDetails));
-    nav_items.push_back(NavItem("connections", "连接 / Connections").svg(kNavConnections));
+    std::vector<NavigationViewItem> nav_items;
+    nav_items.push_back(NavigationViewItem("processes", "进程 / Processes", NavigationIcon::Collections));
+    nav_items.push_back(NavigationViewItem("performance", "性能 / Performance", NavigationIcon::Progress));
+    nav_items.push_back(NavigationViewItem("details", "详细信息 / Details", NavigationIcon::Layout));
+    nav_items.push_back(NavigationViewItem("connections", "连接 / Connections", NavigationIcon::Sparkles));
 
-    std::vector<NavItem> footer_items;
-    footer_items.push_back(NavItem("settings", "设置 / Settings").svg(kNavSettings));
-
-    auto nav = NavigationView(std::move(nav_items))
-        .footer_items(std::move(footer_items))
-        .selected_id("processes")
-        .pane_display_mode(NavPaneDisplayMode::LeftCompact)
-        .on_selection_changed([&st](const std::string& id) {
-            st.nav_selected.set(id);
-            st.rev.set(st.rev.get() + 1);
-        })
-        .content_builder([&st](const std::string& id) -> WidgetPtr {
+    auto nav = NavigationView()
+        .menu_items(std::move(nav_items))
+        .selected_id(st.nav_selected)
+        .pane_display_mode(NavigationPaneDisplayMode::LeftCompact)
+        .open_pane_length(180.0f)
+        .is_back_button_visible(false)
+        .is_settings_visible(true)
+        .settings_label("设置 / Settings")
+        .page_builder([&st](const std::string& id) -> WidgetPtr {
             if (id == "performance") return build_performance_view(st);
             if (id == "details") return build_details_view(st);
             if (id == "connections") return build_connections_view(st);
-            if (id == "settings") return build_settings_view(st);
+            if (id == "__settings__") return build_settings_view(st);
             return build_processes_view(st);
         });
 
@@ -943,7 +952,7 @@ int main() {
         Expanded { std::move(nav) }
     }.align_items(AlignItems::Stretch);
 
-    st.window->set_root(std::move(root));
+    st.window->set_content(std::move(root));
     st.window->show();
 
 #if defined(__EMSCRIPTEN__)
