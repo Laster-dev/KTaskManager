@@ -1806,7 +1806,7 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
             },
             state.default_page_idx, nullptr));
         {
-            static constexpr const char* kNavPageLabels[9] = {
+            static constexpr const char* kNavPageLabels[11] = {
                 "Processes",
                 "Performance",
                 "App history",
@@ -1815,23 +1815,15 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 "Details",
                 "Services",
                 "Connections",
-                "File lock inspector"
-            };
-            static constexpr const char* kNavPageIds[9] = {
-                "processes",
-                "performance",
-                "app_history",
-                "startup",
-                "users",
-                "details",
-                "services",
-                "connections",
-                "file_lock"
+                "File lock inspector",
+                "Run new task",
+                "Native Task Manager"
             };
             std::vector<ktui::WidgetPtr> nav_items;
-            nav_items.reserve(9);
-            for (int i = 0; i < 9; ++i) {
-                const bool is_last_visible = state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
+            nav_items.reserve(11);
+            for (int i = 0; i < 11; ++i) {
+                const bool is_page_item = (i < 9);
+                const bool is_last_visible = is_page_item && state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
                 nav_items.push_back(
                     ktui::SettingsCard(KTMT(kNavPageLabels[i]))
                         .child(
@@ -1839,24 +1831,10 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                                 .checked(state.nav_page_visible[i].get())
                                 .disabled(is_last_visible)
                                 .on_change([&state, i](bool on) {
-                                    if (!on && visible_nav_page_count(state) == 0) {
-                                        state.nav_page_visible[i].set(true);
-                                        return;
-                                    }
-                                    if (!on) {
-                                        const int fallback_idx = first_visible_nav_page_idx(state);
-                                        if (state.default_page_idx.get() == i) {
-                                            state.default_page_idx.set(fallback_idx);
-                                        }
-                                        if (state.last_real_nav_id == kNavPageIds[i]) {
-                                            state.last_real_nav_id = kNavPageIds[fallback_idx];
-                                        }
-                                    }
-                                    state.nav_menu_rev.set(state.nav_menu_rev.get() + 1);
-                                    save_ui_config(state);
+                                    set_nav_item_visibility(state, i, on);
                                 })
-                                .bind(state.nav_menu_rev, [&state, i](ktui::RenderToggleSwitch& sw, uint64_t) {
-                                    const bool only_one = state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
+                                .bind(state.nav_menu_rev, [&state, i, is_page_item](ktui::RenderToggleSwitch& sw, uint64_t) {
+                                    const bool only_one = is_page_item && state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
                                     sw.set_disabled(only_one);
                                 })
                                 .bind_two_way(state.nav_page_visible[i])

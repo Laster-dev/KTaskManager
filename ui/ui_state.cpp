@@ -1126,7 +1126,9 @@ constexpr const char* kDefaultPageIds[] = {
     "details",
     "services",
     "connections",
-    "file_lock"
+    "file_lock",
+    "__run_new_task__",
+    "__native_taskmgr__"
 };
 
 } // namespace
@@ -1347,6 +1349,27 @@ int first_visible_nav_page_idx(const UiAppState& state) noexcept {
     return 0;
 }
 
+void set_nav_item_visibility(UiAppState& state, int idx, bool on) {
+    if (idx < 0 || idx >= 11) return;
+    const bool is_page_item = (idx < 9);
+    state.nav_page_visible[idx].set(on);
+    if (is_page_item && !on) {
+        if (visible_nav_page_count(state) == 0) {
+            state.nav_page_visible[idx].set(true);
+            return;
+        }
+        const int fallback_idx = first_visible_nav_page_idx(state);
+        if (state.default_page_idx.get() == idx) {
+            state.default_page_idx.set(fallback_idx);
+        }
+        if (state.last_real_nav_id == kDefaultPageIds[idx]) {
+            state.last_real_nav_id = kDefaultPageIds[fallback_idx];
+        }
+    }
+    state.nav_menu_rev.set(state.nav_menu_rev.get() + 1);
+    save_ui_config(state);
+}
+
 void load_ui_config(UiAppState& state) {
     ktm::AppConfig cfg = ktm::AppConfig::load();
     state.theme_mode.set(std::clamp(cfg.theme_mode, 0, 2));
@@ -1361,7 +1384,7 @@ void load_ui_config(UiAppState& state) {
     state.language_idx.set(std::clamp(cfg.language_idx, 0, 8));
     ktm::i18n::set_language(static_cast<ktm::i18n::Language>(state.language_idx.get()));
 
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 11; ++i) {
         bool vis = true;
         for (const auto& hidden : cfg.hidden_nav_pages) {
             if (hidden == kDefaultPageIds[i]) {
@@ -1493,7 +1516,7 @@ void save_ui_config(UiAppState& state) {
     cfg.default_page = kDefaultPageIds[def_idx];
     cfg.nav_pane_open = state.nav_pane_open;
     cfg.hidden_nav_pages.clear();
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 11; ++i) {
         if (!state.nav_page_visible[i].get()) {
             cfg.hidden_nav_pages.emplace_back(kDefaultPageIds[i]);
         }

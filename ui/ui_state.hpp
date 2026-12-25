@@ -203,10 +203,11 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<int> language_idx{0};     // 0=跟随系统, 1..8 具体语言
     std::function<void()> rebuild_ui;     // 语言切换后重建整个界面（由 main 注入）
     ktui::State<int> default_page_idx{0};
-    std::array<ktui::State<bool>, 9> nav_page_visible{
+    std::array<ktui::State<bool>, 11> nav_page_visible{
         ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true},
         ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true},
-        ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true}
+        ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true},
+        ktui::State<bool>{true}, ktui::State<bool>{true}
     };
     ktui::State<uint64_t> nav_menu_rev{0};
     ktui::State<bool> wsl_nav_visible{false};
@@ -554,6 +555,7 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid);
 
 int visible_nav_page_count(const UiAppState& state) noexcept;
 int first_visible_nav_page_idx(const UiAppState& state) noexcept;
+void set_nav_item_visibility(UiAppState& state, int idx, bool on);
 
 // Page builders
 ktui::WidgetPtr build_processes_page(UiAppState& state);

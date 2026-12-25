@@ -1,5 +1,6 @@
 #include "ui_state.hpp"
 #include "win32_tray.hpp"
+#include "context_menu_kit.hpp"
 
 #include "ktm/config.hpp"
 #include "ktm/platform_hooks.hpp"
@@ -819,46 +820,55 @@ int main(int argc, char** argv) {
         return items;
     };
 
-    auto build_root_content = [st, is_admin, build_nav_menu_items]() -> ktui::WidgetPtr {
-        const std::string native_taskmgr_path = ktm::platform::native_task_manager_icon_path();
-        ktm::RgbaImagePtr native_taskmgr_icon = st->engine.icon_cache().get_icon_for_path(native_taskmgr_path, false);
-
-        auto native_taskmgr_item = ktui::NavigationViewItem(
-            "__native_taskmgr__", KTMT("Native Task Manager"), ktui::NavigationIcon::None)
-            .selects_on_invoked(false)
-            .on_click([]() {
-                auto res = ktm::SystemController::open_native_task_manager();
-                if (!res.ok()) {
-                    ktm::ui::notify_status(KTMT("Open native Task Manager"), res);
-                }
-            });
-        if (native_taskmgr_icon && native_taskmgr_icon->valid()) {
-            native_taskmgr_item.icon_painter([native_taskmgr_icon](ktui::PaintContext& ctx, ktui::Rect r, ktui::Color) {
-                if (native_taskmgr_icon && native_taskmgr_icon->valid()) {
-                    const float dim = std::min(r.width(), r.height());
-                    const float x = r.min_x + (r.width() - dim) * 0.5f;
-                    const float y = r.min_y + (r.height() - dim) * 0.5f;
-                    ctx.draw_direct_image(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(native_taskmgr_icon.get())),
-                                          ktui::Rect::from_xywh(x, y, dim, dim),
-                                          native_taskmgr_icon->width, native_taskmgr_icon->height,
-                                          native_taskmgr_icon->pixels.data());
-                }
-            });
-        } else {
-            native_taskmgr_item.icon_painter(make_svg_icon_painter(kSvgIconPerformance));
-        }
-
-        ktui::WidgetPtr nav = ktui::NavigationView()
-            .menu_items(build_nav_menu_items(st))
-            .footer_items({
+    auto build_nav_footer_items = [](ktm::ui::UiAppState* s) -> std::vector<ktui::NavigationViewItem> {
+        std::vector<ktui::NavigationViewItem> items;
+        if (!s || s->nav_page_visible[9].get()) {
+            items.push_back(
                 ktui::NavigationViewItem("__run_new_task__", KTMT("Run new task"), ktui::NavigationIcon::None)
                     .icon_painter(make_svg_icon_painter(kSvgIconRunNewTask))
                     .selects_on_invoked(false)
-                    .on_click([st]() {
-                        ktm::ui::show_run_new_task_dialog(*st);
-                    }),
-                std::move(native_taskmgr_item)
-            })
+                    .on_click([s]() {
+                        if (s) ktm::ui::show_run_new_task_dialog(*s);
+                    })
+            );
+        }
+        if (!s || s->nav_page_visible[10].get()) {
+            const std::string native_taskmgr_path = ktm::platform::native_task_manager_icon_path();
+            ktm::RgbaImagePtr native_taskmgr_icon = s->engine.icon_cache().get_icon_for_path(native_taskmgr_path, false);
+
+            auto native_taskmgr_item = ktui::NavigationViewItem(
+                "__native_taskmgr__", KTMT("Native Task Manager"), ktui::NavigationIcon::None)
+                .selects_on_invoked(false)
+                .on_click([]() {
+                    auto res = ktm::SystemController::open_native_task_manager();
+                    if (!res.ok()) {
+                        ktm::ui::notify_status(KTMT("Open native Task Manager"), res);
+                    }
+                });
+            if (native_taskmgr_icon && native_taskmgr_icon->valid()) {
+                native_taskmgr_item.icon_painter([native_taskmgr_icon](ktui::PaintContext& ctx, ktui::Rect r, ktui::Color) {
+                    if (native_taskmgr_icon && native_taskmgr_icon->valid()) {
+                        const float dim = std::min(r.width(), r.height());
+                        const float x = r.min_x + (r.width() - dim) * 0.5f;
+                        const float y = r.min_y + (r.height() - dim) * 0.5f;
+                        ctx.draw_direct_image(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(native_taskmgr_icon.get())),
+                                              ktui::Rect::from_xywh(x, y, dim, dim),
+                                              native_taskmgr_icon->width, native_taskmgr_icon->height,
+                                              native_taskmgr_icon->pixels.data());
+                    }
+                });
+            } else {
+                native_taskmgr_item.icon_painter(make_svg_icon_painter(kSvgIconPerformance));
+            }
+            items.push_back(std::move(native_taskmgr_item));
+        }
+        return items;
+    };
+
+    auto build_root_content = [st, is_admin, build_nav_menu_items, build_nav_footer_items]() -> ktui::WidgetPtr {
+        ktui::WidgetPtr nav = ktui::NavigationView()
+            .menu_items(build_nav_menu_items(st))
+            .footer_items(build_nav_footer_items(st))
             .selected_id(st->nav_selected.get())
             // .pane_title("")
             .pane_display_mode(ktui::NavigationPaneDisplayMode::Left)
@@ -895,8 +905,9 @@ int main(int argc, char** argv) {
             .bind(st->monitored_procs_rev, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, uint64_t) {
                 nv.set_menu_items(build_nav_menu_items(st));
             })
-            .bind(st->nav_menu_rev, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, uint64_t) {
+            .bind(st->nav_menu_rev, [st, build_nav_menu_items, build_nav_footer_items](ktui::RenderNavigationView& nv, uint64_t) {
                 nv.set_menu_items(build_nav_menu_items(st));
+                nv.set_footer_items(build_nav_footer_items(st));
             })
             .bind(st->wsl_nav_visible, [st, build_nav_menu_items](ktui::RenderNavigationView& nv, bool vis) {
                 nv.set_menu_items(build_nav_menu_items(st));
@@ -989,7 +1000,40 @@ int main(int argc, char** argv) {
                 })
                 .bind_two_way(st->update_banner_open)
         );
-        root_children.push_back(ktui::Expanded { std::move(nav) });
+        ktui::WidgetPtr nav_widget = nav;
+        auto nav_ctx = std::make_shared<ktm::ui::PositionContextMenuArea>(nav_widget);
+        nav_ctx->items_builder([st, nav_widget](ktui::PointF local_pos) -> std::vector<ktui::MenuFlyoutItem> {
+            std::vector<ktui::MenuFlyoutItem> items;
+            auto rn = nav_widget->render_node();
+            if (!rn) return items;
+            auto* nav_view = static_cast<ktui::RenderNavigationView*>(rn.get());
+            if (!nav_view->is_sidebar_blank_point(local_pos)) return items;
+
+            static constexpr const char* kLabels[11] = {
+                "Processes", "Performance", "App history", "Startup apps", "Users",
+                "Details", "Services", "Connections", "File lock inspector",
+                "Run new task", "Native Task Manager"
+            };
+            items.reserve(11);
+            const int vis_count = ktm::ui::visible_nav_page_count(*st);
+            for (int i = 0; i < 11; ++i) {
+                const bool vis = st->nav_page_visible[i].get();
+                const bool disable_last = (i < 9 && vis && vis_count <= 1);
+                items.push_back(
+                    ktui::MenuFlyoutItem(KTMT(kLabels[i]))
+                        .is_checkable(true)
+                        .checked(vis)
+                        .disabled(disable_last)
+                        .keep_open_on_click(true)
+                        .on_toggle([st, i](bool on) {
+                            ktm::ui::set_nav_item_visibility(*st, i, on);
+                        })
+                );
+            }
+            return items;
+        });
+        ktui::WidgetPtr nav_with_ctx = nav_ctx;
+        root_children.push_back(ktui::Expanded { std::move(nav_with_ctx) });
 
         return ktui::VStack(std::move(root_children))
             .spacing(0.0f)
