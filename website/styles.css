@@ -116,9 +116,8 @@ a:hover {
 .nebula {
   position: absolute;
   border-radius: 50%;
-  filter: blur(130px);
+  filter: blur(120px);
   opacity: 0.28;
-  animation: nebula-drift 18s ease-in-out infinite alternate;
 }
 
 [data-theme="light"] .nebula {

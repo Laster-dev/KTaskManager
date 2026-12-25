@@ -645,41 +645,192 @@ MockWorld& world() {
     return w;
 }
 
-// Programmatic crisp 16x16 RGBA icons (app tile & UAC shield)
-RgbaImagePtr make_solid_icon(uint8_t r, uint8_t g, uint8_t b, bool shield) {
-    auto img = std::make_shared<RgbaImage>();
-    img->width = 16;
-    img->height = 16;
-    img->pixels.assign(16 * 16 * 4, 0);
-    for (int y = 0; y < 16; ++y) {
-        for (int x = 0; x < 16; ++x) {
-            bool inside = false;
-            uint8_t pr = r, pg = g, pb = b, pa = 255;
-            if (shield) {
-                // Classic 4-quadrant Windows UAC shield
-                if (y >= 2 && y <= 13) {
-                    int half_w = (y <= 8) ? 5 : std::max(1, 5 - (y - 8));
-                    if (std::abs(x - 7) <= half_w || std::abs(x - 8) <= half_w) {
-                        inside = true;
-                        bool left = x < 8;
-                        bool top = y < 8;
-                        if ((left && top) || (!left && !top)) { pr = 245; pg = 196; pb = 48; }
-                        else { pr = 36; pg = 138; pb = 235; }
-                    }
-                }
-            } else {
-                inside = (x >= 2 && x <= 13 && y >= 2 && y <= 13);
-            }
-            if (inside) {
-                size_t idx = static_cast<size_t>((y * 16 + x) * 4);
-                img->pixels[idx + 0] = pr;
-                img->pixels[idx + 1] = pg;
-                img->pixels[idx + 2] = pb;
-                img->pixels[idx + 3] = pa;
+// Crisp 2x-supersampled procedural RGBA icons (cached once at startup, zero per-frame allocations)
+struct Canvas2x {
+    static constexpr int kSz = 16;
+    static constexpr int kHi = 32;
+    std::array<uint8_t, kHi * kHi * 4> buf{};
+
+    void blend_px(int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        if (x < 0 || x >= kHi || y < 0 || y >= kHi || a == 0) return;
+        const size_t i = static_cast<size_t>((y * kHi + x) * 4);
+        const float sa = a / 255.0f;
+        const float da = buf[i + 3] / 255.0f;
+        const float oa = sa + da * (1.0f - sa);
+        if (oa <= 1e-5f) return;
+        buf[i + 0] = static_cast<uint8_t>(std::clamp((r * sa + buf[i + 0] * da * (1.0f - sa)) / oa, 0.0f, 255.0f));
+        buf[i + 1] = static_cast<uint8_t>(std::clamp((g * sa + buf[i + 1] * da * (1.0f - sa)) / oa, 0.0f, 255.0f));
+        buf[i + 2] = static_cast<uint8_t>(std::clamp((b * sa + buf[i + 2] * da * (1.0f - sa)) / oa, 0.0f, 255.0f));
+        buf[i + 3] = static_cast<uint8_t>(std::clamp(oa * 255.0f, 0.0f, 255.0f));
+    }
+
+    void fill_rrect(float x0, float y0, float x1, float y1, float rad, uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+        for (int y = 0; y < kHi; ++y) {
+            for (int x = 0; x < kHi; ++x) {
+                float px = x + 0.5f, py = y + 0.5f;
+                float cx = std::clamp(px, x0 + rad, x1 - rad);
+                float cy = std::clamp(py, y0 + rad, y1 - rad);
+                float d = std::hypot(px - cx, py - cy);
+                if (d <= rad) blend_px(x, y, r, g, b, a);
             }
         }
     }
-    return img;
+
+    void fill_circle(float cx, float cy, float rad, uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+        for (int y = 0; y < kHi; ++y) {
+            for (int x = 0; x < kHi; ++x) {
+                float d = std::hypot((x + 0.5f) - cx, (y + 0.5f) - cy);
+                if (d <= rad) blend_px(x, y, r, g, b, a);
+            }
+        }
+    }
+
+    void draw_seg(float x0, float y0, float x1, float y1, float thick, uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+        const float dx = x1 - x0, dy = y1 - y0;
+        const float len2 = dx * dx + dy * dy;
+        const float hr = thick * 0.5f;
+        for (int y = 0; y < kHi; ++y) {
+            for (int x = 0; x < kHi; ++x) {
+                float px = x + 0.5f, py = y + 0.5f;
+                float t = (len2 > 1e-4f) ? std::clamp(((px - x0) * dx + (py - y0) * dy) / len2, 0.0f, 1.0f) : 0.0f;
+                float d = std::hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+                if (d <= hr) blend_px(x, y, r, g, b, a);
+            }
+        }
+    }
+
+    RgbaImagePtr finish() const {
+        auto img = std::make_shared<RgbaImage>();
+        img->width = kSz;
+        img->height = kSz;
+        img->pixels.resize(kSz * kSz * 4, 0);
+        for (int y = 0; y < kSz; ++y) {
+            for (int x = 0; x < kSz; ++x) {
+                uint32_t sr = 0, sg = 0, sb = 0, sa = 0;
+                for (int dy = 0; dy < 2; ++dy) {
+                    for (int dx = 0; dx < 2; ++dx) {
+                        size_t si = static_cast<size_t>(((y * 2 + dy) * kHi + (x * 2 + dx)) * 4);
+                        uint32_t a = buf[si + 3];
+                        sr += buf[si + 0] * a;
+                        sg += buf[si + 1] * a;
+                        sb += buf[si + 2] * a;
+                        sa += a;
+                    }
+                }
+                size_t di = static_cast<size_t>((y * kSz + x) * 4);
+                uint32_t out_a = sa / 4;
+                img->pixels[di + 3] = static_cast<uint8_t>(out_a);
+                if (sa > 0) {
+                    img->pixels[di + 0] = static_cast<uint8_t>(sr / sa);
+                    img->pixels[di + 1] = static_cast<uint8_t>(sg / sa);
+                    img->pixels[di + 2] = static_cast<uint8_t>(sb / sa);
+                }
+            }
+        }
+        return img;
+    }
+};
+
+RgbaImagePtr make_icon_ktaskmgr() {
+    Canvas2x c;
+    c.fill_rrect(2, 3, 30, 29, 6, 18, 46, 82);
+    c.fill_rrect(4, 5, 28, 27, 4, 24, 68, 122);
+    c.draw_seg(6, 19, 11, 19, 2.6f, 96, 218, 255);
+    c.draw_seg(11, 19, 14, 10, 2.6f, 96, 218, 255);
+    c.draw_seg(14, 10, 18, 22, 2.6f, 96, 218, 255);
+    c.draw_seg(18, 22, 21, 15, 2.6f, 96, 218, 255);
+    c.draw_seg(21, 15, 26, 15, 2.6f, 96, 218, 255);
+    return c.finish();
+}
+
+RgbaImagePtr make_icon_chrome() {
+    Canvas2x c;
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            float dx = (x + 0.5f) - 16.0f, dy = (y + 0.5f) - 16.0f;
+            float d = std::hypot(dx, dy);
+            if (d <= 13.5f && d >= 6.2f) {
+                float ang = std::atan2(dy, dx);
+                if (ang > -2.6f && ang < -0.5f) c.blend_px(x, y, 234, 67, 53, 255);       // Red
+                else if (ang >= -0.5f && ang < 1.6f) c.blend_px(x, y, 251, 188, 5, 255); // Yellow
+                else c.blend_px(x, y, 52, 168, 83, 255);                                  // Green
+            }
+        }
+    }
+    c.fill_circle(16, 16, 6.2f, 255, 255, 255);
+    c.fill_circle(16, 16, 4.6f, 66, 133, 244);
+    return c.finish();
+}
+
+RgbaImagePtr make_icon_edge() {
+    Canvas2x c;
+    c.fill_circle(16, 16, 13.5f, 12, 118, 206);
+    c.fill_circle(19, 12, 9.5f, 40, 206, 182);
+    c.fill_circle(15, 19, 6.2f, 16, 86, 178);
+    c.fill_circle(17, 17, 4.2f, 24, 24, 30, 210);
+    return c.finish();
+}
+
+RgbaImagePtr make_icon_vscode() {
+    Canvas2x c;
+    c.fill_rrect(2, 2, 30, 30, 6, 18, 30, 48);
+    c.draw_seg(8, 10, 23, 24, 4.0f, 0, 122, 204);
+    c.draw_seg(8, 22, 23, 8, 4.0f, 36, 168, 245);
+    c.draw_seg(23, 7, 23, 25, 4.5f, 0, 152, 236);
+    return c.finish();
+}
+
+RgbaImagePtr make_icon_explorer() {
+    Canvas2x c;
+    c.fill_rrect(3, 6, 15, 13, 2.5f, 218, 162, 36);
+    c.fill_rrect(3, 9, 29, 26, 3.0f, 246, 196, 62);
+    c.fill_rrect(3, 13, 29, 26, 3.0f, 252, 214, 92);
+    c.fill_rrect(10, 21, 22, 26, 1.5f, 42, 138, 228);
+    return c.finish();
+}
+
+RgbaImagePtr make_icon_wechat() {
+    Canvas2x c;
+    c.fill_rrect(2, 2, 30, 30, 7, 7, 193, 96);
+    c.fill_circle(13, 14, 6.5f, 255, 255, 255);
+    c.fill_circle(20, 19, 5.2f, 230, 252, 238);
+    c.fill_circle(11, 13, 1.2f, 7, 193, 96);
+    c.fill_circle(15, 13, 1.2f, 7, 193, 96);
+    return c.finish();
+}
+
+RgbaImagePtr make_icon_antigravity() {
+    Canvas2x c;
+    c.fill_rrect(2, 2, 30, 30, 7, 46, 36, 94);
+    c.draw_seg(9, 24, 16, 7, 3.6f, 128, 178, 255);
+    c.draw_seg(16, 7, 23, 24, 3.6f, 192, 132, 252);
+    c.draw_seg(11.5f, 18.5f, 20.5f, 18.5f, 2.6f, 165, 165, 255);
+    return c.finish();
+}
+
+RgbaImagePtr make_icon_window_generic(uint8_t bar_r, uint8_t bar_g, uint8_t bar_b) {
+    Canvas2x c;
+    c.fill_rrect(3, 4, 29, 28, 3.5f, 215, 222, 235);
+    c.fill_rrect(5, 10, 27, 26, 2.0f, 44, 48, 60);
+    c.fill_rrect(3, 4, 29, 10, 3.0f, bar_r, bar_g, bar_b);
+    return c.finish();
+}
+
+RgbaImagePtr make_icon_uac_shield() {
+    Canvas2x c;
+    for (int y = 3; y <= 28; ++y) {
+        float hw = (y <= 16) ? 10.5f : std::max(1.0f, 10.5f * (29.0f - y) / 13.0f);
+        for (int x = 0; x < 32; ++x) {
+            float dx = std::abs((x + 0.5f) - 16.0f);
+            if (dx <= hw) {
+                bool left = (x < 16), top = (y < 16);
+                if (dx >= hw - 1.6f || y <= 4) c.blend_px(x, y, 220, 230, 245, 255);
+                else if ((left && top) || (!left && !top)) c.blend_px(x, y, 248, 202, 48, 255);
+                else c.blend_px(x, y, 36, 138, 238, 255);
+            }
+        }
+    }
+    return c.finish();
 }
 
 } // namespace
@@ -692,6 +843,8 @@ AppConfig AppConfig::load(const std::string&) {
     cfg.theme_mode = 2;
     cfg.backdrop_idx = 3; // None in browser canvas
     cfg.hardware_acceleration = false;
+    cfg.pointer_reveal_enabled = false; // Avoid full-surface CPU rasterization on mouse move in WASM
+    cfg.animation_mode = 2;             // Disabled in CPU Canvas WASM for instant responsiveness
     cfg.highlight_unsigned_processes = true;
     return cfg;
 }
@@ -699,20 +852,32 @@ bool AppConfig::save(const AppConfig&, const std::string&) { return true; }
 
 // ==================== IconCache ====================
 struct IconCache::Impl {
-    RgbaImagePtr app_icon = make_solid_icon(86, 156, 214, false);
-    RgbaImagePtr svc_icon = make_solid_icon(140, 148, 165, false);
-    RgbaImagePtr uac_icon = make_solid_icon(0, 120, 212, true);
+    RgbaImagePtr app_icon       = make_icon_window_generic(74, 144, 226);
+    RgbaImagePtr svc_icon       = make_icon_window_generic(120, 130, 150);
+    RgbaImagePtr uac_icon       = make_icon_uac_shield();
+    RgbaImagePtr ktaskmgr_icon  = make_icon_ktaskmgr();
+    RgbaImagePtr chrome_icon    = make_icon_chrome();
+    RgbaImagePtr edge_icon      = make_icon_edge();
+    RgbaImagePtr vscode_icon    = make_icon_vscode();
+    RgbaImagePtr explorer_icon  = make_icon_explorer();
+    RgbaImagePtr wechat_icon    = make_icon_wechat();
+    RgbaImagePtr antigrav_icon  = make_icon_antigravity();
+    RgbaImagePtr unsigned_icon  = make_icon_window_generic(220, 168, 42);
+    RgbaImagePtr forged_icon    = make_icon_window_generic(220, 68, 68);
 };
 IconCache::IconCache() : impl_(std::make_unique<Impl>()) {}
 IconCache::~IconCache() = default;
 RgbaImagePtr IconCache::get_icon_for_path(const std::string& p, bool) {
-    if (p.find("chrome") != std::string::npos) return make_solid_icon(66, 133, 244, false);
-    if (p.find("Code") != std::string::npos) return make_solid_icon(0, 122, 204, false);
-    if (p.find("WeChat") != std::string::npos) return make_solid_icon(7, 193, 96, false);
-    if (p.find("Antigravity") != std::string::npos) return make_solid_icon(147, 83, 211, false);
-    if (p.find("KTaskManager") != std::string::npos) return make_solid_icon(56, 189, 248, false);
-    if (p.find("msedge") != std::string::npos) return make_solid_icon(14, 165, 233, false);
-    if (p.find("explorer") != std::string::npos) return make_solid_icon(245, 190, 65, false);
+    if (p.find("KTaskManager") != std::string::npos || p.find("Taskmgr") != std::string::npos) return impl_->ktaskmgr_icon;
+    if (p.find("chrome") != std::string::npos) return impl_->chrome_icon;
+    if (p.find("msedge") != std::string::npos) return impl_->edge_icon;
+    if (p.find("Code") != std::string::npos) return impl_->vscode_icon;
+    if (p.find("explorer") != std::string::npos) return impl_->explorer_icon;
+    if (p.find("WeChat") != std::string::npos) return impl_->wechat_icon;
+    if (p.find("Antigravity") != std::string::npos) return impl_->antigrav_icon;
+    if (p.find("unsigned") != std::string::npos) return impl_->unsigned_icon;
+    if (p.find("forged") != std::string::npos) return impl_->forged_icon;
+    if (p.find("svchost") != std::string::npos || p.find("filemgmt") != std::string::npos) return impl_->svc_icon;
     return impl_->app_icon;
 }
 RgbaImagePtr IconCache::get_icon_for_path_sized(const std::string& p, int) { return get_icon_for_path(p, true); }
