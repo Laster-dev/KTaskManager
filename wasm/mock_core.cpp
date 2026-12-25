@@ -841,7 +841,7 @@ AppConfig AppConfig::load(const std::string&) {
     AppConfig cfg{};
     cfg.is_dark = true;
     cfg.theme_mode = 2;
-    cfg.backdrop_idx = 3; // None in browser canvas
+    cfg.backdrop_idx = 0; // Default dark Mica backdrop matching desktop
     cfg.hardware_acceleration = false;
     cfg.pointer_reveal_enabled = true;
     cfg.animation_mode = 1; // Keep animations enabled by default in WASM
