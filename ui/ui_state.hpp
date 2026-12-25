@@ -121,6 +121,33 @@ struct MonitoredProcessState {
     bool has_sample = false;
 };
 
+inline constexpr int kNavPageCount = 9;
+inline constexpr int kNavToggleItemCount = 11;
+inline constexpr int kNavRunNewTaskIdx = 9;
+inline constexpr int kNavNativeTaskmgrIdx = 10;
+
+struct NavVisibilitySpec {
+    const char* id;
+    const char* label; // 英文原文，兼作 KTMT() 的翻译键
+};
+
+// Single source of truth: indices [0, kNavPageCount) are pages; the rest are footer action items.
+// Used by both ui_state.cpp (config persistence / IDs) and page_tabs.cpp / main.cpp (UI labels).
+// Each `label` holds the English source string, which also serves as the lookup key for KTMT().
+inline constexpr NavVisibilitySpec kNavVisibilitySpecs[kNavToggleItemCount] = {
+    {"processes",        "Processes"},
+    {"performance",      "Performance"},
+    {"app_history",      "App history"},
+    {"startup",          "Startup apps"},
+    {"users",            "Users"},
+    {"details",          "Details"},
+    {"services",         "Services"},
+    {"connections",      "Connections"},
+    {"file_lock",        "File lock inspector"},
+    {"__run_new_task__", "Run new task"},
+    {"__native_taskmgr__", "Native Task Manager"}
+};
+
 struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktm::TaskManagerEngine engine;
     ktui::Application* app = nullptr;
@@ -203,10 +230,11 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktui::State<int> language_idx{0};     // 0=跟随系统, 1..8 具体语言
     std::function<void()> rebuild_ui;     // 语言切换后重建整个界面（由 main 注入）
     ktui::State<int> default_page_idx{0};
-    std::array<ktui::State<bool>, 9> nav_page_visible{
+    std::array<ktui::State<bool>, kNavToggleItemCount> nav_page_visible{
         ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true},
         ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true},
-        ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true}
+        ktui::State<bool>{true}, ktui::State<bool>{true}, ktui::State<bool>{true},
+        ktui::State<bool>{true}, ktui::State<bool>{true}
     };
     ktui::State<uint64_t> nav_menu_rev{0};
     ktui::State<bool> wsl_nav_visible{false};
@@ -554,6 +582,7 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid);
 
 int visible_nav_page_count(const UiAppState& state) noexcept;
 int first_visible_nav_page_idx(const UiAppState& state) noexcept;
+void set_nav_item_visibility(UiAppState& state, int idx, bool on);
 
 // Page builders
 ktui::WidgetPtr build_processes_page(UiAppState& state);
