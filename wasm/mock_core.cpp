@@ -843,8 +843,8 @@ AppConfig AppConfig::load(const std::string&) {
     cfg.theme_mode = 2;
     cfg.backdrop_idx = 3; // None in browser canvas
     cfg.hardware_acceleration = false;
-    cfg.pointer_reveal_enabled = false; // Avoid full-surface CPU rasterization on mouse move in WASM
-    cfg.animation_mode = 2;             // Disabled in CPU Canvas WASM for instant responsiveness
+    cfg.pointer_reveal_enabled = true;
+    cfg.animation_mode = 1; // Keep animations enabled by default in WASM
     cfg.highlight_unsigned_processes = true;
     return cfg;
 }

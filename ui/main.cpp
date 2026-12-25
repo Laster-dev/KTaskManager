@@ -1700,23 +1700,43 @@ int main(int argc, char** argv) {
         state->last_sample_time = std::chrono::steady_clock::now();
         state->rev.set(state->rev.get() + 1);
     }
-    // Single-threaded Emscripten periodic sampler (lightweight cadence for crisp CPU Canvas responsiveness)
+    // Single-threaded Emscripten periodic sampler (respects update_speed_idx)
     emscripten_set_interval([](void*) {
         if (!g_wasm_state) return;
         const int sp = g_wasm_state->update_speed_idx.get();
         if (sp == 3) return; // Paused
         static int tick_div = 0;
         ++tick_div;
-        const int mod = (sp == 0) ? 1 : ((sp == 2) ? 3 : 2); // 750ms base -> 0.75s / 1.5s / 2.25s
+        const int mod = (sp == 0) ? 1 : ((sp == 2) ? 4 : 2); // 500ms base -> 0.5s / 1s / 2s
         if ((tick_div % mod) != 0) return;
         const auto cur_mask = effective_mask(*g_wasm_state, g_wasm_state->nav_selected.get());
         if (auto snap = g_wasm_state->engine.sample_once(cur_mask)) {
-            g_wasm_state->last_sample_time = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            const float measured = std::chrono::duration<float>(now - g_wasm_state->last_sample_time).count();
+            if (measured > 0.05f && measured < 10.0f) {
+                g_wasm_state->last_sample_period = measured;
+            }
+            g_wasm_state->last_sample_time = now;
             g_wasm_state->snapshot = snap;
-            g_wasm_state->chart_scroll_phase.set(0.0f);
+            g_wasm_state->chart_scroll_phase.set(1.0f);
             g_wasm_state->rev.set(g_wasm_state->rev.get() + 1);
         }
-    }, 750, nullptr);
+    }, 500, nullptr);
+    // Smooth performance chart scroll animation when on Performance page
+    emscripten_set_interval([](void*) {
+        if (!g_wasm_state || !g_wasm_on_perf || !g_wasm_on_perf->load(std::memory_order_relaxed)) return;
+        if (!ktui::MotionSettings::animations_enabled()) return;
+        const int sp = g_wasm_state->update_speed_idx.get();
+        if (sp == 3) return;
+        const float interval = (sp == 0) ? 0.5f : ((sp == 2) ? 2.0f : 1.0f);
+        const float slide = std::clamp(g_wasm_state->last_sample_period, interval * 0.5f, interval * 2.0f);
+        const float elapsed = std::chrono::duration<float>(
+            std::chrono::steady_clock::now() - g_wasm_state->last_sample_time).count();
+        const float lead = 1.0f - std::clamp(elapsed / slide, 0.0f, 1.0f);
+        if (std::abs(g_wasm_state->chart_scroll_phase.get() - lead) > 1e-4f) {
+            g_wasm_state->chart_scroll_phase.set(lead);
+        }
+    }, 33, nullptr);
 #endif
     return app.run();
 #endif
