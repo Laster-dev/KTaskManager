@@ -822,7 +822,7 @@ int main(int argc, char** argv) {
 
     auto build_nav_footer_items = [](ktm::ui::UiAppState* s) -> std::vector<ktui::NavigationViewItem> {
         std::vector<ktui::NavigationViewItem> items;
-        if (!s || s->nav_page_visible[9].get()) {
+        if (!s || s->nav_page_visible[ktm::ui::kNavRunNewTaskIdx].get()) {
             items.push_back(
                 ktui::NavigationViewItem("__run_new_task__", KTMT("Run new task"), ktui::NavigationIcon::None)
                     .icon_painter(make_svg_icon_painter(kSvgIconRunNewTask))
@@ -832,7 +832,7 @@ int main(int argc, char** argv) {
                     })
             );
         }
-        if (!s || s->nav_page_visible[10].get()) {
+        if (!s || s->nav_page_visible[ktm::ui::kNavNativeTaskmgrIdx].get()) {
             const std::string native_taskmgr_path = ktm::platform::native_task_manager_icon_path();
             ktm::RgbaImagePtr native_taskmgr_icon = s->engine.icon_cache().get_icon_for_path(native_taskmgr_path, false);
 
@@ -913,12 +913,8 @@ int main(int argc, char** argv) {
                 nv.set_menu_items(build_nav_menu_items(st));
                 const std::string cur = st->nav_selected.get();
                 if (!vis && (cur == "wsl" || cur.rfind("wsl:", 0) == 0)) {
-                    static constexpr const char* kFallbackIds[] = {
-                        "processes", "performance", "app_history", "startup",
-                        "users", "details", "services", "connections", "file_lock"
-                    };
                     const int idx = ktm::ui::first_visible_nav_page_idx(*st);
-                    const std::string fallback = kFallbackIds[idx];
+                    const std::string fallback = ktm::ui::kNavVisibilitySpecs[idx].id;
                     st->nav_selected.set(fallback);
                     nv.set_selected_id(fallback);
                 }
@@ -936,12 +932,8 @@ int main(int argc, char** argv) {
                         }
                     }
                     if (!still_running) {
-                        static constexpr const char* kFallbackIds[] = {
-                            "processes", "performance", "app_history", "startup",
-                            "users", "details", "services", "connections", "file_lock"
-                        };
                         const int idx = ktm::ui::first_visible_nav_page_idx(*st);
-                        const std::string fallback = kFallbackIds[idx];
+                        const std::string fallback = ktm::ui::kNavVisibilitySpecs[idx].id;
                         st->nav_selected.set(fallback);
                         nv.set_selected_id(fallback);
                     }
@@ -1009,18 +1001,13 @@ int main(int argc, char** argv) {
             auto* nav_view = static_cast<ktui::RenderNavigationView*>(rn.get());
             if (!nav_view->is_sidebar_blank_point(local_pos)) return items;
 
-            static constexpr const char* kLabels[11] = {
-                "Processes", "Performance", "App history", "Startup apps", "Users",
-                "Details", "Services", "Connections", "File lock inspector",
-                "Run new task", "Native Task Manager"
-            };
-            items.reserve(11);
+            items.reserve(ktm::ui::kNavToggleItemCount);
             const int vis_count = ktm::ui::visible_nav_page_count(*st);
-            for (int i = 0; i < 11; ++i) {
+            for (int i = 0; i < ktm::ui::kNavToggleItemCount; ++i) {
                 const bool vis = st->nav_page_visible[i].get();
-                const bool disable_last = (i < 9 && vis && vis_count <= 1);
+                const bool disable_last = (i < ktm::ui::kNavPageCount && vis && vis_count <= 1);
                 items.push_back(
-                    ktui::MenuFlyoutItem(KTMT(kLabels[i]))
+                    ktui::MenuFlyoutItem(KTMT(ktm::ui::kNavVisibilitySpecs[i].label_key))
                         .is_checkable(true)
                         .checked(vis)
                         .disabled(disable_last)

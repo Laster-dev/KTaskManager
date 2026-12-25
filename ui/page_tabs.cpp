@@ -1806,26 +1806,13 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
             },
             state.default_page_idx, nullptr));
         {
-            static constexpr const char* kNavPageLabels[11] = {
-                "Processes",
-                "Performance",
-                "App history",
-                "Startup apps",
-                "Users",
-                "Details",
-                "Services",
-                "Connections",
-                "File lock inspector",
-                "Run new task",
-                "Native Task Manager"
-            };
             std::vector<ktui::WidgetPtr> nav_items;
-            nav_items.reserve(11);
-            for (int i = 0; i < 11; ++i) {
-                const bool is_page_item = (i < 9);
+            nav_items.reserve(kNavToggleItemCount);
+            for (int i = 0; i < kNavToggleItemCount; ++i) {
+                const bool is_page_item = (i < kNavPageCount);
                 const bool is_last_visible = is_page_item && state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
                 nav_items.push_back(
-                    ktui::SettingsCard(KTMT(kNavPageLabels[i]))
+                    ktui::SettingsCard(KTMT(kNavVisibilitySpecs[i].label_key))
                         .child(
                             ktui::ToggleSwitch()
                                 .checked(state.nav_page_visible[i].get())

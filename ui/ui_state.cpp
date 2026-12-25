@@ -1115,24 +1115,6 @@ void show_file_lock_inspector_flow(UiAppState& state) {
     state.nav_selected.set("file_lock");
 }
 
-namespace {
-
-constexpr const char* kDefaultPageIds[] = {
-    "processes",
-    "performance",
-    "app_history",
-    "startup",
-    "users",
-    "details",
-    "services",
-    "connections",
-    "file_lock",
-    "__run_new_task__",
-    "__native_taskmgr__"
-};
-
-} // namespace
-
 void apply_update_speed(UiAppState& state, int speed_idx) {
     const int idx = std::clamp(speed_idx, 0, 3);
     static constexpr ktm::UpdateSpeed kSpeeds[] = {
@@ -1336,22 +1318,22 @@ void apply_menu_scale(UiAppState& state, int idx) noexcept {
 
 int visible_nav_page_count(const UiAppState& state) noexcept {
     int count = 0;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < kNavPageCount; ++i) {
         if (state.nav_page_visible[i].get()) ++count;
     }
     return count;
 }
 
 int first_visible_nav_page_idx(const UiAppState& state) noexcept {
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < kNavPageCount; ++i) {
         if (state.nav_page_visible[i].get()) return i;
     }
     return 0;
 }
 
 void set_nav_item_visibility(UiAppState& state, int idx, bool on) {
-    if (idx < 0 || idx >= 11) return;
-    const bool is_page_item = (idx < 9);
+    if (idx < 0 || idx >= kNavToggleItemCount) return;
+    const bool is_page_item = (idx < kNavPageCount);
     state.nav_page_visible[idx].set(on);
     if (is_page_item && !on) {
         if (visible_nav_page_count(state) == 0) {
@@ -1362,8 +1344,8 @@ void set_nav_item_visibility(UiAppState& state, int idx, bool on) {
         if (state.default_page_idx.get() == idx) {
             state.default_page_idx.set(fallback_idx);
         }
-        if (state.last_real_nav_id == kDefaultPageIds[idx]) {
-            state.last_real_nav_id = kDefaultPageIds[fallback_idx];
+        if (state.last_real_nav_id == kNavVisibilitySpecs[idx].id) {
+            state.last_real_nav_id = kNavVisibilitySpecs[fallback_idx].id;
         }
     }
     state.nav_menu_rev.set(state.nav_menu_rev.get() + 1);
@@ -1384,10 +1366,10 @@ void load_ui_config(UiAppState& state) {
     state.language_idx.set(std::clamp(cfg.language_idx, 0, 8));
     ktm::i18n::set_language(static_cast<ktm::i18n::Language>(state.language_idx.get()));
 
-    for (int i = 0; i < 11; ++i) {
+    for (int i = 0; i < kNavToggleItemCount; ++i) {
         bool vis = true;
         for (const auto& hidden : cfg.hidden_nav_pages) {
-            if (hidden == kDefaultPageIds[i]) {
+            if (hidden == kNavVisibilitySpecs[i].id) {
                 vis = false;
                 break;
             }
@@ -1399,8 +1381,8 @@ void load_ui_config(UiAppState& state) {
     }
 
     int def_idx = 0;
-    for (int i = 0; i < 9; ++i) {
-        if (cfg.default_page == kDefaultPageIds[i]) {
+    for (int i = 0; i < kNavPageCount; ++i) {
+        if (cfg.default_page == kNavVisibilitySpecs[i].id) {
             def_idx = i;
             break;
         }
@@ -1409,8 +1391,8 @@ void load_ui_config(UiAppState& state) {
         def_idx = first_visible_nav_page_idx(state);
     }
     state.default_page_idx.set(def_idx);
-    state.nav_selected.set(kDefaultPageIds[def_idx]);
-    state.last_real_nav_id = kDefaultPageIds[def_idx];
+    state.nav_selected.set(kNavVisibilitySpecs[def_idx].id);
+    state.last_real_nav_id = kNavVisibilitySpecs[def_idx].id;
     state.nav_pane_open = cfg.nav_pane_open;
 
     state.always_on_top.set(cfg.always_on_top);
@@ -1513,12 +1495,12 @@ void save_ui_config(UiAppState& state) {
     cfg.language_idx = std::clamp(state.language_idx.get(), 0, 8);
 
     const int def_idx = std::clamp(state.default_page_idx.get(), 0, 8);
-    cfg.default_page = kDefaultPageIds[def_idx];
+    cfg.default_page = kNavVisibilitySpecs[def_idx].id;
     cfg.nav_pane_open = state.nav_pane_open;
     cfg.hidden_nav_pages.clear();
-    for (int i = 0; i < 11; ++i) {
+    for (int i = 0; i < kNavToggleItemCount; ++i) {
         if (!state.nav_page_visible[i].get()) {
-            cfg.hidden_nav_pages.emplace_back(kDefaultPageIds[i]);
+            cfg.hidden_nav_pages.emplace_back(kNavVisibilitySpecs[i].id);
         }
     }
 
