@@ -621,7 +621,16 @@ void populate_etw_grid(const UiAppState& state,
             } else {
                 const std::string& sa = a.cells[static_cast<size_t>(sort_col)];
                 const std::string& sb = b.cells[static_cast<size_t>(sort_col)];
-                const int cmp = _stricmp(sa.c_str(), sb.c_str());
+                int cmp = 0;
+                const size_t n = std::min(sa.size(), sb.size());
+                for (size_t i = 0; i < n; ++i) {
+                    unsigned char ca = static_cast<unsigned char>(sa[i]);
+                    unsigned char cb = static_cast<unsigned char>(sb[i]);
+                    if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+                    if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+                    if (ca != cb) { cmp = (ca < cb) ? -1 : 1; break; }
+                }
+                if (cmp == 0 && sa.size() != sb.size()) cmp = (sa.size() < sb.size()) ? -1 : 1;
                 if (cmp != 0) return asc ? (cmp < 0) : (cmp > 0);
             }
             return a.id < b.id;

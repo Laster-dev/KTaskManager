@@ -22,6 +22,7 @@ namespace ktm::ui {
 namespace {
 
 void chart_diag(const char* fmt, ...) {
+#if defined(_WIN32)
     static FILE* fp = []() -> FILE* {
         if (!GetEnvironmentVariableA("KTM_CHART_DIAG", nullptr, 0)) return nullptr;
         char path[MAX_PATH];
@@ -37,6 +38,9 @@ void chart_diag(const char* fmt, ...) {
     vfprintf(fp, fmt, ap);
     va_end(ap);
     fflush(fp);
+#else
+    (void)fmt;
+#endif
 }
 #define CHART_DIAG(...) chart_diag(__VA_ARGS__)
 
