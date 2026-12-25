@@ -12,8 +12,12 @@
       "hero.title1": "极致轻快的原生",
       "hero.title2": "Fluent 2 任务管理器",
       "hero.desc": "零外部运行时依赖、约 2.8 MB 单文件便携版。100% 对齐 Windows 原生系统指标，融合 Mica / Acrylic 视觉层次与 144Hz 丝滑渲染，内置单进程 ETW 监控、数字签名深度校验、文件锁检查器、WSL 进程监控与 AI MCP Server。",
-      "hero.download": "下载 Windows x64",
-      "hero.releases": "全部版本与更新日志",
+      "hero.download": "直接下载 Windows x64",
+      "hero.trywasm": "在线体验 (WASM)",
+      "hero.releases": "全部版本",
+      "route.probing": "正在自动检测最快下载线路...",
+      "route.auto": "自动",
+      "route.direct": "直连",
       "metric.size": "单文件零依赖",
       "metric.fps": "硬件加速 / CPU 回退",
       "metric.parity": "原生指标对齐",
@@ -109,8 +113,12 @@
       "hero.title1": "Blazing-Fast Native",
       "hero.title2": "Fluent 2 Task Manager",
       "hero.desc": "Zero runtime dependencies in a ~2.8 MB portable executable. 100% metric parity with Windows Task Manager, paired with Mica / Acrylic visuals, 144Hz rendering, per-process ETW monitoring, deep signature verification, File Lock Inspector, WSL monitoring, and a built-in AI MCP Server.",
-      "hero.download": "Download Windows x64",
-      "hero.releases": "All Releases & Changelog",
+      "hero.download": "Direct Download Windows x64",
+      "hero.trywasm": "Try Live (WASM)",
+      "hero.releases": "All Releases",
+      "route.probing": "Auto-detecting fastest download route...",
+      "route.auto": "Auto",
+      "route.direct": "Direct",
       "metric.size": "Single Portable .exe",
       "metric.fps": "GPU / CPU Fallback",
       "metric.parity": "Native Metric Parity",
@@ -233,6 +241,9 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
       btn.classList.toggle("active", btn.getAttribute("data-lang") === lang);
     });
     updatePreviewCaption();
+    if (typeof updateDownloadLinksAndStatus === "function") {
+      updateDownloadLinksAndStatus();
+    }
   }
 
   function updatePreviewCaption() {
@@ -368,6 +379,123 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
     }
   });
 
+  // ==================== Direct Download & Auto Mirror Acceleration ====================
+  const MIRRORS = {
+    direct:  { id: "direct",  labelZh: "GitHub 直连",        labelEn: "GitHub Direct",      prefix: "",                        probe: "https://github.com/favicon.ico" },
+    ghproxy: { id: "ghproxy", labelZh: "gh-proxy.org 加速",  labelEn: "gh-proxy.org Mirror", prefix: "https://gh-proxy.org/",   probe: "https://gh-proxy.org/" },
+    ghfast:  { id: "ghfast",  labelZh: "ghfast.top 加速",    labelEn: "ghfast.top Mirror",   prefix: "https://ghfast.top/",     probe: "https://ghfast.top/" }
+  };
+
+  let rawExeUrl = `https://github.com/${REPO}/releases/latest/download/KTaskManager-windows-x64.exe`;
+  let rawShaUrl = `https://github.com/${REPO}/releases/latest/download/SHA256SUMS.txt`;
+  let selectedRouteMode = "auto"; // auto | direct | ghproxy | ghfast
+  let bestAutoRoute = "direct";
+  let routeLatencyMs = {};
+
+  function buildDownloadUrl(rawUrl, routeId) {
+    const m = MIRRORS[routeId] || MIRRORS.direct;
+    return m.prefix ? (m.prefix + rawUrl) : rawUrl;
+  }
+
+  function effectiveRouteId() {
+    return selectedRouteMode === "auto" ? bestAutoRoute : selectedRouteMode;
+  }
+
+  function updateDownloadLinksAndStatus() {
+    const rid = effectiveRouteId();
+    const exeHref = buildDownloadUrl(rawExeUrl, rid);
+    const shaHref = buildDownloadUrl(rawShaUrl, rid);
+
+    const heroBtn = document.getElementById("hero-download-btn");
+    const dlBtn = document.getElementById("dl-exe-btn");
+    const shaLink = document.getElementById("dl-sha-link");
+    if (heroBtn) heroBtn.href = exeHref;
+    if (dlBtn) dlBtn.href = exeHref;
+    if (shaLink) shaLink.href = shaHref;
+
+    const dot = document.getElementById("route-dot");
+    const txt = document.getElementById("route-status-text");
+    const m = MIRRORS[rid] || MIRRORS.direct;
+    const ms = routeLatencyMs[rid];
+    const msStr = typeof ms === "number" ? ` · ${ms}ms` : "";
+    if (dot) {
+      dot.classList.remove("probing", "mirror");
+      if (rid !== "direct") dot.classList.add("mirror");
+    }
+    if (txt) {
+      if (currentLang === "zh") {
+        txt.textContent = (selectedRouteMode === "auto" ? "已自动优选：" : "当前线路：") + m.labelZh + msStr;
+      } else {
+        txt.textContent = (selectedRouteMode === "auto" ? "Auto-selected: " : "Route: ") + m.labelEn + msStr;
+      }
+    }
+  }
+
+  function probeEndpoint(url, timeoutMs) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => {
+        ctrl.abort();
+        resolve({ ok: false, ms: timeoutMs });
+      }, timeoutMs);
+      fetch(url, { mode: "no-cors", cache: "no-store", signal: ctrl.signal })
+        .then(() => {
+          clearTimeout(timer);
+          resolve({ ok: true, ms: Math.max(1, Math.round(performance.now() - t0)) });
+        })
+        .catch(() => {
+          clearTimeout(timer);
+          resolve({ ok: false, ms: timeoutMs });
+        });
+    });
+  }
+
+  async function detectBestDownloadRoute() {
+    const [rDirect, rGhProxy, rGhFast] = await Promise.all([
+      probeEndpoint(MIRRORS.direct.probe, 2200),
+      probeEndpoint(MIRRORS.ghproxy.probe, 2500),
+      probeEndpoint(MIRRORS.ghfast.probe, 2500)
+    ]);
+
+    if (rDirect.ok) routeLatencyMs.direct = rDirect.ms;
+    if (rGhProxy.ok) routeLatencyMs.ghproxy = rGhProxy.ms;
+    if (rGhFast.ok) routeLatencyMs.ghfast = rGhFast.ms;
+
+    // Prefer direct GitHub if fast (< 850ms); otherwise pick the fastest reachable mirror
+    if (rDirect.ok && rDirect.ms < 850) {
+      bestAutoRoute = "direct";
+    } else {
+      const mirrorCandidates = [];
+      if (rGhProxy.ok) mirrorCandidates.push({ id: "ghproxy", ms: rGhProxy.ms });
+      if (rGhFast.ok) mirrorCandidates.push({ id: "ghfast", ms: rGhFast.ms });
+      mirrorCandidates.sort((a, b) => a.ms - b.ms);
+      if (mirrorCandidates.length > 0) {
+        bestAutoRoute = mirrorCandidates[0].id;
+      } else {
+        bestAutoRoute = "direct";
+      }
+    }
+    updateDownloadLinksAndStatus();
+  }
+
+  document.querySelectorAll("[data-route]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedRouteMode = btn.getAttribute("data-route") || "auto";
+      document.querySelectorAll("[data-route]").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      updateDownloadLinksAndStatus();
+    });
+  });
+
+  // Hero "Try Live (WASM)" button jumps to preview and switches to WASM tab
+  document.getElementById("hero-try-wasm-btn")?.addEventListener("click", () => {
+    const wasmTab = document.querySelector('[data-stage-mode="wasm"]');
+    if (wasmTab) wasmTab.click();
+    document.getElementById("preview")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+
   // Live GitHub Repo & Latest Release metadata
   async function loadGitHubData() {
     try {
@@ -397,19 +525,16 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
           const sizeMB = (exeAsset.size / (1024 * 1024)).toFixed(2);
           const heroSize = document.getElementById("hero-size");
           if (heroSize) heroSize.textContent = `${tag} · ${sizeMB} MB`;
-          const heroBtn = document.getElementById("hero-download-btn");
-          if (heroBtn) heroBtn.href = exeAsset.browser_download_url;
-          const dlBtn = document.getElementById("dl-exe-btn");
-          if (dlBtn) dlBtn.href = exeAsset.browser_download_url;
+          rawExeUrl = exeAsset.browser_download_url;
           if (exeAsset.digest && exeAsset.digest.startsWith("sha256:")) {
             const shaEl = document.getElementById("sha-value");
             if (shaEl) shaEl.textContent = exeAsset.digest.slice(7);
           }
         }
         if (shaAsset) {
-          const shaLink = document.getElementById("dl-sha-link");
-          if (shaLink) shaLink.href = shaAsset.browser_download_url;
+          rawShaUrl = shaAsset.browser_download_url;
         }
+        updateDownloadLinksAndStatus();
         const notesEl = document.getElementById("release-notes-pre");
         if (notesEl && rel.body) {
           notesEl.textContent = rel.body;
@@ -418,11 +543,12 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
     } catch {
       const shaEl = document.getElementById("sha-value");
       if (shaEl && shaEl.textContent.startsWith("Loading")) {
-        shaEl.textContent = "See SHA256SUMS.txt on GitHub Releases";
+        shaEl.textContent = "See SHA256SUMS.txt";
       }
     }
   }
 
   applyLang(currentLang);
+  detectBestDownloadRoute();
   loadGitHubData();
 })();
