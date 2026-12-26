@@ -563,6 +563,7 @@ ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath);
 ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname, const char* dump_label);
 
 void clear_chart_inspect(UiAppState& state);
+void sync_inspect_sample_index(ChartInspectState& inspect, float lead);
 void begin_or_update_chart_inspect(
     UiAppState& state,
     const std::string& chart_id,

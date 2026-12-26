@@ -240,8 +240,9 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
     const ktui::Rect box = ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
     const int tab = mp.active_tab.get();
     const std::string cid = mp.page_id + ":" + std::to_string(tab);
+    const bool inspect_match = state.chart_inspect.active && state.chart_inspect.chart_id == cid;
 
-    if (state.chart_inspect.active && state.chart_inspect.chart_id == cid) {
+    if (inspect_match && state.chart_inspect.pinned) {
         chart_scroll_track_invalidate(cid.c_str());
         std::vector<WaveformSeries> frozen;
         frozen.reserve(state.chart_inspect.frozen_series.size());
@@ -297,6 +298,19 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
     }
 
     draw_win11_waveform(ctx, box, series, max_val, accent, theme.is_dark, 10, 10, phase, cid.c_str());
+
+    if (inspect_match) {
+        ChartInspectState preview = state.chart_inspect;
+        preview.pinned = false;
+        preview.chart_id = cid;
+        preview.sub_index = -1;
+        preview.frozen_phase = phase;
+        preview.frozen_series.clear();
+        preview.max_val = 100.0f;
+        populate_monitor_inspect(mp, tab, preview);
+        sync_inspect_sample_index(preview, phase);
+        draw_chart_inspect_overlay(ctx, box, preview, theme.is_dark);
+    }
 }
 
 ktui::WidgetPtr make_kv_row(UiAppState& state,
@@ -1080,7 +1094,25 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
                                 const std::string cid = mp->page_id + ":" + std::to_string(tab);
                                 begin_or_update_chart_inspect(
                                     state, cid, ev.local_position, sz,
-                                    [mp, tab](ChartInspectState& out) { populate_monitor_inspect(*mp, tab, out); });
+                                    [mp, tab](ChartInspectState& out) { populate_monitor_inspect(*mp, tab, out); },
+                                    -1, true);
+                            }
+                        })
+                        .on_pointer_hover([&state, mp](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
+                            if (state.chart_inspect.active && state.chart_inspect.pinned) return;
+                            const int tab = mp->active_tab.get();
+                            const std::string cid = mp->page_id + ":" + std::to_string(tab);
+                            begin_or_update_chart_inspect(
+                                state, cid, ev.local_position, sz,
+                                [mp, tab](ChartInspectState& out) { populate_monitor_inspect(*mp, tab, out); },
+                                -1, false);
+                        })
+                        .on_pointer_exit([&state, mp]() {
+                            const int tab = mp->active_tab.get();
+                            const std::string cid = mp->page_id + ":" + std::to_string(tab);
+                            if (state.chart_inspect.active && state.chart_inspect.chart_id == cid &&
+                                !state.chart_inspect.pinned) {
+                                clear_chart_inspect(state);
                             }
                         })
                     },
