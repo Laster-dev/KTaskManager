@@ -999,7 +999,10 @@ int main(int argc, char** argv) {
             auto rn = nav_widget->render_node();
             if (!rn) return items;
             auto* nav_view = static_cast<ktui::RenderNavigationView*>(rn.get());
-            if (!nav_view->is_sidebar_blank_point(local_pos)) return items;
+            const int row_idx = nav_view->hit_test_sidebar_row(local_pos, nullptr);
+            const auto& nav_data = nav_view->data();
+            const float pane_w = nav_data.is_pane_open ? nav_data.open_pane_length : nav_data.compact_pane_length;
+            if (row_idx >= 0 || local_pos.x < 0.0f || local_pos.x > pane_w || local_pos.y < 44.0f) return items;
 
             items.reserve(ktm::ui::kNavToggleItemCount);
             const int vis_count = ktm::ui::visible_nav_page_count(*st);
