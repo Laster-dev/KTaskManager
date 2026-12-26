@@ -1286,31 +1286,23 @@ int main(int argc, char** argv) {
             ktm::ui::save_ui_config(*st);
             if (st->window && !st->window->is_closed()) {
                 st->window->dismiss_all_overlays();
-            }
-            if (!st->post_to_ui([st]() {
-                if (st->window && !st->window->is_closed()) {
+                HWND hwnd = st->window->platform_window()
+                    ? static_cast<HWND>(st->window->platform_window()->get_native_handle())
+                    : nullptr;
+                if (hwnd && ::IsWindow(hwnd)) {
+                    ::SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                } else if (!st->window->is_closed()) {
                     st->window->close();
                 }
-                if (st->app) {
-                    st->app->quit(0);
-                }
-            }) && st->app) {
-                st->app->quit(0);
-            }
-        };
-        tray_cbs.on_exit = [](void* ud) {
-            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
-            if (!st) return;
-            st->force_quitting = true;
-            ktm::ui::save_ui_config(*st);
-            if (st->window && !st->window->is_closed()) {
-                st->window->dismiss_all_overlays();
-                st->window->close();
             }
             if (st->app) {
                 st->app->quit(0);
             }
         };
+        tray_cbs.on_exit = [](void* ud) {
+            request_tray_exit(static_cast<ktm::ui::UiAppState*>(ud));
+        };
+
         tray_cbs.on_show_context_menu = [](void* ud, int screen_x, int screen_y) -> bool {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (!st || !st->window || st->window->is_closed()) return false;
