@@ -307,6 +307,7 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
         preview.frozen_phase = phase;
         preview.frozen_series.clear();
         preview.max_val = 100.0f;
+        sync_inspect_timing(state, preview);
         populate_monitor_inspect(mp, tab, preview);
         sync_inspect_sample_index(preview, phase);
         draw_chart_inspect_overlay(ctx, box, preview, theme.is_dark);

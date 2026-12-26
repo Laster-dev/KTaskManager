@@ -318,10 +318,7 @@ void begin_or_update_chart_inspect(
         ChartInspectState next;
         next.active = true;
         next.pinned = pinned;
-        const int speed_idx = state.update_speed_idx.get();
-        const int effective_speed = (speed_idx == 3) ? state.prev_non_paused_speed_idx : speed_idx;
-        next.data_paused = (speed_idx == 3);
-        next.sample_interval_sec = (effective_speed == 0) ? 0.5f : ((effective_speed == 2) ? 2.0f : 1.0f);
+        sync_inspect_timing(state, next);
         next.chart_id = chart_id;
         next.sub_index = sub_index;
         next.frozen_phase = state.chart_scroll_phase.get();
@@ -335,6 +332,7 @@ void begin_or_update_chart_inspect(
         state.chart_inspect.frozen_phase = state.chart_scroll_phase.get();
         state.chart_inspect.frozen_series.clear();
         state.chart_inspect.max_val = 100.0f;
+        sync_inspect_timing(state, state.chart_inspect);
         if (populate_fn) {
             populate_fn(state.chart_inspect);
         }
@@ -487,6 +485,13 @@ void draw_chart_inspect_overlay(
     }
 
     ctx.pop_clip();
+}
+
+void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect) {
+    const int speed_idx = state.update_speed_idx.get();
+    const int effective_speed = (speed_idx == 3) ? state.prev_non_paused_speed_idx : speed_idx;
+    inspect.data_paused = (speed_idx == 3);
+    inspect.sample_interval_sec = (effective_speed == 0) ? 0.5f : ((effective_speed == 2) ? 2.0f : 1.0f);
 }
 
 void sync_inspect_sample_index(ChartInspectState& inspect, float lead) {
@@ -712,6 +717,7 @@ void paint_frozen_or_live(
         preview.frozen_phase = state.chart_scroll_phase.get();
         preview.frozen_series.clear();
         preview.max_val = 100.0f;
+        sync_inspect_timing(state, preview);
         inspect_fn(preview);
         sync_inspect_sample_index(preview, state.chart_scroll_phase.get());
         draw_win11_waveform(ctx, box, live_series, live_max_val, live_accent, is_dark,
