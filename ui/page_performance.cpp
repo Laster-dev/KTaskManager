@@ -308,7 +308,8 @@ void begin_or_update_chart_inspect(
     ktui::PointF local_pos,
     ktui::Vec2 sz,
     const std::function<void(ChartInspectState&)>& populate_fn,
-    int sub_index) {
+    int sub_index,
+    bool pinned) {
     const float plot_w = std::max(1.0f, sz.x - 2.0f);
     const float norm_x = std::clamp((local_pos.x - 1.0f) / plot_w, 0.0f, 1.0f);
 
@@ -316,6 +317,11 @@ void begin_or_update_chart_inspect(
         state.chart_inspect.sub_index != sub_index) {
         ChartInspectState next;
         next.active = true;
+        next.pinned = pinned;
+        const int speed_idx = state.update_speed_idx.get();
+        const int effective_speed = (speed_idx == 3) ? state.prev_non_paused_speed_idx : speed_idx;
+        next.data_paused = (speed_idx == 3);
+        next.sample_interval_sec = (effective_speed == 0) ? 0.5f : ((effective_speed == 2) ? 2.0f : 1.0f);
         next.chart_id = chart_id;
         next.sub_index = sub_index;
         next.frozen_phase = state.chart_scroll_phase.get();
@@ -323,6 +329,8 @@ void begin_or_update_chart_inspect(
             populate_fn(next);
         }
         state.chart_inspect = std::move(next);
+    } else if (pinned) {
+        state.chart_inspect.pinned = true;
     }
 
     state.chart_inspect.norm_x = norm_x;
@@ -406,14 +414,19 @@ void draw_chart_inspect_overlay(
     }
 
     // 悬浮层文字与尺寸计算
-    const int sec_ago = std::max(0, 59 - inspect.sample_index);
-    char hdr_buf[64]{};
-    if (sec_ago == 0) {
-        std::snprintf(hdr_buf, sizeof(hdr_buf), "Now · %s", KTMT("Paused"));
+    const size_t sample_count = inspect.frozen_series.empty() ? 60 : inspect.frozen_series[0].vals.size();
+    const int samples_ago = std::max(0, static_cast<int>(sample_count) - 1 - inspect.sample_index);
+    const int sec_ago = static_cast<int>(std::lround(static_cast<float>(samples_ago) * inspect.sample_interval_sec));
+    char hdr_buf[96]{};
+    if (sec_ago <= 0) {
+        std::snprintf(hdr_buf, sizeof(hdr_buf), "%s", KTMT("Now"));
     } else {
-        std::snprintf(hdr_buf, sizeof(hdr_buf), "-%ds · %s", sec_ago, KTMT("Paused"));
+        std::snprintf(hdr_buf, sizeof(hdr_buf), KTMT("%d s ago"), sec_ago);
     }
-    const std::string header(hdr_buf);
+    std::string header(hdr_buf);
+    if (inspect.data_paused) {
+        header += std::string(" · ") + KTMT("Paused");
+    }
 
     constexpr float kFontHdr = 10.5f;
     constexpr float kFontRow = 11.5f;
@@ -1035,7 +1048,7 @@ void paint_gpu_engine_list(UiAppState& state, ktui::PaintContext& ctx, ktui::Vec
     }
 }
 
-void handle_cpu_grid_pointer_down(UiAppState& state, const ktui::PointerEvent& ev, ktui::Vec2 sz) {
+void handle_cpu_grid_inspect(UiAppState& state, const ktui::PointerEvent& ev, ktui::Vec2 sz, bool pinned) {
     if (!state.snapshot || sz.x < 60.0f || sz.y < 60.0f) return;
     const auto& cpu = state.snapshot->performance.cpu;
     const int n = static_cast<int>(cpu.per_core_history.size());
@@ -1070,7 +1083,8 @@ void handle_cpu_grid_pointer_down(UiAppState& state, const ktui::PointerEvent& e
                 out.frozen_series.push_back({KTMT("Kernel times"), pad_history_60(cpu.per_core_kernel_history[static_cast<size_t>(idx)]), 0xD83B01, 1.0f, true, true, fmt_pct_fn()});
             }
         },
-        idx);
+        idx,
+        pinned);
 }
 
 void paint_cpu_logical_grid(UiAppState& state, ktui::PaintContext& ctx, ktui::Vec2 sz) {
@@ -1922,7 +1936,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         return [&state, cid = std::move(chart_id), pop = std::move(populate_fn)](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
             if (ev.button == ktui::PointerButton::Primary) {
                 state.last_chart_pointer_ts = std::chrono::steady_clock::now();
-                begin_or_update_chart_inspect(state, cid, ev.local_position, sz, pop);
+                begin_or_update_chart_inspect(state, cid, ev.local_position, sz, pop, -1, true);
             }
         };
     };
@@ -1962,7 +1976,16 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 rc.mark_needs_paint();
             });
         if (!inspect_id.empty() && inspect_fn) {
-            c.on_pointer_down(make_chart_pointer_handler(inspect_id, std::move(inspect_fn)));
+            c.on_pointer_down(make_chart_pointer_handler(inspect_id, inspect_fn));
+            c.on_pointer_hover([&state, cid = inspect_id, pop = inspect_fn](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
+                if (state.chart_inspect.active && state.chart_inspect.pinned) return;
+                begin_or_update_chart_inspect(state, cid, ev.local_position, sz, pop, -1, false);
+            });
+            c.on_pointer_exit([&state, cid = inspect_id]() {
+                if (state.chart_inspect.active && state.chart_inspect.chart_id == cid && !state.chart_inspect.pinned) {
+                    clear_chart_inspect(state);
+                }
+            });
         }
         return c;
     };
@@ -2026,9 +2049,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 .spacing(2.0f)
             }
             .items_builder([&state, slot]() -> std::vector<ktui::MenuFlyoutItem> {
-                if (state.chart_inspect.active) {
+                if (state.chart_inspect.active && state.chart_inspect.pinned) {
                     clear_chart_inspect(state);
                     return {};
+                }
+                if (state.chart_inspect.active) {
+                    clear_chart_inspect(state);
                 }
                 std::vector<ktui::MenuFlyoutItem> items;
                 const int vm = state.gpu_view_mode.get();
@@ -2157,7 +2183,17 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 .on_pointer_down([&state](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
                     if (ev.button == ktui::PointerButton::Primary) {
                         state.last_chart_pointer_ts = std::chrono::steady_clock::now();
-                        handle_cpu_grid_pointer_down(state, ev, sz);
+                        handle_cpu_grid_inspect(state, ev, sz, true);
+                    }
+                })
+                .on_pointer_hover([&state](const ktui::PointerEvent& ev, ktui::Vec2 sz) {
+                    if (state.chart_inspect.active && state.chart_inspect.pinned) return;
+                    handle_cpu_grid_inspect(state, ev, sz, false);
+                })
+                .on_pointer_exit([&state]() {
+                    if (state.chart_inspect.active && state.chart_inspect.chart_id == "perf:cpu_cores" &&
+                        !state.chart_inspect.pinned) {
+                        clear_chart_inspect(state);
                     }
                 })
             }
@@ -2680,9 +2716,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         })
     }
     .items_builder([&state]() -> std::vector<ktui::MenuFlyoutItem> {
-        if (state.chart_inspect.active) {
+        if (state.chart_inspect.active && state.chart_inspect.pinned) {
             clear_chart_inspect(state);
             return {};
+        }
+        if (state.chart_inspect.active) {
+            clear_chart_inspect(state);
         }
         std::vector<ktui::MenuFlyoutItem> items;
         const std::string sel = state.perf_selected.get();

@@ -78,6 +78,9 @@ struct FrozenChartSeries {
 
 struct ChartInspectState {
     bool active = false;
+    bool pinned = false;              // 点击固定；悬停预览在鼠标移出图表后自动关闭
+    bool data_paused = false;         // 全局更新速度处于「已暂停」
+    float sample_interval_sec = 1.0f; // 每个采样点对应的时间跨度（随更新速度变化）
     std::string chart_id;
     int sample_index = 59;
     float norm_x = 1.0f;
@@ -566,7 +569,8 @@ void begin_or_update_chart_inspect(
     ktui::PointF local_pos,
     ktui::Vec2 sz,
     const std::function<void(ChartInspectState&)>& populate_fn,
-    int sub_index = -1);
+    int sub_index = -1,
+    bool pinned = false);
 void draw_chart_inspect_overlay(
     ktui::PaintContext& ctx,
     ktui::Rect box,
