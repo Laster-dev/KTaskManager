@@ -30448,6 +30448,7 @@ public:
     KTUI_FLUENT_PROP(MenuFlyoutItem, m_props.trailing_widget, trailing, WidgetPtr) ///< 右侧附加自定义控件（trailing_widget 的简写）
     KTUI_FLUENT_PROP(MenuFlyoutItem, m_props.custom_widget, custom_widget, WidgetPtr) ///< 整行替换菜单项的自定义控件
     KTUI_FLUENT_PROP_NOEXCEPT(MenuFlyoutItem, m_props.custom_height, custom_height, float) ///< 自定义菜单项行的固定高度（逻辑像素）
+    KTUI_FLUENT_PROP(MenuFlyoutItem, m_props.menu_sync, menu_sync, Fn<void(std::vector<MenuFlyoutItem>&)>) ///< 菜单级同步钩子：弹出菜单持有本项时，每次 keep-open 勾选回调完成后以当前全部条目调用一次，可在菜单不关闭的情况下动态改写条目状态（如实时置灰）
 
     MenuFlyoutItem& sub_items(std::initializer_list<MenuFlyoutItem> list) & { ///< 级联子菜单项列表
         m_props.sub_items.assign(list.begin(), list.end());
@@ -30474,6 +30475,7 @@ public:
     [[nodiscard]] const WidgetPtr& trailing_widget() const noexcept { return m_props.trailing_widget; }
     [[nodiscard]] const WidgetPtr& custom_widget() const noexcept { return m_props.custom_widget; }
     [[nodiscard]] float custom_height() const noexcept { return m_props.custom_height; }
+    [[nodiscard]] const Fn<void(std::vector<MenuFlyoutItem>&)>& menu_sync() const noexcept { return m_props.menu_sync; }
 
     static MenuFlyoutItem separator();
     static MenuFlyoutItem widget(WidgetPtr w, float height = 0.0f);
@@ -30495,6 +30497,7 @@ private:
         WidgetPtr trailing_widget{nullptr};
         WidgetPtr custom_widget{nullptr};
         float custom_height{0.0f};
+        Fn<void(std::vector<MenuFlyoutItem>&)> menu_sync{nullptr};
     } m_props;
 };
 
@@ -30828,6 +30831,9 @@ public:
                     m_trailing_boxes[i] = std::move(tbox);
                 }
             }
+            if (!m_items_sync && it.menu_sync()) {
+                m_items_sync = it.menu_sync();
+            }
         }
         setup_behavior();
     }
@@ -30910,6 +30916,7 @@ private:
     bool m_arena_tap_active{false};
 
     std::vector<MenuFlyoutItem> m_items;
+    Fn<void(std::vector<MenuFlyoutItem>&)> m_items_sync{nullptr};
     std::vector<std::shared_ptr<RenderBox>> m_custom_boxes;
     std::vector<std::shared_ptr<RenderBox>> m_trailing_boxes;
     std::vector<Rect> m_row_rects;

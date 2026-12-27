@@ -1007,18 +1007,36 @@ int main(int argc, char** argv) {
             items.reserve(ktm::ui::kNavToggleItemCount);
             const int vis_count = ktm::ui::visible_nav_page_count(*st);
             for (int i = 0; i < ktm::ui::kNavToggleItemCount; ++i) {
+                if (i == ktm::ui::kNavRunNewTaskIdx) {
+                    items.push_back(ktui::MenuFlyoutItem::separator());
+                }
                 const bool vis = st->nav_page_visible[i].get();
                 const bool disable_last = (i < ktm::ui::kNavPageCount && vis && vis_count <= 1);
-                items.push_back(
-                    ktui::MenuFlyoutItem(KTMT(ktm::ui::kNavVisibilitySpecs[i].label))
-                        .is_checkable(true)
-                        .checked(vis)
-                        .disabled(disable_last)
-                        .keep_open_on_click(true)
-                        .on_toggle([st, i](bool on) {
-                            ktm::ui::set_nav_item_visibility(*st, i, on);
-                        })
-                );
+                ktui::MenuFlyoutItem item(KTMT(ktm::ui::kNavVisibilitySpecs[i].label));
+                item.is_checkable(true)
+                    .checked(vis)
+                    .disabled(disable_last)
+                    .keep_open_on_click(true)
+                    .on_toggle([st, i](bool on) {
+                        ktm::ui::set_nav_item_visibility(*st, i, on);
+                    });
+                if (i == 0) {
+                    // 菜单保持打开时勾选会连续变化：同步钩子在每次切换回调后按最新可见数重算置灰，
+                    // 使“至少保留一个页面”在菜单不关闭的情况下立即生效，无需重新弹出。
+                    item.menu_sync([st](std::vector<ktui::MenuFlyoutItem>& menu_items) {
+                        const int page_count = ktm::ui::visible_nav_page_count(*st);
+                        const int sync_count = static_cast<int>(menu_items.size()) < ktm::ui::kNavPageCount
+                            ? static_cast<int>(menu_items.size())
+                            : ktm::ui::kNavPageCount;
+                        for (int k = 0; k < sync_count; ++k) {
+                            const bool page_vis = st->nav_page_visible[k].get();
+                            auto& entry = menu_items[static_cast<size_t>(k)];
+                            entry.checked(page_vis);
+                            entry.disabled(page_vis && page_count <= 1);
+                        }
+                    });
+                }
+                items.push_back(std::move(item));
             }
             return items;
         });
