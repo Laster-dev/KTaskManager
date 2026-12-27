@@ -7,6 +7,8 @@
 {"% utilization (60 s)", {"% 利用率 (60 秒)", "% 使用率 (60 秒)", "% 使用率 (60 秒)", "% 사용률(60초)", "% d'utilisation (60 s)", "% Auslastung (60 s)", "% de uso (60 s)", "% использования (60 с)"}},
 {"% utilization", {"% 利用率", "% 使用率", "% 使用率", "% 사용률", "% d'utilisation", "% Auslastung", "% de uso", "% использования"}},
 {"60 seconds", {"60 秒", "60 秒", "60 秒", "60초", "60 secondes", "60 Sekunden", "60 segundos", "60 секунд"}},
+{"Now", {"现在", "現在", "現在", "지금", "Maintenant", "Jetzt", "Ahora", "Сейчас"}},
+{"%d s ago", {"%d 秒前", "%d 秒前", "%d 秒前", "%d초 전", "il y a %d s", "vor %d s", "hace %d s", "%d с назад"}},
 {"Throughput", {"吞吐量", "輸送量", "スループット", "처리량", "Débit", "Durchsatz", "Rendimiento", "Пропускная способность"}},
 {"Battery level", {"电池电量", "電池電量", "バッテリー残量", "배터리 잔량", "Niveau de batterie", "Akkustand", "Nivel de batería", "Уровень заряда"}},
 {"Battery level % (60 s)", {"电池电量 % (60 秒)", "電池電量 % (60 秒)", "バッテリー残量 % (60 秒)", "배터리 잔량 %(60초)", "Niveau de batterie % (60 s)", "Akkustand % (60 s)", "Nivel de batería % (60 s)", "Уровень заряда % (60 с)"}},

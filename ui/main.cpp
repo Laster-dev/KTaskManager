@@ -999,7 +999,10 @@ int main(int argc, char** argv) {
             auto rn = nav_widget->render_node();
             if (!rn) return items;
             auto* nav_view = static_cast<ktui::RenderNavigationView*>(rn.get());
-            if (!nav_view->is_sidebar_blank_point(local_pos)) return items;
+            const int row_idx = nav_view->hit_test_sidebar_row(local_pos, nullptr);
+            const auto& nav_data = nav_view->data();
+            const float pane_w = nav_data.is_pane_open ? nav_data.open_pane_length : nav_data.compact_pane_length;
+            if (row_idx >= 0 || local_pos.x < 0.0f || local_pos.x > pane_w || local_pos.y < 44.0f) return items;
 
             items.reserve(ktm::ui::kNavToggleItemCount);
             const int vis_count = ktm::ui::visible_nav_page_count(*st);
@@ -1283,31 +1286,23 @@ int main(int argc, char** argv) {
             ktm::ui::save_ui_config(*st);
             if (st->window && !st->window->is_closed()) {
                 st->window->dismiss_all_overlays();
-            }
-            if (!st->post_to_ui([st]() {
-                if (st->window && !st->window->is_closed()) {
+                HWND hwnd = st->window->platform_window()
+                    ? static_cast<HWND>(st->window->platform_window()->get_native_handle())
+                    : nullptr;
+                if (hwnd && ::IsWindow(hwnd)) {
+                    ::SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                } else if (!st->window->is_closed()) {
                     st->window->close();
                 }
-                if (st->app) {
-                    st->app->quit(0);
-                }
-            }) && st->app) {
-                st->app->quit(0);
-            }
-        };
-        tray_cbs.on_exit = [](void* ud) {
-            auto* st = static_cast<ktm::ui::UiAppState*>(ud);
-            if (!st) return;
-            st->force_quitting = true;
-            ktm::ui::save_ui_config(*st);
-            if (st->window && !st->window->is_closed()) {
-                st->window->dismiss_all_overlays();
-                st->window->close();
             }
             if (st->app) {
                 st->app->quit(0);
             }
         };
+        tray_cbs.on_exit = [](void* ud) {
+            request_tray_exit(static_cast<ktm::ui::UiAppState*>(ud));
+        };
+
         tray_cbs.on_show_context_menu = [](void* ud, int screen_x, int screen_y) -> bool {
             auto* st = static_cast<ktm::ui::UiAppState*>(ud);
             if (!st || !st->window || st->window->is_closed()) return false;

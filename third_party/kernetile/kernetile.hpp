@@ -50015,22 +50015,15 @@ public:
         mark_needs_layout();
     }
 
-    [[nodiscard]] bool is_sidebar_blank_point(PointF local_pos) const noexcept {
+    [[nodiscard]] int hit_test_sidebar_row(PointF local_pos, bool* out_is_footer = nullptr) const noexcept {
         const NavigationPaneDisplayMode eff = compute_effective_mode(size().x);
-        if (eff == NavigationPaneDisplayMode::Top) return false;
-        const float pane_w = current_pane_width(eff);
-        if (local_pos.x < 0.0f || local_pos.x > pane_w || local_pos.y < 0.0f || local_pos.y > size().y) return false;
-        if (hit_test_chrome(local_pos, eff) != ChromeButton::None) return false;
-        if (m_search_box && m_data.is_search_box_visible && m_data.is_pane_open && m_pane_open_anim > 0.5f) {
-            const Vec2 soff = m_search_box->offset();
-            if (Rect::from_xywh(soff.x, soff.y, m_search_box->size().x, m_search_box->size().y).contains(local_pos)) {
-                return false;
-            }
+        int row_idx = -1;
+        bool is_footer = false;
+        if (eff != NavigationPaneDisplayMode::Top) {
+            hit_test_left_row(local_pos, eff, row_idx, is_footer);
         }
-        int r_idx = -1;
-        bool r_footer = false;
-        hit_test_left_row(local_pos, eff, r_idx, r_footer);
-        return r_idx < 0;
+        if (out_is_footer) *out_is_footer = (row_idx >= 0) && is_footer;
+        return row_idx;
     }
 
     void set_selected_id(const std::string& id, bool notify = true, bool record_history = true);
