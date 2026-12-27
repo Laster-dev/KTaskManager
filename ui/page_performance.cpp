@@ -720,8 +720,10 @@ void paint_frozen_or_live(
         sync_inspect_timing(state, preview);
         inspect_fn(preview);
         sync_inspect_sample_index(preview, state.chart_scroll_phase.get());
+        // 悬停提示叠在同一画布上：禁用整像素平移搬移，否则旧提示像素会随波形一起被平移（拖影）
+        chart_scroll_track_invalidate(chart_id.c_str());
         draw_win11_waveform(ctx, box, live_series, live_max_val, live_accent, is_dark,
-                            grid_cols, grid_rows, state.chart_scroll_phase.get(), chart_id.c_str());
+                            grid_cols, grid_rows, state.chart_scroll_phase.get());
         draw_chart_inspect_overlay(ctx, box, preview, is_dark);
         return;
     }

@@ -297,7 +297,12 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
             break;
     }
 
-    draw_win11_waveform(ctx, box, series, max_val, accent, theme.is_dark, 10, 10, phase, cid.c_str());
+    if (inspect_match) {
+        // 悬停提示叠在同一画布上：禁用整像素平移搬移，否则旧提示像素会随波形一起被平移（拖影）
+        chart_scroll_track_invalidate(cid.c_str());
+    }
+    draw_win11_waveform(ctx, box, series, max_val, accent, theme.is_dark, 10, 10, phase,
+                        inspect_match ? nullptr : cid.c_str());
 
     if (inspect_match) {
         ChartInspectState preview = state.chart_inspect;
