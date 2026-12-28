@@ -278,6 +278,24 @@ std::optional<ProcessSortColumn> parse_sort_column(std::string_view s) noexcept 
     return std::nullopt;
 }
 
+bool get_positive_limit(const JsonValue& args,
+                        std::string_view key,
+                        int64_t fallback,
+                        int64_t maximum,
+                        int64_t& out) noexcept {
+    const auto* value = args.find(key);
+    if (!value) {
+        out = fallback;
+        return true;
+    }
+    uint64_t parsed = 0;
+    if (!args.try_get_u64(key, parsed) || parsed == 0) {
+        return false;
+    }
+    out = static_cast<int64_t>(std::min<uint64_t>(parsed, static_cast<uint64_t>(maximum)));
+    return true;
+}
+
 McpServer::McpServer(TaskManagerEngine& engine, uint32_t initial_delta_wait_ms)
     : engine_(engine), initial_delta_wait_ms_(initial_delta_wait_ms) {}
 
@@ -635,6 +653,10 @@ JsonValue McpServer::tool_get_system_summary(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_list_processes(const JsonValue& args) {
+    int64_t limit = 30;
+    if (!get_positive_limit(args, "limit", 30, 200, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
     auto snap = acquire_snapshot(SampleMask::Processes);
     if (!snap) {
         return make_tool_text("Failed to collect process snapshot.", true);
@@ -651,10 +673,6 @@ JsonValue McpServer::tool_list_processes(const JsonValue& args) {
     const bool descending = args.get_bool("descending", true);
     const std::string search = args.get_string("search");
     const bool include_windows = args.get_bool("include_windows", false);
-    int64_t limit = args.get_int("limit", 30);
-    if (limit <= 0) limit = 30;
-    if (limit > 200) limit = 200;
-
     auto list = SnapshotQuery::query_processes(*snap, *sort_col, {search, descending});
     JsonValue items = JsonValue::array();
     for (const auto* p : list) {
@@ -856,6 +874,10 @@ JsonValue McpServer::tool_get_performance(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_list_services(const JsonValue& args) {
+    int64_t limit = 50;
+    if (!get_positive_limit(args, "limit", 50, 300, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
     auto snap = acquire_snapshot(SampleMask::Services, true);
     if (!snap) {
         return make_tool_text("Failed to collect services snapshot.", true);
@@ -863,10 +885,6 @@ JsonValue McpServer::tool_list_services(const JsonValue& args) {
 
     const std::string search = args.get_string("search");
     const std::string state_filter = to_lower_ascii(args.get_string("state", "all"));
-    int64_t limit = args.get_int("limit", 50);
-    if (limit <= 0) limit = 50;
-    if (limit > 300) limit = 300;
-
     auto list = SnapshotQuery::query_services(*snap, ServiceSortColumn::Name, {search, false});
     JsonValue items = JsonValue::array();
     std::size_t matched = 0;
@@ -933,16 +951,16 @@ JsonValue McpServer::tool_list_connections(const JsonValue& args) {
     if (has_pid && !args.try_get_u32("pid", pid_filter)) {
         return make_tool_text("Invalid unsigned integer parameter 'pid'.", true);
     }
+    int64_t limit = 100;
+    if (!get_positive_limit(args, "limit", 100, 500, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
     auto snap = acquire_snapshot(SampleMask::Processes | SampleMask::Connections, true);
     if (!snap) {
         return make_tool_text("Failed to collect network connections.", true);
     }
 
     const std::string proto_filter = to_lower_ascii(args.get_string("protocol", "all"));
-    int64_t limit = args.get_int("limit", 100);
-    if (limit <= 0) limit = 100;
-    if (limit > 500) limit = 500;
-
     JsonValue items = JsonValue::array();
     std::size_t matched = 0;
     for (const auto& c : snap->connections) {
@@ -1092,7 +1110,10 @@ JsonValue McpServer::tool_create_memory_dump(const JsonValue& args) {
 
 JsonValue McpServer::tool_list_app_history(const JsonValue& args) {
     const std::string search = to_lower_ascii(args.get_string("search"));
-    const int64_t limit = std::clamp<int64_t>(args.get_int("limit", 50), 1, 300);
+    int64_t limit = 50;
+    if (!get_positive_limit(args, "limit", 50, 300, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
 
     auto snap = acquire_snapshot(SampleMask::AppHistory, false);
     if (!snap) return make_tool_text("Failed to collect App History snapshot.", true);
@@ -1261,7 +1282,10 @@ JsonValue McpServer::tool_list_wsl_processes(const JsonValue& args) {
     const std::string distro_filter = args.get_string("distro");
     const std::string search = to_lower_ascii(args.get_string("search"));
     const std::string sort_by = to_lower_ascii(args.get_string("sort_by", "memory"));
-    const int64_t limit = std::clamp<int64_t>(args.get_int("limit", 50), 1, 300);
+    int64_t limit = 50;
+    if (!get_positive_limit(args, "limit", 50, 300, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
 
     auto probe = WslManager::probe_wsl2_status(false);
     auto snap_win = acquire_snapshot(SampleMask::Processes, false);

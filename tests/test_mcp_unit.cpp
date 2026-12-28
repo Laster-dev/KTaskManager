@@ -185,6 +185,14 @@ void test_connection_filter_and_startup_limit() {
     for (const auto* pid : {"null", "false", R"("42")", "-1", "1.5", "4294967296"}) {
         call("list_connections", std::string(R"({"pid":)") + pid + "}", true);
     }
+    for (const auto* limit : {"0", "-1", "1.5", "true", R"("2")"}) {
+        const std::string args = std::string(R"({"limit":)") + limit + "}";
+        call("list_processes", args, true);
+        call("list_services", args, true);
+        call("list_connections", args, true);
+        call("list_app_history", args, true);
+        call("list_wsl_processes", args, true);
+    }
     KTM_EXPECT_FALSE(engine.latest_snapshot());
     for (auto args : {"{}", R"({"pid":0})", R"({"pid":4294967295})"}) {
         auto payload = call("list_connections", args, false);
