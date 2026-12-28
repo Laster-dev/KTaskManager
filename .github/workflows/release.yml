@@ -17,6 +17,11 @@ on:
         required: true
         type: boolean
         default: true
+      release_tag:
+        description: '要更新的 Release 标签，例如 v0.7.1。留空则更新 latest'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -72,9 +77,81 @@ jobs:
           name: KTaskManager-windows-x64
           path: dist/*
 
+  build-windows-arm64:
+    name: Build Windows ARM64 (Clang-CL cross-compile)
+    runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure & Build ARM64 KTaskManager.exe
+        shell: pwsh
+        run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $vcvarsall = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
+          $llvmBin = ($vsPath + "\VC\Tools\Llvm\x64\bin") -replace '\\','/'
+          $ninjaBin = Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+          $cmakeBin = Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+          $msvcRoot = Join-Path $vsPath "VC\Tools\MSVC"
+
+          $toolset = Get-ChildItem $msvcRoot -Directory |
+            Sort-Object Name -Descending |
+            Where-Object { Test-Path (Join-Path $_.FullName "lib\arm64\libcmt.lib") } |
+            Select-Object -First 1
+          if (-not $toolset) {
+            throw "No Visual C++ toolset with ARM64 libraries was found under $msvcRoot"
+          }
+          $toolsetVersion = ($toolset.Name -split '\.')[0..1] -join '.'
+          Write-Host "Using ARM64 MSVC toolset $($toolset.Name)"
+
+          if (-not (Test-Path "$llvmBin/clang-cl.exe")) {
+            throw "clang-cl.exe not found in $llvmBin"
+          }
+          $env:PATH = "$($llvmBin -replace '/','\');$cmakeBin;$ninjaBin;$env:PATH"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          $cmd = @(
+            "call `"$vcvarsall`" x64_arm64 -vcvars_ver=$toolsetVersion",
+            "cmake -B build-rel-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DKTM_BUILD_CLI=OFF -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DCMAKE_CXX_COMPILER=`"$llvmBin/clang-cl.exe`" -DCMAKE_C_COMPILER=`"$llvmBin/clang-cl.exe`" -DCMAKE_LINKER=`"$llvmBin/lld-link.exe`" -DCMAKE_AR=`"$llvmBin/llvm-lib.exe`" -DCMAKE_CXX_COMPILER_TARGET=arm64-pc-windows-msvc -DCMAKE_C_COMPILER_TARGET=arm64-pc-windows-msvc",
+            "cmake --build build-rel-arm64 --target KTaskManager --parallel"
+          ) -join " && "
+          cmd /c $cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item "build-rel-arm64/KTaskManager.exe" "dist/KTaskManager-windows-arm64.exe" -Force
+          $llvmReadObj = Join-Path $llvmBin "llvm-readobj.exe"
+          if (-not (Test-Path $llvmReadObj)) {
+            throw "llvm-readobj.exe not found in $llvmBin"
+          }
+          $headers = (& $llvmReadObj --file-headers "dist/KTaskManager-windows-arm64.exe" | Out-String)
+          $readObjExitCode = $LASTEXITCODE
+          if ($readObjExitCode -ne 0 -or $headers -notmatch "IMAGE_FILE_MACHINE_ARM64") {
+            $headers | Write-Host
+            throw "The ARM64 build did not produce an ARM64 PE image"
+          }
+          Write-Host "Verified IMAGE_FILE_MACHINE_ARM64"
+
+          $item = Get-Item "dist/KTaskManager-windows-arm64.exe"
+          $sizeMB = [math]::Round($item.Length / 1MB, 3)
+          $sizeKB = [math]::Round($item.Length / 1KB, 1)
+          Write-Host "Built $($item.Name): $($item.Length) bytes ($sizeKB KB / $sizeMB MB)"
+          $hash = (Get-FileHash "dist/KTaskManager-windows-arm64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  KTaskManager-windows-arm64.exe" | Out-File -FilePath "dist/SHA256SUMS-windows-arm64.txt" -Encoding ascii
+          Get-Content "dist/SHA256SUMS-windows-arm64.txt"
+
+      - name: Upload ARM64 Build Artifact
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: KTaskManager-windows-arm64
+          path: dist/*
+
   release:
     name: Publish GitHub Release
-    needs: [build-windows]
+    needs: [build-windows, build-windows-arm64]
     if: |
       success() &&
       (github.event_name != 'workflow_dispatch' || inputs.publish_release)
@@ -84,8 +161,15 @@ jobs:
       - name: Download Built Artifacts
         uses: actions/download-artifact@v4
         with:
-          name: KTaskManager-windows-x64
+          pattern: KTaskManager-windows-*
+          merge-multiple: true
           path: release-assets
+
+      - name: Create Combined Checksums
+        shell: bash
+        run: |
+          (cd release-assets && sha256sum KTaskManager-windows-*.exe > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
 
       - name: Sign Binary with SignPath Foundation
         if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
@@ -94,30 +178,45 @@ jobs:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ktaskmanager' }}
-          signing-policy-slug: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-signing' || 'test-signing' }}
+          signing-policy-slug: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.release_tag, 'v')) && 'release-signing' || 'test-signing' }}
           github-artifact-id: ${{ needs.build-windows.outputs.artifact-id }}
           wait-for-completion: true
-          output-artifact-directory: signed-assets
+          output-artifact-directory: signed-assets-x64
+
+      - name: Sign ARM64 Binary with SignPath Foundation
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ktaskmanager' }}
+          signing-policy-slug: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.release_tag, 'v')) && 'release-signing' || 'test-signing' }}
+          github-artifact-id: ${{ needs.build-windows-arm64.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-assets-arm64
 
       - name: Update Release Assets with Signed Binary
         if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
         run: |
-          cp -f signed-assets/KTaskManager-windows-x64.exe release-assets/KTaskManager-windows-x64.exe
+          cp -f signed-assets-x64/KTaskManager-windows-x64.exe release-assets/KTaskManager-windows-x64.exe
+          cp -f signed-assets-arm64/KTaskManager-windows-arm64.exe release-assets/KTaskManager-windows-arm64.exe
           (cd release-assets && sha256sum KTaskManager-windows-x64.exe > SHA256SUMS.txt)
+          (cd release-assets && sha256sum KTaskManager-windows-arm64.exe >> SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
       - name: List Release Assets
         run: ls -lh release-assets/
 
       - name: Publish Versioned Release (v* Tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
           generate_release_notes: true
           files: release-assets/*
 
       - name: Update Rolling Latest Release (main)
-        if: "!startsWith(github.ref, 'refs/tags/v')"
+        if: "!startsWith(github.ref, 'refs/tags/v') && inputs.release_tag == ''"
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest

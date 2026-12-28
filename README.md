@@ -119,9 +119,9 @@ Drop the single portable `.exe` anywhere and run it immediately—or enable **Re
 
 ## Download & System Requirements
 
-Download `KTaskManager-windows-x64.exe` from [GitHub Releases](https://github.com/Laster-dev/KTaskManager/releases) and double-click to run.
+Download `KTaskManager-windows-x64.exe` or the native `KTaskManager-windows-arm64.exe` from [GitHub Releases](https://github.com/Laster-dev/KTaskManager/releases) and double-click to run.
 
-- **Minimum OS**: **Windows 10 1607 (Build 14393)** or **Windows Server 2016** and later (64-bit x64 only).
+- **Minimum OS**: **Windows 10 1607 (Build 14393)** or **Windows Server 2016** and later, on supported 64-bit x64 or ARM64 editions.
 - **Recommended OS**: **Windows 11 (22H2+)** for full Mica / Mica Alt / Acrylic materials and Fluent 2 visuals.
 
 <details>
@@ -152,7 +152,16 @@ cmake --build --preset win-msvc-release
 ctest --preset win-msvc-release --output-on-failure
 ```
 
-### 3. KerneTile UI Framework Development Policy
+### 3. Windows ARM64 Release Build
+
+Open a Visual Studio Developer Command Prompt for the `x64_arm64` cross compiler with the Visual Studio LLVM/Clang tools on `PATH`, then run:
+
+```bat
+cmake --preset win-clang-arm64-release
+cmake --build --preset win-clang-arm64-release
+```
+
+### 4. KerneTile UI Framework Development Policy
 - **Do NOT edit `third_party/kernetile/` directly** in this repository.
 - Any bug fixes or changes to the [KerneTile](https://github.com/Laster-dev/KerneTile) UI framework must be implemented in the sibling upstream `../KerneTile` repository, packaged via `python scripts/amalgamate.py --out dist/amalgamation`, and then synced into `third_party/kernetile/` using only the packaged amalgamation outputs (`kernetile.hpp` / `kernetile.cpp`).
 

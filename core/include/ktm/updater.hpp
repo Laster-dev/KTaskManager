@@ -72,7 +72,11 @@ class Updater {
 public:
     static constexpr const char* kRepoOwner = "Laster-dev";
     static constexpr const char* kRepoName = "KTaskManager";
+#if defined(_M_ARM64) || defined(__aarch64__)
+    static constexpr const char* kDefaultAssetName = "KTaskManager-windows-arm64.exe";
+#else
     static constexpr const char* kDefaultAssetName = "KTaskManager-windows-x64.exe";
+#endif
 
     [[nodiscard]] static const char* current_version() noexcept { return KTM_APP_VERSION; }
 

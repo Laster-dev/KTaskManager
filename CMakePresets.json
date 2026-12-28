@@ -27,6 +27,23 @@
         "BUILD_TESTING": "ON",
         "KTM_BUILD_CLI": "ON"
       }
+    },
+    {
+      "name": "win-clang-arm64-release",
+      "displayName": "Windows ARM64 Release (Clang-CL cross-compile)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/arm64-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "OFF",
+        "KTM_BUILD_CLI": "OFF",
+        "CMAKE_SYSTEM_NAME": "Windows",
+        "CMAKE_SYSTEM_PROCESSOR": "ARM64",
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_C_COMPILER_TARGET": "arm64-pc-windows-msvc",
+        "CMAKE_CXX_COMPILER_TARGET": "arm64-pc-windows-msvc"
+      }
     }
   ],
   "buildPresets": [
@@ -37,6 +54,11 @@
     {
       "name": "win-msvc-release",
       "configurePreset": "win-msvc-release"
+    },
+    {
+      "name": "win-clang-arm64-release",
+      "configurePreset": "win-clang-arm64-release",
+      "targets": ["KTaskManager"]
     }
   ],
   "testPresets": [

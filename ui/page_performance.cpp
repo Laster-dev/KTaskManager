@@ -18,6 +18,10 @@
 
 #include <cstdarg>
 
+#if defined(_WIN32)
+#include <Windows.h>
+#endif
+
 namespace ktm::ui {
 
 namespace {
