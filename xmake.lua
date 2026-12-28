@@ -21,7 +21,7 @@
 -- ============================================================================
 
 set_project("KTaskManager")
-local ktm_version = "0.7.0"
+local ktm_version = "0.7.1"
 set_version(ktm_version)
 set_languages("c++20")
 set_encodings("utf-8")
