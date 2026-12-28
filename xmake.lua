@@ -21,7 +21,8 @@
 -- ============================================================================
 
 set_project("KTaskManager")
-set_version("0.1.0")
+local ktm_version = "0.7.0"
+set_version(ktm_version)
 set_languages("c++20")
 set_encodings("utf-8")
 
@@ -99,12 +100,31 @@ target("ktm_core")
     set_kind("static")
     add_files("core/src/*.cpp")
     add_includedirs("core/include", {public = true})
-    add_defines('KTM_APP_VERSION="0.1.0"', {public = true})
+    add_defines('KTM_APP_VERSION="' .. ktm_version .. '"', {public = true})
+    on_load(function (target)
+        target:add("includedirs", path.join(target:autogendir(), "generated"))
+    end)
+    before_build(function (target)
+        import("core.project.depend")
+        local input = "tools/wsl_agent/ktm_wsl_agent.gz"
+        local template = "tools/wsl_agent/agent.hpp.in"
+        local output = path.join(target:autogendir(), "generated", "wsl_agent_bin.hpp")
+        depend.on_changed(function ()
+            local bytes = io.readfile(input, {encoding = "binary"}):gsub(".", function (c)
+                return string.format("0x%02x,", c:byte())
+            end)
+            local digest = hash.sha256(input):sub(1, 8):lower()
+            local header = io.readfile(template):gsub("@DIGEST@", digest):gsub("@BYTES@", bytes)
+            os.mkdir(path.directory(output))
+            io.writefile(output, header)
+        end, {files = {input, template, "xmake.lua"}, dependfile = target:dependfile(output),
+              changed = target:is_rebuilt() or not os.isfile(output)})
+    end)
     add_syslinks(
         "ntdll", "iphlpapi", "wtsapi32", "advapi32", "psapi", "dbghelp",
         "shell32", "version", "ole32", "oleaut32", "powrprof", "setupapi",
         "user32", "gdi32", "dwmapi", "wlanapi", "ws2_32", "uuid", "shlwapi",
-        "windowscodecs", "taskschd", "winhttp", "bcrypt"
+        "windowscodecs", "taskschd", "winhttp", "bcrypt", "tdh"
     )
 target_end()
 
@@ -137,6 +157,7 @@ if has_config("ktm_build_ui") and os.isfile("third_party/kernetile/kernetile.cpp
         if has_config("ktm_build_mcp") then
             add_files("mcp/mcp_server.cpp", "mcp/app_modes.cpp")
             add_includedirs("mcp")
+            add_defines("KTM_ENABLE_MCP=1")
         end
         add_deps("ktm_core", "kernetile_sdk")
         add_syslinks("gdi32")

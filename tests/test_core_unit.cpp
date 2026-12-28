@@ -2,6 +2,7 @@
 
 #include "ktm/app_history_collector.hpp"
 #include "ktm/config.hpp"
+#include "ktm/cli_options.hpp"
 #include "ktm/controllers.hpp"
 #include "ktm/models.hpp"
 #include "ktm/performance_collector.hpp"
@@ -700,6 +701,13 @@ static void test_updater_semver_proxy_and_sha256() {
     KTM_EXPECT_TRUE(parsed_notes.find("2. Fixed #9") != std::string::npos);
     KTM_EXPECT_TRUE(parsed_notes.find("<p>") == std::string::npos);
     KTM_EXPECT_EQ(Updater::extract_release_notes_from_atom(atom_sample, "v9.9.9"), std::string(""));
+    const std::string wrong =
+        R"(<entry><link href="/releases/tag/v1.2.10"/><content>ten /releases/tag/v1.2.1</content></entry>)"
+        R"(<entry><link href='/releases/tag/v1.2.1-rc.1'/><content>rc</content></entry>)";
+    const std::string right = R"(<entry><link href="/releases/tag/v1.2.1"/><content>one</content></entry>)";
+    KTM_EXPECT_TRUE(Updater::extract_release_notes_from_atom(wrong, "v1.2.1").empty());
+    KTM_EXPECT_EQ(Updater::extract_release_notes_from_atom(wrong + right, "v1.2.1"), "one");
+    KTM_EXPECT_FALSE(Updater::is_newer_version(std::string("v") + KTM_APP_VERSION, Updater::current_version()));
 }
 
 static void test_network_interface_filtering() {
@@ -962,7 +970,54 @@ static void test_binary_signature_inspection() {
     }
 }
 
+static void test_history_precision_and_reuse() {
+    AppHistoryCollector history;
+    history.stop(); // Synthetic data only. Do not fetch live SRUM history.
+    const auto system_reset = history.effective_reset_time_ft();
+    history.set_reset_time_ft(0);
+    KTM_EXPECT_EQ(history.effective_reset_time_ft(), system_reset);
+    history.set_reset_time_ft(42);
+    KTM_EXPECT_EQ(history.effective_reset_time_ft(), std::max<uint64_t>(42, system_reset));
+    history.reset_history();
+    ProcessInfo p{};
+    p.pid = 5252;
+    p.name = "history-a.exe";
+    p.create_time_100ns = 500;
+    std::vector<AppHistoryEntry> rows;
+    auto sample = [&](uint64_t cpu) -> uint64_t {
+        p.cpu_time_100ns = cpu;
+        history.collect({p}, 1.0, rows);
+        for (const auto& row : rows) if (row.app_name == p.name) return row.cpu_time_ms;
+        return UINT64_MAX;
+    };
+    KTM_EXPECT_EQ(sample(100000), 0u);
+    for (unsigned i = 1; i <= 10; ++i) KTM_EXPECT_EQ(sample(100000 + 5000 * i), i / 2);
+    p.name = "history-b.exe";
+    p.create_time_100ns = 700;
+    KTM_EXPECT_EQ(sample(250000), 0u);
+    KTM_EXPECT_EQ(sample(270000), 2u);
+    p.create_time_100ns = 900;
+    KTM_EXPECT_EQ(sample(20000), 2u);
+    KTM_EXPECT_EQ(sample(70000), 7u);
+    KTM_EXPECT_EQ(sample(75000), 7u);
+    history.reset_history();
+    KTM_EXPECT_EQ(sample(75000), 0u);
+    KTM_EXPECT_EQ(sample(80000), 0u);
+    KTM_EXPECT_EQ(sample(85000), 1u);
+}
+
+static void test_count_validation() {
+    uint32_t parsed = 0;
+    for (auto invalid : {"", "0", "1.2", "+3", "-1", "9a", " 1", "4294967296"}) {
+        KTM_EXPECT_FALSE(parse_positive_count(invalid, parsed));
+    }
+    KTM_EXPECT_TRUE(parse_positive_count("15", parsed));
+    KTM_EXPECT_EQ(parsed, 15u);
+}
+
 int main() {
+    ktm::test::run_test("HistoryPrecisionAndReuse", test_history_precision_and_reuse);
+    ktm::test::run_test("CountValidation", test_count_validation);
     ktm::test::run_test("DiskBusLabelAndPerfColors", test_disk_bus_label_and_perf_colors);
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);

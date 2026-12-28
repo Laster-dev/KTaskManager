@@ -910,7 +910,8 @@ void AppHistoryCollector::sync_external_reset_time_locked() {
             v.metered_network_bytes = 0;
             v.tile_updates_bytes = 0;
         }
-        prev_pid_cpu_100ns_.clear();
+        prev_pid_cpu_.clear();
+        cpu_remainder_100ns_.clear();
     }
 }
 
@@ -927,11 +928,11 @@ void AppHistoryCollector::collect(
     const uint64_t eff_reset_ft = std::max(local_reset_time_ft_, external_reset_time_ft_);
     const bool skip_initial_lifetime_cpu = srum_loaded_ || suppress_initial_cpu_add_ || (eff_reset_ft > 0);
 
-    std::unordered_map<uint32_t, uint64_t> next_pid_cpu;
+    decltype(prev_pid_cpu_) next_pid_cpu;
     next_pid_cpu.reserve(processes.size());
     for (const auto& p : processes) {
         if (p.pid == 0 || p.pid == 4) continue;
-        next_pid_cpu[p.pid] = p.cpu_time_100ns;
+        next_pid_cpu[p.pid] = {p.create_time_100ns, p.cpu_time_100ns};
 
         std::string key;
         bool is_pkg = false;
@@ -972,20 +973,24 @@ void AppHistoryCollector::collect(
             entry.icon_path = p.image_path;
         }
 
-        auto prev_it = prev_pid_cpu_100ns_.find(p.pid);
-        if (prev_it == prev_pid_cpu_100ns_.end()) {
-            if (!skip_initial_lifetime_cpu) {
-                entry.cpu_time_ms += p.cpu_time_100ns / 10000ULL;
-            }
-        } else if (p.cpu_time_100ns >= prev_it->second) {
-            uint64_t delta_100ns = p.cpu_time_100ns - prev_it->second;
-            entry.cpu_time_ms += delta_100ns / 10000ULL;
+        const auto prev = prev_pid_cpu_.find(p.pid);
+        uint64_t delta = 0;
+        if (prev == prev_pid_cpu_.end() || prev->second.created != p.create_time_100ns) {
+            if (!skip_initial_lifetime_cpu) delta = p.cpu_time_100ns;
+        } else if (p.cpu_time_100ns >= prev->second.cpu_100ns) {
+            delta = p.cpu_time_100ns - prev->second.cpu_100ns;
+        }
+        if (delta != 0) {
+            auto& remainder = cpu_remainder_100ns_[key];
+            remainder += static_cast<uint32_t>(delta % 10000);
+            entry.cpu_time_ms += delta / 10000 + remainder / 10000;
+            remainder %= 10000;
         }
         if (!srum_loaded_ && sample_interval_sec > 0.0 && p.network_bytes_per_sec > 0.0) {
             entry.network_bytes += static_cast<uint64_t>(p.network_bytes_per_sec * sample_interval_sec);
         }
     }
-    prev_pid_cpu_100ns_ = std::move(next_pid_cpu);
+    prev_pid_cpu_ = std::move(next_pid_cpu);
 
     out_history.clear();
     out_history.reserve(entries_.size());
@@ -1013,7 +1018,8 @@ void AppHistoryCollector::reset_history() {
         v.metered_network_bytes = 0;
         v.tile_updates_bytes = 0;
     }
-    prev_pid_cpu_100ns_.clear();
+    prev_pid_cpu_.clear();
+    cpu_remainder_100ns_.clear();
 }
 
 } // namespace ktm

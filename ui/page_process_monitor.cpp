@@ -47,7 +47,13 @@ std::shared_ptr<MonitoredProcessState> find_monitored(const UiAppState& state, u
     return nullptr;
 }
 
-void record_sample(MonitoredProcessState& mp, const ktm::ProcessInfo& p) {
+bool matches_instance(const MonitoredProcessState& mp, const ProcessInfo& process) {
+    return mp.pid == process.pid &&
+           (!mp.has_sample || mp.latest.create_time_100ns == process.create_time_100ns);
+}
+
+void record_sample(MonitoredProcessState& mp, const ktm::ProcessInfo& p, uint64_t timestamp_ms) {
+    mp.sample_times_ms.push(timestamp_ms);
     mp.latest = p;
     mp.has_sample = true;
     push_history(mp.cpu_history, static_cast<float>(std::clamp(p.cpu_percent, 0.0, 100.0)));
@@ -187,6 +193,7 @@ std::string chart_top_right_label(const MonitoredProcessState& mp, int tab) {
 }
 
 void populate_monitor_inspect(const MonitoredProcessState& mp, int tab, ChartInspectState& out) {
+    out.sample_times_ms = mp.sample_times_ms;
     out.accent_rgb = tab_accent(tab);
     out.grid_cols = 10;
     out.grid_rows = 10;
@@ -675,14 +682,20 @@ void populate_etw_grid(const UiAppState& state,
 } // namespace
 
 bool is_process_monitored(const UiAppState& state, uint32_t pid) noexcept {
-    return find_monitored(state, pid) != nullptr;
+    auto mp = find_monitored(state, pid);
+    if (!mp || !state.snapshot) return mp != nullptr;
+    const auto* proc = SnapshotQuery::find_process_by_pid(*state.snapshot, pid);
+    return proc && matches_instance(*mp, *proc);
 }
 
 void start_monitoring_process(UiAppState& state, uint32_t pid) {
     if (pid == 0) return;
     if (auto existing = find_monitored(state, pid)) {
-        state.nav_selected.set(existing->page_id);
-        return;
+        if (is_process_monitored(state, pid)) {
+            state.nav_selected.set(existing->page_id);
+            return;
+        }
+        stop_monitoring_process(state, pid);
     }
 
     auto mp = std::make_shared<MonitoredProcessState>();
@@ -718,7 +731,7 @@ void start_monitoring_process(UiAppState& state, uint32_t pid) {
                     mp->header_icon = mp->icon;
                 }
             }
-            record_sample(*mp, *proc);
+            record_sample(*mp, *proc, state.snapshot->timestamp_ms);
         }
     }
     if (!mp->icon.image) {
@@ -756,7 +769,7 @@ void stop_monitoring_process(UiAppState& state, uint32_t pid) {
             clear_chart_inspect(state);
         }
         if (state.nav_selected.get() == target_id) {
-            state.nav_selected.set("processes");
+            state.nav_selected.set(kNavVisibilitySpecs[first_visible_nav_page_idx(state)].id);
         }
         state.monitored_procs_rev.set(state.monitored_procs_rev.get() + 1);
     }
@@ -777,7 +790,10 @@ void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap)
             continue;
         }
         const auto* proc = ktm::SnapshotQuery::find_process_by_pid(*snap, mp->pid);
-        if (!proc) {
+        if (!proc || !matches_instance(*mp, *proc)) {
+            if (state.chart_inspect.active && state.chart_inspect.chart_id.rfind(mp->page_id + ":", 0) == 0) {
+                clear_chart_inspect(state);
+            }
             if (mp->etw_monitor) {
                 mp->etw_monitor->set_data_ready_callback(nullptr);
                 mp->etw_monitor->set_enabled_mask(ktm::EtwCat_None);
@@ -789,7 +805,7 @@ void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap)
             any_removed = true;
             continue;
         }
-        record_sample(*mp, *proc);
+        record_sample(*mp, *proc, snap->timestamp_ms);
         if (mp->etw_monitor && cur_nav == mp->page_id && mp->main_section.get() != 0) {
             if (mp->main_section.get() == 2 || mp->main_section.get() == 3) {
                 mp->etw_monitor->refresh_threads_and_modules();
@@ -801,7 +817,7 @@ void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap)
 
     if (any_removed) {
         if (cur_nav_removed) {
-            state.nav_selected.set("processes");
+            state.nav_selected.set(kNavVisibilitySpecs[first_visible_nav_page_idx(state)].id);
         }
         state.monitored_procs_rev.set(state.monitored_procs_rev.get() + 1);
     }
@@ -1122,11 +1138,7 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
                             }
                         })
                     },
-                    ktui::HStack {
-                        ktui::Text(KTMT("60 seconds")).font_size(11.0f).color(muted_lbl),
-                        ktui::Spacer(),
-                        ktui::Text("0").font_size(11.0f).color(muted_lbl)
-                    }.align_items(ktui::AlignItems::Center)
+                    make_time_axis_row(state, mp->page_id, mp)
                 }
                 .spacing(4.0f)
                 .align_items(ktui::AlignItems::Stretch)

@@ -1804,7 +1804,14 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 ktui::ComboBoxItem(KTMT("Services")), ktui::ComboBoxItem(KTMT("Connections")),
                 ktui::ComboBoxItem(KTMT("File lock inspector"))
             },
-            state.default_page_idx, nullptr));
+            state.default_page_idx, [&state](int idx) {
+                if (idx < 0 || idx >= kNavPageCount) return;
+                state.default_page_idx.set(idx);
+                if (!state.nav_page_visible[idx].get()) {
+                    state.nav_page_visible[idx].set(true);
+                    state.nav_menu_rev.set(state.nav_menu_rev.get() + 1);
+                }
+            }));
         cards.push_back(make_combo_card(
             "Real-time update speed", "Control the kernel sampling rate (press Space to pause/resume quickly)",
             {

@@ -55,7 +55,12 @@ private:
 
     mutable std::mutex mutex_;
     std::unordered_map<std::string, AppHistoryEntry> entries_;
-    std::unordered_map<uint32_t, uint64_t> prev_pid_cpu_100ns_;
+    struct CpuBaseline {
+        uint64_t created;
+        uint64_t cpu_100ns;
+    };
+    std::unordered_map<uint32_t, CpuBaseline> prev_pid_cpu_;
+    std::unordered_map<std::string, uint32_t> cpu_remainder_100ns_;
     bool packages_scanned_ = false;
     bool bg_started_ = false;
     bool srum_loaded_ = false;

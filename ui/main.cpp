@@ -18,7 +18,11 @@
 #include <string>
 #include <thread>
 #if defined(_WIN32)
+#if defined(KTM_ENABLE_MCP)
 #include "app_modes.hpp"
+#include "ktm/win_utils.hpp"
+#include <vector>
+#endif
 #include "ktm/elevated_privilege_launcher.hpp"
 #include <dbghelp.h>
 #include <objbase.h>
@@ -408,13 +412,24 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // Headless `--mcp` (non-HTTP stdio MCP server) or CLI flags inside the single KTaskManager.exe binary.
-    {
+#if defined(KTM_ENABLE_MCP)
+    // The CRT's narrow argv uses the system code page, while the CLI expects UTF-8.
+    if (argc > 1) {
+        int count = 0;
+        auto wide = ::CommandLineToArgvW(::GetCommandLineW(), &count);
+        if (!wide) return 2;
+        std::vector<std::string> utf8;
+        utf8.reserve(count);
+        for (int i = 0; i < count; ++i) utf8.push_back(ktm::win::wide_to_utf8(wide[i]));
+        ::LocalFree(wide);
+        std::vector<char*> args;
+        args.reserve(count + 1);
+        for (auto& arg : utf8) args.push_back(arg.data());
+        args.push_back(nullptr);
         int headless_rc = 0;
-        if (ktm::mcp::try_handle_headless_args(argc, argv, headless_rc)) {
-            return headless_rc;
-        }
+        if (ktm::mcp::try_handle_headless_args(count, args.data(), headless_rc)) return headless_rc;
     }
+#endif
 #else
     (void)argc;
     (void)argv;
@@ -505,6 +520,7 @@ int main(int argc, char** argv) {
 
     auto state = std::make_shared<ktm::ui::UiAppState>();
     state->app = &app;
+    state->config_read_only = smoke_pages;
     ktm::ui::load_ui_config(*state);
 
     // Start background data collection IMMEDIATELY after config load (before window/D3D11/UI tree

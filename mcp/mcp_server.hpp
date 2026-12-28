@@ -11,6 +11,8 @@
 
 namespace ktm::mcp {
 
+std::optional<ProcessSortColumn> parse_sort_column(std::string_view s) noexcept;
+
 class McpServer {
 public:
     explicit McpServer(TaskManagerEngine& engine, uint32_t initial_delta_wait_ms = 250);

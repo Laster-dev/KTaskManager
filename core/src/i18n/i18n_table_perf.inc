@@ -6,7 +6,7 @@
 {"On battery", {"电池供电", "電池供電", "バッテリー駆動", "배터리 사용", "Sur batterie", "Akkubetrieb", "Con batería", "От батареи"}},
 {"% utilization (60 s)", {"% 利用率 (60 秒)", "% 使用率 (60 秒)", "% 使用率 (60 秒)", "% 사용률(60초)", "% d'utilisation (60 s)", "% Auslastung (60 s)", "% de uso (60 s)", "% использования (60 с)"}},
 {"% utilization", {"% 利用率", "% 使用率", "% 使用率", "% 사용률", "% d'utilisation", "% Auslastung", "% de uso", "% использования"}},
-{"60 seconds", {"60 秒", "60 秒", "60 秒", "60초", "60 secondes", "60 Sekunden", "60 segundos", "60 секунд"}},
+{"%d seconds", {"%d 秒", "%d 秒", "%d 秒", "%d초", "%d secondes", "%d Sekunden", "%d segundos", "%d секунд"}},
 {"Now", {"现在", "現在", "現在", "지금", "Maintenant", "Jetzt", "Ahora", "Сейчас"}},
 {"%d s ago", {"%d 秒前", "%d 秒前", "%d 秒前", "%d초 전", "il y a %d s", "vor %d s", "hace %d s", "%d с назад"}},
 {"Throughput", {"吞吐量", "輸送量", "スループット", "처리량", "Débit", "Durchsatz", "Rendimiento", "Пропускная способность"}},

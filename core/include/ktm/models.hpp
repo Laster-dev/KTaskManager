@@ -465,6 +465,7 @@ struct ThreadWaitChain {
 struct SystemSnapshot {
     uint64_t sequence_id = 0;
     uint64_t timestamp_ms = 0;
+    RingBuffer<uint64_t, 60> sample_times_ms;
     double sample_interval_sec = 0.0;
     bool is_elevated = false;
     bool srum_loaded = false;

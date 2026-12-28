@@ -80,7 +80,8 @@ struct ChartInspectState {
     bool active = false;
     bool pinned = false;              // 点击固定；悬停预览在鼠标移出图表后自动关闭
     bool data_paused = false;         // 全局更新速度处于「已暂停」
-    float sample_interval_sec = 1.0f; // 每个采样点对应的时间跨度（随更新速度变化）
+    float sample_interval_sec = 1.0f; // Fallback for padded samples without timestamps.
+    RingBuffer<uint64_t, 60> sample_times_ms;
     std::string chart_id;
     int sample_index = 59;
     float norm_x = 1.0f;
@@ -95,6 +96,7 @@ struct ChartInspectState {
 
 struct MonitoredProcessState {
     uint32_t pid = 0;
+    RingBuffer<uint64_t, 60> sample_times_ms;
     std::string page_id;       // e.g. "mon:1234"
     std::string display_name;  // 程序名称
     std::string image_path;
@@ -153,6 +155,8 @@ inline constexpr NavVisibilitySpec kNavVisibilitySpecs[kNavToggleItemCount] = {
 
 struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktm::TaskManagerEngine engine;
+    std::string config_path; // Empty selects the user's default settings file.
+    bool config_read_only = false;
     ktui::Application* app = nullptr;
     std::mutex app_dispatch_mutex;
     std::atomic<bool> app_shutting_down{false};
@@ -565,6 +569,9 @@ ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname,
 void clear_chart_inspect(UiAppState& state);
 void sync_inspect_sample_index(ChartInspectState& inspect, float lead);
 void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect);
+int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago);
+ktui::WidgetPtr make_time_axis_row(UiAppState& state, std::string chart_id,
+                                   std::shared_ptr<MonitoredProcessState> monitor = {});
 void begin_or_update_chart_inspect(
     UiAppState& state,
     const std::string& chart_id,

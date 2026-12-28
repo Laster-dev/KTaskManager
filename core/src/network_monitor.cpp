@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <string>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -25,8 +26,6 @@ constexpr GUID kUdpIpGuid = {
 constexpr GUID kDiskIoGuid = {
     0x3d6fa8d4, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
 
-constexpr wchar_t kSessionName[] = L"KTaskManagerNetTrace";
-
 #pragma pack(push, 1)
 struct NetEventPrefix {
     uint32_t pid;
@@ -39,6 +38,8 @@ struct NetEventPrefix {
 struct ProcessNetworkMonitor::Impl {
     std::atomic<bool> active{false};
     std::mutex lifecycle_mutex;
+    // A one-shot CLI must not stop a running desktop instance's trace.
+    std::wstring session_name = L"KTaskManagerNetTrace-" + std::to_wstring(::GetCurrentProcessId());
     TRACEHANDLE session_handle = 0;
     TRACEHANDLE trace_handle = INVALID_PROCESSTRACE_HANDLE;
     std::thread consumer_thread;
@@ -120,7 +121,7 @@ struct ProcessNetworkMonitor::Impl {
             trace_handle = INVALID_PROCESSTRACE_HANDLE;
         }
 
-        const std::size_t prop_size = sizeof(EVENT_TRACE_PROPERTIES) + sizeof(kSessionName) + 64;
+        const std::size_t prop_size = sizeof(EVENT_TRACE_PROPERTIES) + (session_name.size() + 1) * sizeof(wchar_t) + 64;
         std::vector<uint8_t> prop_buf(prop_size, 0);
         auto* props = reinterpret_cast<PEVENT_TRACE_PROPERTIES>(prop_buf.data());
         props->Wnode.BufferSize = static_cast<ULONG>(prop_size);
@@ -130,32 +131,22 @@ struct ProcessNetworkMonitor::Impl {
         props->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_DISK_IO;
         props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
 
-        // Stop any stale session with the same name first
-        ::ControlTraceW(0, kSessionName, props, EVENT_TRACE_CONTROL_STOP);
-
-        std::memset(prop_buf.data(), 0, prop_size);
-        props->Wnode.BufferSize = static_cast<ULONG>(prop_size);
-        props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-        props->Wnode.ClientContext = 1;
-        props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
-        props->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_DISK_IO;
-        props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-
-        ULONG rc = ::StartTraceW(&session_handle, kSessionName, props);
+        props->FlushTimer = 1;
+        ULONG rc = ::StartTraceW(&session_handle, session_name.c_str(), props);
         if (rc != ERROR_SUCCESS) {
             session_handle = 0;
             return false;
         }
 
         EVENT_TRACE_LOGFILEW logfile{};
-        logfile.LoggerName = const_cast<LPWSTR>(kSessionName);
+        logfile.LoggerName = session_name.data();
         logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
         logfile.EventRecordCallback = &Impl::event_record_callback;
         logfile.Context = this;
 
         trace_handle = ::OpenTraceW(&logfile);
         if (trace_handle == INVALID_PROCESSTRACE_HANDLE) {
-            ::ControlTraceW(session_handle, kSessionName, props, EVENT_TRACE_CONTROL_STOP);
+            ::ControlTraceW(session_handle, session_name.c_str(), props, EVENT_TRACE_CONTROL_STOP);
             session_handle = 0;
             return false;
         }
@@ -174,12 +165,12 @@ struct ProcessNetworkMonitor::Impl {
         std::lock_guard<std::mutex> lock(lifecycle_mutex);
         // Stop the ETW session FIRST so ProcessTrace() unblocks immediately
         if (session_handle != 0) {
-            const std::size_t prop_size = sizeof(EVENT_TRACE_PROPERTIES) + sizeof(kSessionName) + 64;
+            const std::size_t prop_size = sizeof(EVENT_TRACE_PROPERTIES) + (session_name.size() + 1) * sizeof(wchar_t) + 64;
             std::vector<uint8_t> prop_buf(prop_size, 0);
             auto* props = reinterpret_cast<PEVENT_TRACE_PROPERTIES>(prop_buf.data());
             props->Wnode.BufferSize = static_cast<ULONG>(prop_size);
             props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-            ::ControlTraceW(session_handle, kSessionName, props, EVENT_TRACE_CONTROL_STOP);
+            ::ControlTraceW(session_handle, session_name.c_str(), props, EVENT_TRACE_CONTROL_STOP);
             session_handle = 0;
         }
         if (trace_handle != INVALID_PROCESSTRACE_HANDLE) {

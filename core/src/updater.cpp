@@ -976,10 +976,36 @@ std::string Updater::extract_release_notes_from_atom(const std::string& atom_xml
         if (entry_end == std::string::npos) break;
         const std::string_view entry(atom_xml.data() + entry_start, entry_end - entry_start);
 
-        const bool matched =
-            entry.find(tag_needle) != std::string_view::npos ||
-            entry.find(id_needle) != std::string_view::npos ||
-            entry.find(title_needle) != std::string_view::npos;
+        // Ignore references inside release notes. An explicit release link
+        // takes precedence over a human-readable title or alternate entry ID.
+        const auto metadata = entry.substr(0, entry.find("<content"));
+        bool has_release_link = false;
+        bool matched = false;
+        for (size_t link = metadata.find("<link"); link != std::string_view::npos;) {
+            const auto end = metadata.find('>', link);
+            if (end == std::string_view::npos) break;
+            const auto element = metadata.substr(link, end - link);
+            link = metadata.find("<link", end + 1);
+            const auto href = element.find("href=");
+            if (href == std::string_view::npos || href + 6 >= element.size()) continue;
+            const char quote = element[href + 5];
+            if (quote != '"' && quote != '\'') continue;
+            const auto close = element.find(quote, href + 6);
+            if (close == std::string_view::npos) continue;
+            auto url = element.substr(href + 6, close - href - 6);
+            url = url.substr(0, url.find_first_of("?#"));
+            if (url.ends_with('/')) url.remove_suffix(1);
+            if (url.find("/releases/tag/") == std::string_view::npos) continue;
+            has_release_link = true;
+            if (url.ends_with(tag_needle)) {
+                matched = true;
+                break;
+            }
+        }
+        if (!has_release_link) {
+            matched = metadata.find(id_needle) != std::string_view::npos ||
+                      metadata.find(title_needle) != std::string_view::npos;
+        }
         if (matched) {
             const size_t c_open = entry.find("<content");
             if (c_open != std::string_view::npos) {

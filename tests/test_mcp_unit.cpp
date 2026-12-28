@@ -4,6 +4,7 @@
 #include "mcp_server.hpp"
 
 #include <Windows.h>
+#include <algorithm>
 #include <string>
 
 using namespace ktm;
@@ -137,9 +138,71 @@ void test_mcp_tools_list_and_live_calls() {
     KTM_EXPECT_TRUE(err_json->find("result")->get_bool("isError", false));
 }
 
+void test_integer_boundaries_and_ids() {
+    TaskManagerEngine engine;
+    McpServer server(engine, 0);
+    for (uint64_t n : {uint64_t{0}, uint64_t{42}, uint64_t{INT64_MAX},
+                       (uint64_t{1} << 63), (uint64_t{1} << 63) + 1, UINT64_MAX}) {
+        const auto digits = std::to_string(n);
+        const auto obj = parse_json(R"({"affinity_mask":)" + digits + "}");
+        uint64_t value = 0;
+        KTM_EXPECT_TRUE(obj && obj->try_get_u64("affinity_mask", value));
+        KTM_EXPECT_EQ(value, n);
+        KTM_EXPECT_EQ(dump_json(JsonValue(value)), digits);
+        const auto reply = server.handle_line(R"({"jsonrpc":"2.0","method":"ping","id":)" + digits + "}");
+        auto parsed = reply ? parse_json(*reply) : std::nullopt;
+        KTM_EXPECT_TRUE(parsed && parsed->try_get_u64("id", value));
+        KTM_EXPECT_EQ(value, n);
+    }
+    KTM_EXPECT_FALSE(parse_json("18446744073709551616"));
+    KTM_EXPECT_FALSE(parse_json("-9223372036854775809"));
+    const auto rounded = parse_json(R"({"mask":9223372036854775809.0})");
+    uint64_t mask = 0;
+    KTM_EXPECT_TRUE(rounded && !rounded->try_get_u64("mask", mask));
+    constexpr double precise = 1.2345678901234567;
+    const auto number = parse_json(dump_json(JsonValue(precise)));
+    KTM_EXPECT_TRUE(number && number->double_val == precise);
+}
+
+void test_connection_filter_and_startup_limit() {
+    TaskManagerEngine engine;
+    McpServer server(engine, 0);
+    auto call = [&](const std::string& tool, const std::string& args, bool error) {
+        const auto line = server.handle_line(
+            R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" +
+            tool + R"(","arguments":)" + args + "}}");
+        const auto parsed = line ? parse_json(*line) : std::nullopt;
+        const auto* result = parsed ? parsed->find("result") : nullptr;
+        KTM_EXPECT_TRUE(result && result->get_bool("isError", !error) == error);
+        const auto* items = result ? result->find("content") : nullptr;
+        if (!error && items && !items->arr_val.empty()) {
+            auto payload = parse_json(items->arr_val.front().get_string("text"));
+            KTM_EXPECT_TRUE(payload.has_value());
+            if (payload) return *payload;
+        }
+        return JsonValue{};
+    };
+    for (const auto* pid : {"null", "false", R"("42")", "-1", "1.5", "4294967296"}) {
+        call("list_connections", std::string(R"({"pid":)") + pid + "}", true);
+    }
+    KTM_EXPECT_FALSE(engine.latest_snapshot());
+    for (auto args : {"{}", R"({"pid":0})", R"({"pid":4294967295})"}) {
+        auto payload = call("list_connections", args, false);
+        KTM_EXPECT_TRUE(payload.find("connections"));
+    }
+    auto full = call("list_startup_apps", "{}", false);
+    auto limited = call("list_startup_apps", R"({"limit":1})", false);
+    KTM_EXPECT_EQ(limited.get_int("count", -1), std::min<int64_t>(1, full.get_int("count", -1)));
+    const auto* items = limited.find("startup_apps");
+    KTM_EXPECT_TRUE(items && items->arr_val.size() <= 1);
+    call("list_startup_apps", R"({"limit":0})", true);
+}
+
 } // namespace
 
 int main() {
+    ktm::test::run_test("integer_boundaries_and_ids", test_integer_boundaries_and_ids);
+    ktm::test::run_test("connection_filter_and_startup_limit", test_connection_filter_and_startup_limit);
     ktm::test::run_test("json_roundtrip_and_escapes", test_json_roundtrip_and_escapes);
     ktm::test::run_test("json_invalid_inputs", test_json_invalid_inputs);
     ktm::test::run_test("mcp_lifecycle_and_errors", test_mcp_lifecycle_and_errors);

@@ -6,6 +6,10 @@
 #include "ktm/controllers.hpp"
 #include "ktm/elevated_privilege_launcher.hpp"
 #include "ktm/engine.hpp"
+#include "ktm/cli_options.hpp"
+#include "ktm/config.hpp"
+
+#include <algorithm>
 #include "ktm/query.hpp"
 
 #include <chrono>
@@ -56,7 +60,7 @@ void print_help() {
         "  KTaskManager.exe [CLI options]   Run one-shot CLI query/action and exit\n\n"
         "CLI Options:\n"
         "  -h, --help                       Show this help message\n"
-        "  --json                           Output machine-readable JSON\n"
+        "  --json                           JSON output (multiple queries grouped by name)\n"
         "  --summary                        Show system CPU/Memory/Device summary\n"
         "  --top-processes [N]              Show top N processes (default: 15)\n"
         "  --sort <cpu|memory|disk|net|gpu|pid|name>  Sort column for --top-processes\n"
@@ -67,7 +71,7 @@ void print_help() {
         "  --connections                    Show active TCP/UDP connections\n"
         "  --find-lock <path>               Find PIDs locking a file\n"
         "  --kill <pid>                     Terminate a process by PID\n"
-        "  --limit <N>                      Limit returned items (default: 15)\n");
+        "  --limit <N>                      Positive count (default: 15; top/services/connections max 200/300/500)\n");
 }
 
 int run_mcp_mode() {
@@ -82,6 +86,7 @@ int run_mcp_mode() {
     ktm::SystemController::enable_debug_privilege();
 
     ktm::TaskManagerEngine engine;
+    engine.set_app_history_reset_time_ft(AppConfig::load().app_history_reset_time_ft);
     engine.set_active_mask(ktm::SampleMask::Processes | ktm::SampleMask::Performance);
     engine.start(ktm::UpdateSpeed::Normal);
 
@@ -92,7 +97,7 @@ int run_mcp_mode() {
     return rc;
 }
 
-int call_mcp_tool_cli(McpServer& server, const std::string& tool_name, JsonValue args) {
+bool query_cli(McpServer& server, const std::string& tool_name, JsonValue args, JsonValue& payload) {
     JsonValue params = JsonValue::object();
     params.set("name", tool_name);
     params.set("arguments", std::move(args));
@@ -103,23 +108,26 @@ int call_mcp_tool_cli(McpServer& server, const std::string& tool_name, JsonValue
     req.set("method", "tools/call");
     req.set("params", std::move(params));
 
-    auto resp_str = server.handle_line(dump_json(req));
-    if (!resp_str) return 1;
-    auto resp = parse_json(*resp_str);
-    if (!resp) return 1;
-
-    const auto* res = resp->find("result");
-    if (!res) {
-        std::fprintf(stderr, "%s\n", resp_str->c_str());
-        return 1;
+    const auto line = server.handle_line(dump_json(req));
+    const auto resp = line ? parse_json(*line) : std::nullopt;
+    const auto* res = resp ? resp->find("result") : nullptr;
+    const auto* content = res ? res->find("content") : nullptr;
+    if (!content || !content->is_array() || content->arr_val.empty()) {
+        std::fprintf(stderr, "Invalid response from %s.\n", tool_name.c_str());
+        return false;
     }
-    const bool is_err = res->get_bool("isError", false);
-    const auto* content = res->find("content");
-    if (content && content->is_array() && !content->arr_val.empty()) {
-        const std::string text = content->arr_val[0].get_string("text");
-        std::printf("%s\n", text.c_str());
+    const auto text = content->arr_val.front().get_string("text");
+    if (res->get_bool("isError", false)) {
+        std::fprintf(stderr, "%s\n", text.c_str());
+        return false;
     }
-    return is_err ? 1 : 0;
+    auto parsed = parse_json(text);
+    if (!parsed) {
+        std::fprintf(stderr, "Invalid JSON from %s.\n", tool_name.c_str());
+        return false;
+    }
+    payload = std::move(*parsed);
+    return true;
 }
 
 int run_cli_mode(int argc, char** argv) {
@@ -141,7 +149,7 @@ int run_cli_mode(int argc, char** argv) {
     uint32_t kill_pid = 0;
     std::string sort_by = "memory";
     std::string search;
-    std::size_t limit = 15;
+    uint32_t limit = 15;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -155,8 +163,9 @@ int run_cli_mode(int argc, char** argv) {
             show_summary = true;
         } else if (std::strcmp(arg, "--top-processes") == 0) {
             show_top = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-') {
-                limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
+            if (i + 1 < argc && argv[i + 1][0] != '-' && !parse_positive_count(argv[++i], limit)) {
+                std::fprintf(stderr, "Expected a positive integer after --top-processes.\n");
+                return 2;
             }
         } else if (std::strcmp(arg, "--sort") == 0 && i + 1 < argc) {
             sort_by = argv[++i];
@@ -182,17 +191,19 @@ int run_cli_mode(int argc, char** argv) {
                 std::fprintf(stderr, "Error: --kill requires a positive integer PID.\n");
                 return 2;
             }
-            const char* raw_pid = argv[++i];
-            char* ep = nullptr;
-            unsigned long parsed = (raw_pid[0] != '-') ? std::strtoul(raw_pid, &ep, 10) : 0;
-            if (!ep || *ep != '\0' || parsed == 0) {
-                std::fprintf(stderr, "Error: invalid PID '%s'.\n", raw_pid);
+            if (!parse_positive_count(argv[++i], kill_pid)) {
+                std::fprintf(stderr, "Invalid PID.\n");
                 return 2;
             }
             has_kill = true;
-            kill_pid = static_cast<uint32_t>(parsed);
-        } else if (std::strcmp(arg, "--limit") == 0 && i + 1 < argc) {
-            limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(arg, "--limit") == 0) {
+            if (i + 1 >= argc || !parse_positive_count(argv[++i], limit)) {
+                std::fprintf(stderr, "Expected a positive integer after --limit.\n");
+                return 2;
+            }
+        } else {
+            std::fprintf(stderr, "Unknown option or missing argument.\n");
+            return 2;
         }
     }
 
@@ -206,60 +217,79 @@ int run_cli_mode(int argc, char** argv) {
         show_summary = true;
     }
 
-    if (has_find_lock || has_kill) {
-        ktm::TaskManagerEngine engine;
-        McpServer server(engine, 0);
-        if (has_find_lock) {
-            JsonValue args = JsonValue::object();
-            args.set("file_path", find_lock_path);
-            return call_mcp_tool_cli(server, "find_file_locking_pids", std::move(args));
-        }
-        JsonValue args = JsonValue::object();
-        args.set("pid", kill_pid);
-        return call_mcp_tool_cli(server, "terminate_process", std::move(args));
+    const auto column = parse_sort_column(sort_by);
+    if (sort_by.empty() || !column) {
+        std::fprintf(stderr, "Invalid --sort column.\n");
+        return 2;
     }
-
-    if (want_json) {
-        ktm::TaskManagerEngine engine;
-        McpServer server(engine, 250);
-        if (show_top) {
-            JsonValue args = JsonValue::object();
-            args.set("sort_by", sort_by);
-            args.set("search", search);
-            args.set("limit", static_cast<int64_t>(limit));
-            return call_mcp_tool_cli(server, "list_processes", std::move(args));
-        }
-        if (show_perf) return call_mcp_tool_cli(server, "get_performance", JsonValue::object());
-        if (show_services) {
-            JsonValue args = JsonValue::object();
-            args.set("search", search);
-            args.set("limit", static_cast<int64_t>(limit));
-            return call_mcp_tool_cli(server, "list_services", std::move(args));
-        }
-        if (show_startup) {
-            JsonValue args = JsonValue::object();
-            args.set("search", search);
-            return call_mcp_tool_cli(server, "list_startup_apps", std::move(args));
-        }
-        if (show_connections) {
-            JsonValue args = JsonValue::object();
-            args.set("limit", static_cast<int64_t>(limit));
-            return call_mcp_tool_cli(server, "list_connections", std::move(args));
-        }
-        return call_mcp_tool_cli(server, "get_system_summary", JsonValue::object());
+    const int queries = show_summary + show_top + show_perf + show_services + show_startup + show_connections;
+    if ((has_find_lock || has_kill) && (queries || (has_find_lock && has_kill))) {
+        std::fprintf(stderr, "Use --find-lock or --kill as a separate command.\n");
+        return 2;
     }
 
     ktm::TaskManagerEngine engine;
+    const bool network = show_top && *column == ProcessSortColumn::Network;
+    if (network && !engine.start_network_monitor()) {
+        std::fprintf(stderr, "Network rates unavailable. ETW requires administrator access.\n");
+        return 1;
+    }
+    // Allow a full ETW flush interval between the baseline and rate sample.
+    const uint32_t wait_ms = network ? 1250 : 250;
+    const std::size_t top_limit = std::min(limit, 200u);
+    const std::size_t service_limit = std::min(limit, 300u);
+    const std::size_t connection_limit = std::min(limit, 500u);
+    if (want_json || has_find_lock || has_kill) {
+        McpServer server(engine, wait_ms);
+        JsonValue output = JsonValue::object();
+        auto query = [&](const char* key, const char* tool, JsonValue args) {
+            JsonValue payload;
+            if (!query_cli(server, tool, std::move(args), payload)) return false;
+            if (queries > 1) output.set(key, std::move(payload));
+            else output = std::move(payload);
+            return true;
+        };
+        auto list_args = [&]() {
+            auto args = JsonValue::object();
+            args.set("limit", limit);
+            args.set("search", search);
+            return args;
+        };
+        if (has_find_lock || has_kill) {
+            auto args = JsonValue::object();
+            if (has_find_lock) args.set("file_path", find_lock_path);
+            else args.set("pid", kill_pid);
+            if (!query("", has_find_lock ? "find_file_locking_pids" : "terminate_process", std::move(args))) return 1;
+        }
+        if (show_top) {
+            auto args = list_args();
+            args.set("sort_by", sort_by);
+            if (!query("top_processes", "list_processes", std::move(args))) return 1;
+        }
+        if (show_summary && !query("summary", "get_system_summary", JsonValue::object())) return 1;
+        if (show_perf && !query("performance", "get_performance", JsonValue::object())) return 1;
+        if (show_services && !query("services", "list_services", list_args())) return 1;
+        if (show_startup && !query("startup", "list_startup_apps", list_args())) return 1;
+        if (show_connections && !query("connections", "list_connections", list_args())) return 1;
+        std::printf("%s\n", dump_json(output).c_str());
+        return 0;
+    }
+
     ktm::SampleMask mask = ktm::SampleMask::Processes | ktm::SampleMask::Performance;
     if (show_services) mask = mask | ktm::SampleMask::Services;
     if (show_startup) mask = mask | ktm::SampleMask::Startup;
     if (show_connections) mask = mask | ktm::SampleMask::Connections;
 
     engine.sample_once(mask);
-    std::this_thread::sleep_for(std::chrono::milliseconds(350));
+    std::this_thread::sleep_for(std::chrono::milliseconds(network ? wait_ms : 350));
     auto snap = engine.sample_once(mask);
     if (!snap) {
         std::fprintf(stderr, "Failed to collect system snapshot.\n");
+        return 1;
+    }
+
+    if (network && !engine.is_network_etw_active()) {
+        std::fprintf(stderr, "Network rates unavailable. ETW stopped during sampling.\n");
         return 1;
     }
 
@@ -280,20 +310,12 @@ int run_cli_mode(int argc, char** argv) {
     }
 
     if (show_top) {
-        auto col = ktm::ProcessSortColumn::Memory;
-        if (sort_by == "cpu") col = ktm::ProcessSortColumn::Cpu;
-        else if (sort_by == "disk") col = ktm::ProcessSortColumn::Disk;
-        else if (sort_by == "net" || sort_by == "network") col = ktm::ProcessSortColumn::Network;
-        else if (sort_by == "gpu") col = ktm::ProcessSortColumn::Gpu;
-        else if (sort_by == "pid") col = ktm::ProcessSortColumn::Pid;
-        else if (sort_by == "name") col = ktm::ProcessSortColumn::Name;
-
-        auto list = ktm::SnapshotQuery::query_processes(*snap, col, {search, true});
-        std::printf("\n=== Top %zu Processes (by %s) ===\n", limit, sort_by.c_str());
+        auto list = ktm::SnapshotQuery::query_processes(*snap, *column, {search, true});
+        std::printf("\n=== Top %zu Processes (by %s) ===\n", top_limit, sort_by.c_str());
         std::printf("%-7s %-28s %6s %10s %10s %6s\n", "PID", "Name", "CPU%", "Memory", "Disk/s", "GPU%");
         std::size_t shown = 0;
         for (const auto* p : list) {
-            if (shown >= limit) break;
+            if (shown >= top_limit) break;
             if (p->pid == 0) continue;
             std::printf("%-7u %-28.28s %5.1f%% %10s %10s %5.1f%%\n",
                         p->pid, p->name.c_str(), p->cpu_percent,
@@ -324,10 +346,10 @@ int run_cli_mode(int argc, char** argv) {
 
     if (show_services) {
         auto list = ktm::SnapshotQuery::query_services(*snap, ktm::ServiceSortColumn::Name, {search, false});
-        std::printf("\n=== Services (first %zu of %zu) ===\n", limit, list.size());
+        std::printf("\n=== Services (first %zu of %zu) ===\n", service_limit, list.size());
         std::size_t shown = 0;
         for (const auto* s : list) {
-            if (shown >= limit) break;
+            if (shown >= service_limit) break;
             std::printf("%-28.28s PID=%-6u %s\n", s->name.c_str(), s->pid, s->display_name.c_str());
             ++shown;
         }
@@ -335,6 +357,7 @@ int run_cli_mode(int argc, char** argv) {
 
     if (show_startup) {
         auto list = ktm::SnapshotQuery::query_startup_apps(*snap, search);
+        if (list.size() > limit) list.resize(limit);
         std::printf("\n=== Startup Apps (%zu) ===\n", list.size());
         for (const auto* s : list) {
             std::printf("%-30.30s [%s] %s\n", s->name.c_str(), s->enabled ? "Enabled" : "Disabled", s->target_path.c_str());
@@ -342,10 +365,10 @@ int run_cli_mode(int argc, char** argv) {
     }
 
     if (show_connections) {
-        std::printf("\n=== Connections (first %zu of %zu) ===\n", limit, snap->connections.size());
+        std::printf("\n=== Connections (first %zu of %zu) ===\n", connection_limit, snap->connections.size());
         std::size_t shown = 0;
         for (const auto& c : snap->connections) {
-            if (shown >= limit) break;
+            if (shown >= connection_limit) break;
             std::printf("%-5s %-21s:%-5u -> %-21s:%-5u %-11s PID=%u (%s)\n",
                         c.protocol.c_str(), c.local_addr.c_str(), c.local_port,
                         c.remote_addr.c_str(), c.remote_port, c.state.c_str(),
@@ -364,6 +387,9 @@ bool is_headless_flag(const char* arg) noexcept {
            std::strcmp(arg, "--help") == 0 ||
            std::strcmp(arg, "--cli") == 0 ||
            std::strcmp(arg, "--json") == 0 ||
+           std::strcmp(arg, "--sort") == 0 ||
+           std::strcmp(arg, "--limit") == 0 ||
+           std::strcmp(arg, "--search") == 0 ||
            std::strcmp(arg, "--summary") == 0 ||
            std::strcmp(arg, "--top-processes") == 0 ||
            std::strcmp(arg, "--performance") == 0 ||
