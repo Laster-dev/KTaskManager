@@ -48,7 +48,7 @@ std::shared_ptr<MonitoredProcessState> find_monitored(const UiAppState& state, u
 }
 
 bool matches_instance(const MonitoredProcessState& mp, const ProcessInfo& process) {
-    return mp.pid == process.pid &&
+    return mp.pid == process.pid && process.create_time_100ns != 0 &&
            (!mp.has_sample || mp.latest.create_time_100ns == process.create_time_100ns);
 }
 
@@ -321,7 +321,6 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
         preview.max_val = 100.0f;
         sync_inspect_timing(state, preview);
         populate_monitor_inspect(mp, tab, preview);
-        sync_inspect_sample_index(preview, phase);
         draw_chart_inspect_overlay(ctx, box, preview, theme.is_dark);
     }
 }
@@ -688,8 +687,11 @@ bool is_process_monitored(const UiAppState& state, uint32_t pid) noexcept {
     return proc && matches_instance(*mp, *proc);
 }
 
-void start_monitoring_process(UiAppState& state, uint32_t pid) {
-    if (pid == 0) return;
+void start_monitoring_process(UiAppState& state, uint32_t pid, uint64_t created) {
+    const auto snap = state.snapshot;
+    if (!snap || pid == 0 || created == 0) return;
+    const auto* proc = SnapshotQuery::find_process_by_pid(*snap, pid);
+    if (!proc || proc->create_time_100ns != created) return;
     if (auto existing = find_monitored(state, pid)) {
         if (is_process_monitored(state, pid)) {
             state.nav_selected.set(existing->page_id);
@@ -718,22 +720,18 @@ void start_monitoring_process(UiAppState& state, uint32_t pid) {
     });
     mp->etw_snapshot = mp->etw_monitor->snapshot();
 
-    if (state.snapshot) {
-        if (const auto* proc = ktm::SnapshotQuery::find_process_by_pid(*state.snapshot, pid)) {
-            mp->display_name = !proc->display_name.empty() ? proc->display_name : proc->name;
-            mp->image_path = proc->image_path;
-            if (!proc->package_full_name.empty()) {
-                auto pkg_img = state.engine.icon_cache().get_icon_for_package(
-                    proc->package_full_name, proc->image_path, proc->aumid);
-                if (pkg_img && pkg_img->valid()) {
-                    const uint64_t pkg_hash = std::hash<std::string>{}(proc->package_full_name + "|" + proc->aumid);
-                    mp->icon = CachedRowIcon{pkg_hash ? pkg_hash : 1ULL, pkg_img};
-                    mp->header_icon = mp->icon;
-                }
-            }
-            record_sample(*mp, *proc, state.snapshot->timestamp_ms);
+    mp->display_name = !proc->display_name.empty() ? proc->display_name : proc->name;
+    mp->image_path = proc->image_path;
+    if (!proc->package_full_name.empty()) {
+        auto pkg_img = state.engine.icon_cache().get_icon_for_package(
+            proc->package_full_name, proc->image_path, proc->aumid);
+        if (pkg_img && pkg_img->valid()) {
+            const uint64_t pkg_hash = std::hash<std::string>{}(proc->package_full_name + "|" + proc->aumid);
+            mp->icon = CachedRowIcon{pkg_hash ? pkg_hash : 1ULL, pkg_img};
+            mp->header_icon = mp->icon;
         }
     }
+    record_sample(*mp, *proc, snap->timestamp_ms);
     if (!mp->icon.image) {
         mp->icon = resolve_row_icon_sized(state.engine.icon_cache(), mp->image_path, 32);
     }

@@ -44,6 +44,24 @@ foreach ($argsLine in '--top-processes 0','--top-processes -1','--limit','--limi
         Assert-Query ($r.Code -ne 0 -and !$r.Output -and $r.Diagnostic.Length -gt 0) 'invalid CLI input accepted'
     }
 }
+foreach ($argsLine in '--startup --search --json', '--top-processes 1 --search --json', '--search --mcp', '--search --help', '--search') {
+    $r = Invoke-Query $argsLine -AllowError
+    Assert-Query ($r.Code -eq 2 -and !$r.Output -and $r.Diagnostic.Contains('--search')) 'missing search value'
+}
+$data = (Invoke-Query '--top-processes 1 --search=--json --json').Output | ConvertFrom-Json
+Assert-Query ($null -ne $data.processes) 'literal option search'
+foreach ($argsLine in '--summary --performance', '--performance --summary', '--top-processes 1 --performance --summary --startup --services --connections') {
+    $data = (Invoke-Query ($argsLine + ' --json')).Output | ConvertFrom-Json
+    Assert-Query ($null -ne $data.summary.cpu.utilization_percent -and
+        $data.summary.cpu.utilization_percent -eq $data.performance.cpu.total_utilization -and
+        $data.summary.cpu.kernel_percent -eq $data.performance.cpu.kernel_utilization -and
+        $data.summary.memory.in_use_bytes -eq $data.performance.memory.in_use_bytes -and
+        $data.summary.memory.available_bytes -eq $data.performance.memory.available_bytes) 'one snapshot per command'
+    if ($argsLine.Contains('--top-processes')) {
+        Assert-Query ($null -ne $data.top_processes -and $null -ne $data.startup -and
+            $null -ne $data.services -and $null -ne $data.connections) 'all requested groups'
+    }
+}
 foreach ($argsLine in '--services --summary', '--summary --services','--services --startup') {
     $data = (Invoke-Query ($argsLine + ' --limit 1 --json')).Output | ConvertFrom-Json
     Assert-Query ($null -ne $data.services -and $data.services.returned -le 1) 'services group'

@@ -296,10 +296,11 @@ bool get_positive_limit(const JsonValue& args,
     return true;
 }
 
-McpServer::McpServer(TaskManagerEngine& engine, uint32_t initial_delta_wait_ms)
-    : engine_(engine), initial_delta_wait_ms_(initial_delta_wait_ms) {}
+McpServer::McpServer(TaskManagerEngine& engine, uint32_t initial_delta_wait_ms, SnapshotPtr cli_snapshot)
+    : engine_(engine), cli_snapshot_(std::move(cli_snapshot)), initial_delta_wait_ms_(initial_delta_wait_ms) {}
 
 SnapshotPtr McpServer::acquire_snapshot(SampleMask mask, bool force_refresh) {
+    if (cli_snapshot_) return cli_snapshot_;
     if (!force_refresh) {
         if (auto snap = engine_.latest_snapshot()) {
             const uint32_t bg_mask = static_cast<uint32_t>(SampleMask::Processes | SampleMask::Performance);

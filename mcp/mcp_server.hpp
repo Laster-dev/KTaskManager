@@ -15,7 +15,8 @@ std::optional<ProcessSortColumn> parse_sort_column(std::string_view s) noexcept;
 
 class McpServer {
 public:
-    explicit McpServer(TaskManagerEngine& engine, uint32_t initial_delta_wait_ms = 250);
+    explicit McpServer(TaskManagerEngine& engine, uint32_t initial_delta_wait_ms = 250,
+                       SnapshotPtr cli_snapshot = {});
 
     // Processes a single NDJSON line. Returns std::nullopt for notifications (no response).
     std::optional<std::string> handle_line(std::string_view line);
@@ -28,6 +29,7 @@ public:
 private:
     TaskManagerEngine& engine_;
     WslManager wsl_manager_;
+    const SnapshotPtr cli_snapshot_; // Shared by all tools in a single CLI query.
     uint32_t initial_delta_wait_ms_ = 250;
     bool initialized_ = false;
     bool has_warm_delta_ = false;

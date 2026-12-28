@@ -83,7 +83,6 @@ struct ChartInspectState {
     float sample_interval_sec = 1.0f; // Fallback for padded samples without timestamps.
     RingBuffer<uint64_t, 60> sample_times_ms;
     std::string chart_id;
-    int sample_index = 59;
     float norm_x = 1.0f;
     float frozen_phase = 0.0f;
     float max_val = 100.0f;
@@ -567,7 +566,7 @@ ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath);
 ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname, const char* dump_label);
 
 void clear_chart_inspect(UiAppState& state);
-void sync_inspect_sample_index(ChartInspectState& inspect, float lead);
+int chart_seconds_at(const ChartInspectState& inspect, float norm_x);
 void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect);
 int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago);
 ktui::WidgetPtr make_time_axis_row(UiAppState& state, std::string chart_id,
@@ -587,7 +586,7 @@ void draw_chart_inspect_overlay(
     bool is_dark);
 
 // Per-process live monitoring lifecycle & page builder
-void start_monitoring_process(UiAppState& state, uint32_t pid);
+void start_monitoring_process(UiAppState& state, uint32_t pid, uint64_t created);
 void stop_monitoring_process(UiAppState& state, uint32_t pid);
 bool is_process_monitored(const UiAppState& state, uint32_t pid) noexcept;
 void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap);

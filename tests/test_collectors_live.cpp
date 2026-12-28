@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <latch>
 #include <thread>
 #include <Windows.h>
 
@@ -145,6 +146,43 @@ static void test_callback_reset_and_reentry() {
     KTM_EXPECT_TRUE(engine.app_history_reset_time_ft() != 0);
 }
 
+static void test_slow_subscriber_and_cancellation() {
+    TaskManagerEngine engine;
+    std::latch entered{1}, resume{1};
+    unsigned blocked_calls = 0;
+    std::vector<uint64_t> delivered;
+    auto slow = engine.subscribe([&](const SnapshotPtr&) {
+        if (++blocked_calls == 1) {
+            entered.count_down();
+            resume.wait();
+        }
+    });
+    auto active = engine.subscribe([&](const SnapshotPtr& s) { delivered.push_back(s->sequence_id); });
+    std::thread publisher([&] { engine.sample_once(SampleMask::Performance); });
+    entered.wait();
+    std::vector<std::weak_ptr<const SystemSnapshot>> queued;
+    for (int i = 0; i < 15; ++i) queued.push_back(engine.sample_once(SampleMask::Performance));
+    engine.unsubscribe(slow);
+    unsigned retained = 0;
+    for (const auto& weak : queued) if (!weak.expired()) ++retained;
+    resume.count_down();
+    publisher.join();
+    KTM_EXPECT_EQ(retained, 8u);
+    KTM_EXPECT_EQ(blocked_calls, 1u);
+    KTM_EXPECT_EQ(delivered, (std::vector<uint64_t>{1, 9, 10, 11, 12, 13, 14, 15, 16}));
+    engine.unsubscribe(active);
+
+    unsigned nested_calls = 0;
+    uint64_t self = 0;
+    self = engine.subscribe([&](const SnapshotPtr&) {
+        ++nested_calls;
+        engine.sample_once(SampleMask::Performance);
+        engine.unsubscribe(self);
+    });
+    engine.sample_once(SampleMask::Performance);
+    KTM_EXPECT_EQ(nested_calls, 1u);
+}
+
 static void test_idle_mask_and_wakeup() {
     TaskManagerEngine engine;
     const auto idle = static_cast<SampleMask>(0);
@@ -176,6 +214,7 @@ static void test_idle_mask_and_wakeup() {
 
 int main() {
     ktm::test::run_test("CallbackResetAndReentry", test_callback_reset_and_reentry);
+    ktm::test::run_test("SlowSubscriberAndCancellation", test_slow_subscriber_and_cancellation);
     ktm::test::run_test("IdleMaskAndWakeup", test_idle_mask_and_wakeup);
     ktm::test::run_test("LiveDualSampleAllCollectors", test_live_dual_sample);
     ktm::test::run_test("AsyncSamplingLifecycle", test_async_sampling_lifecycle);

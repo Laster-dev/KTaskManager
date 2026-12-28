@@ -707,6 +707,16 @@ static void test_updater_semver_proxy_and_sha256() {
     const std::string right = R"(<entry><link href="/releases/tag/v1.2.1"/><content>one</content></entry>)";
     KTM_EXPECT_TRUE(Updater::extract_release_notes_from_atom(wrong, "v1.2.1").empty());
     KTM_EXPECT_EQ(Updater::extract_release_notes_from_atom(wrong + right, "v1.2.1"), "one");
+    const std::string after =
+        R"(<entry><content>after</content><link rel="alternate" href = '/releases/tag/v1.2.1?source=test'/></entry>)";
+    const std::string spaced =
+        "<entry><link data-href='/releases/tag/v1.2.10' href\n =\t\"/releases/tag/v1.2.1/\"/><content>ok</content></entry>";
+    const std::string misleading =
+        R"(<entry><title>v1.2.1</title><content><link href='/releases/tag/v1.2.1'/></content>)"
+        R"(<link href = "/releases/tag/v1.2.10"/></entry>)";
+    KTM_EXPECT_EQ(Updater::extract_release_notes_from_atom(after, "v1.2.1"), "after");
+    KTM_EXPECT_EQ(Updater::extract_release_notes_from_atom(spaced, "v1.2.1"), "ok");
+    KTM_EXPECT_TRUE(Updater::extract_release_notes_from_atom(misleading, "v1.2.1").empty());
     KTM_EXPECT_FALSE(Updater::is_newer_version(std::string("v") + KTM_APP_VERSION, Updater::current_version()));
 }
 

@@ -341,7 +341,6 @@ void begin_or_update_chart_inspect(
     }
 
     state.chart_inspect.norm_x = norm_x;
-    sync_inspect_sample_index(state.chart_inspect, state.chart_inspect.frozen_phase);
     state.chart_inspect_rev.set(state.chart_inspect_rev.get() + 1);
 }
 
@@ -413,9 +412,7 @@ void draw_chart_inspect_overlay(
     }
 
     // 悬浮层文字与尺寸计算
-    const size_t sample_count = inspect.frozen_series.empty() ? 60 : inspect.frozen_series[0].vals.size();
-    const int samples_ago = std::max(0, static_cast<int>(sample_count) - 1 - inspect.sample_index);
-    const int sec_ago = chart_seconds_ago(inspect, samples_ago);
+    const int sec_ago = chart_seconds_at(inspect, inspect.norm_x);
     char hdr_buf[96]{};
     if (sec_ago <= 0) {
         std::snprintf(hdr_buf, sizeof(hdr_buf), "%s", KTMT("Now"));
@@ -509,44 +506,53 @@ int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago) {
     return static_cast<int>(std::lround(seconds));
 }
 
-void sync_inspect_sample_index(ChartInspectState& inspect, float lead) {
-    size_t n = 60;
-    if (!inspect.frozen_series.empty() && !inspect.frozen_series[0].vals.empty()) {
-        n = inspect.frozen_series[0].vals.size();
-    }
-    const float denom = (n >= 3) ? static_cast<float>(n - 2) : 1.0f;
-    const float fidx = static_cast<float>(n - 1) - ((1.0f - inspect.norm_x) * denom + lead);
-    inspect.sample_index = std::clamp(
-        static_cast<int>(std::lround(fidx)), 0, static_cast<int>(n - 1));
+int chart_seconds_at(const ChartInspectState& inspect, float norm_x) {
+    // Match the waveform's horizontal transform, including the scrolling point
+    // just beyond the right edge. Timestamps are relative to the latest sample.
+    const int n = inspect.frozen_series.empty() || inspect.frozen_series.front().vals.empty()
+        ? 60 : static_cast<int>(inspect.frozen_series.front().vals.size());
+    const float phase = std::clamp(inspect.frozen_phase, 0.0f, 1.0f);
+    const float pos = (n - 1) - ((1.0f - std::clamp(norm_x, 0.0f, 1.0f)) * std::max(1, n - 2) + phase);
+    const int index = std::clamp(static_cast<int>(std::lround(pos)), 0, n - 1);
+    return chart_seconds_ago(inspect, n - 1 - index);
 }
 
 ktui::WidgetPtr make_time_axis_row(UiAppState& state, std::string chart_id,
                                    std::shared_ptr<MonitoredProcessState> monitor) {
     const auto muted = ktui::ThemeContext::current().colors.text_secondary;
-    auto label = [&state, chart_id, monitor]() {
-        const auto& frozen = state.chart_inspect;
-        const bool pinned = frozen.active && frozen.pinned &&
-            (monitor ? frozen.chart_id == chart_id + ":" + std::to_string(monitor->active_tab.get())
-                     : frozen.chart_id == chart_id);
-        ChartInspectState live;
-        if (!pinned) {
-            sync_inspect_timing(state, live);
-            if (monitor) live.sample_times_ms = monitor->sample_times_ms;
-        }
-        // The waveform reserves one point at each edge for smooth scrolling.
-        const int span = chart_seconds_ago(pinned ? frozen : live, 58);
-        char buf[80]{};
-        std::snprintf(buf, sizeof(buf), KTMT("%d seconds"), span);
-        return std::string(buf);
-    };
-    auto refresh = [label](ktui::RenderText& t, uint64_t) { t.set_text(label()); };
-    return ktui::HStack {
-        ktui::Text(label()).font_size(11.0f).color(muted)
+    auto endpoint = [&state, chart_id, monitor, muted](bool left) {
+        auto label = [&state, chart_id, monitor, left]() {
+            const auto& frozen = state.chart_inspect;
+            const bool pinned = frozen.active && frozen.pinned &&
+                (monitor ? frozen.chart_id == chart_id + ":" + std::to_string(monitor->active_tab.get())
+                         : frozen.chart_id == chart_id);
+            ChartInspectState live;
+            if (!pinned) {
+                sync_inspect_timing(state, live);
+                live.frozen_phase = state.chart_scroll_phase.get();
+                if (monitor) live.sample_times_ms = monitor->sample_times_ms;
+            }
+            const int seconds = chart_seconds_at(pinned ? frozen : live, left ? 0.0f : 1.0f);
+            if (!left) return std::to_string(seconds);
+            char buf[80]{};
+            std::snprintf(buf, sizeof(buf), KTMT("%d seconds"), seconds);
+            return std::string(buf);
+        };
+        auto refresh = [label](ktui::RenderText& t, uint64_t) { t.set_text(label()); };
+        return ktui::Text(label()).font_size(11.0f).color(muted).tabular_nums(true)
             .bind(state.rev, refresh)
             .bind(state.chart_inspect_rev, refresh)
-            .bind(state.update_speed_idx, [label](ktui::RenderText& t, int) { t.set_text(label()); }),
-        ktui::Spacer(),
-        ktui::Text("0").font_size(11.0f).color(muted).tabular_nums(true)
+            .bind(state.update_speed_idx, [label](ktui::RenderText& t, int) { t.set_text(label()); })
+            .bind(state.chart_scroll_phase, [label, shifted = std::make_shared<bool>(state.chart_scroll_phase.get() > 0.5f)]
+                  (ktui::RenderText& t, float phase) {
+                // Only crossing half a sample changes the rounded endpoint index.
+                if (*shifted == (phase > 0.5f)) return;
+                *shifted = phase > 0.5f;
+                t.set_text(label());
+            });
+    };
+    return ktui::HStack {
+        endpoint(true), ktui::Spacer(), endpoint(false)
     }.align_items(ktui::AlignItems::Center);
 }
 
@@ -755,7 +761,6 @@ void paint_frozen_or_live(
         preview.max_val = 100.0f;
         sync_inspect_timing(state, preview);
         inspect_fn(preview);
-        sync_inspect_sample_index(preview, state.chart_scroll_phase.get());
         // 悬停提示叠在同一画布上：禁用整像素平移搬移，否则旧提示像素会随波形一起被平移（拖影）
         chart_scroll_track_invalidate(chart_id.c_str());
         draw_win11_waveform(ctx, box, live_series, live_max_val, live_accent, is_dark,

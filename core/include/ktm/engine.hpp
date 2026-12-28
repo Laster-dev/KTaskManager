@@ -57,7 +57,9 @@ public:
     [[nodiscard]] bool is_network_etw_active() const noexcept;
 
     // Subscribers run in publication order, outside engine locks. Concurrent
-    // or nested samples can return before their queued callbacks run.
+    // or nested samples can return before their queued callbacks run. During
+    // overload, only the eight newest queued snapshots are retained.
+    // Unsubscribe cancels queued calls, but does not wait for an in-flight call.
     uint64_t subscribe(SnapshotCallback cb);
     void unsubscribe(uint64_t token);
 

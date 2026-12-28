@@ -64,7 +64,7 @@ void print_help() {
         "  --summary                        Show system CPU/Memory/Device summary\n"
         "  --top-processes [N]              Show top N processes (default: 15)\n"
         "  --sort <cpu|memory|disk|net|gpu|pid|name>  Sort column for --top-processes\n"
-        "  --search <text>                  Filter processes/services/startup items\n"
+        "  --search <text>                  Filter processes/services/startup items (also --search=<text>)\n"
         "  --performance                    Show detailed CPU/Memory/Disk/Net/GPU metrics\n"
         "  --services                       Show Windows services\n"
         "  --startup                        Show Windows startup entries\n"
@@ -130,6 +130,8 @@ bool query_cli(McpServer& server, const std::string& tool_name, JsonValue args, 
     return true;
 }
 
+bool is_headless_flag(const char* arg) noexcept;
+
 int run_cli_mode(int argc, char** argv) {
     ensure_console_attached();
     ktm::ElevatedPrivilegeLauncher::install();
@@ -169,8 +171,14 @@ int run_cli_mode(int argc, char** argv) {
             }
         } else if (std::strcmp(arg, "--sort") == 0 && i + 1 < argc) {
             sort_by = argv[++i];
-        } else if (std::strcmp(arg, "--search") == 0 && i + 1 < argc) {
+        } else if (std::strcmp(arg, "--search") == 0) {
+            if (i + 1 >= argc || is_headless_flag(argv[i + 1])) {
+                std::fprintf(stderr, "Expected search text after --search. Use --search=<text> for literal options.\n");
+                return 2;
+            }
             search = argv[++i];
+        } else if (std::strncmp(arg, "--search=", 9) == 0) {
+            search = arg + 9;
         } else if (std::strcmp(arg, "--performance") == 0) {
             show_perf = true;
         } else if (std::strcmp(arg, "--services") == 0) {
@@ -239,8 +247,30 @@ int run_cli_mode(int argc, char** argv) {
     const std::size_t top_limit = std::min(limit, 200u);
     const std::size_t service_limit = std::min(limit, 300u);
     const std::size_t connection_limit = std::min(limit, 500u);
+    // Use the same samples for every group, even for tools that normally force a refresh.
+    SnapshotPtr snap;
+    if (queries > 0) {
+        auto mask = static_cast<SampleMask>(0);
+        if (show_top || show_summary || show_connections || !want_json) mask = mask | SampleMask::Processes;
+        if (show_perf || show_summary || !want_json) mask = mask | SampleMask::Performance;
+        if (show_services) mask = mask | SampleMask::Services;
+        if (show_startup) mask = mask | SampleMask::Startup;
+        if (show_connections) mask = mask | SampleMask::Connections;
+        engine.sample_once(mask);
+        std::this_thread::sleep_for(std::chrono::milliseconds(network || want_json ? wait_ms : 350));
+        snap = engine.sample_once(mask);
+        if (!snap) {
+            std::fprintf(stderr, "Failed to collect system snapshot.\n");
+            return 1;
+        }
+        if (network && !engine.is_network_etw_active()) {
+            std::fprintf(stderr, "Network rates unavailable. ETW stopped during sampling.\n");
+            return 1;
+        }
+    }
+
     if (want_json || has_find_lock || has_kill) {
-        McpServer server(engine, wait_ms);
+        McpServer server(engine, wait_ms, snap);
         JsonValue output = JsonValue::object();
         auto query = [&](const char* key, const char* tool, JsonValue args) {
             JsonValue payload;
@@ -273,24 +303,6 @@ int run_cli_mode(int argc, char** argv) {
         if (show_connections && !query("connections", "list_connections", list_args())) return 1;
         std::printf("%s\n", dump_json(output).c_str());
         return 0;
-    }
-
-    ktm::SampleMask mask = ktm::SampleMask::Processes | ktm::SampleMask::Performance;
-    if (show_services) mask = mask | ktm::SampleMask::Services;
-    if (show_startup) mask = mask | ktm::SampleMask::Startup;
-    if (show_connections) mask = mask | ktm::SampleMask::Connections;
-
-    engine.sample_once(mask);
-    std::this_thread::sleep_for(std::chrono::milliseconds(network ? wait_ms : 350));
-    auto snap = engine.sample_once(mask);
-    if (!snap) {
-        std::fprintf(stderr, "Failed to collect system snapshot.\n");
-        return 1;
-    }
-
-    if (network && !engine.is_network_etw_active()) {
-        std::fprintf(stderr, "Network rates unavailable. ETW stopped during sampling.\n");
-        return 1;
     }
 
     if (show_summary) {
@@ -390,6 +402,7 @@ bool is_headless_flag(const char* arg) noexcept {
            std::strcmp(arg, "--sort") == 0 ||
            std::strcmp(arg, "--limit") == 0 ||
            std::strcmp(arg, "--search") == 0 ||
+           std::strncmp(arg, "--search=", 9) == 0 ||
            std::strcmp(arg, "--summary") == 0 ||
            std::strcmp(arg, "--top-processes") == 0 ||
            std::strcmp(arg, "--performance") == 0 ||
@@ -406,7 +419,8 @@ bool try_handle_headless_args(int argc, char** argv, int& exit_code_out) {
     bool is_mcp = false;
     bool is_cli = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--mcp") == 0) {
+        if (std::strcmp(argv[i], "--mcp") == 0 &&
+            !(i > 1 && std::strcmp(argv[i - 1], "--search") == 0)) {
             is_mcp = true;
             break;
         }

@@ -978,21 +978,46 @@ std::string Updater::extract_release_notes_from_atom(const std::string& atom_xml
 
         // Ignore references inside release notes. An explicit release link
         // takes precedence over a human-readable title or alternate entry ID.
-        const auto metadata = entry.substr(0, entry.find("<content"));
+        const size_t c_open = entry.find("<content");
+        if (c_open == std::string_view::npos) {
+            pos = entry_end + 8;
+            continue;
+        }
+        const size_t c_gt = entry.find('>', c_open);
+        const size_t c_close = entry.find("</content>", c_open);
+        if (c_gt == std::string_view::npos || c_close == std::string_view::npos || c_close <= c_gt) {
+            pos = entry_end + 8;
+            continue;
+        }
+        std::string metadata(entry.substr(0, c_open));
+        metadata.append(entry.substr(c_close + std::string_view("</content>").size()));
         bool has_release_link = false;
         bool matched = false;
         for (size_t link = metadata.find("<link"); link != std::string_view::npos;) {
             const auto end = metadata.find('>', link);
             if (end == std::string_view::npos) break;
-            const auto element = metadata.substr(link, end - link);
+            auto attrs = std::string_view(metadata).substr(link + 5, end - link - 5);
             link = metadata.find("<link", end + 1);
-            const auto href = element.find("href=");
-            if (href == std::string_view::npos || href + 6 >= element.size()) continue;
-            const char quote = element[href + 5];
-            if (quote != '"' && quote != '\'') continue;
-            const auto close = element.find(quote, href + 6);
-            if (close == std::string_view::npos) continue;
-            auto url = element.substr(href + 6, close - href - 6);
+            constexpr std::string_view space = " \t\r\n";
+            if (attrs.empty() || space.find(attrs.front()) == std::string_view::npos) continue;
+            std::string_view url;
+            while (!attrs.empty()) {
+                const auto start = attrs.find_first_not_of(space);
+                if (start == std::string_view::npos) break;
+                const auto sep = attrs.find_first_of("= \t\r\n", start);
+                if (sep == std::string_view::npos) break;
+                const auto eq = attrs.find_first_not_of(space, sep);
+                if (eq == std::string_view::npos || attrs[eq] != '=') break;
+                const auto quote = attrs.find_first_not_of(space, eq + 1);
+                if (quote == std::string_view::npos || (attrs[quote] != '"' && attrs[quote] != '\'')) break;
+                const auto close = attrs.find(attrs[quote], quote + 1);
+                if (close == std::string_view::npos) break;
+                if (attrs.substr(start, sep - start) == "href") {
+                    url = attrs.substr(quote + 1, close - quote - 1);
+                    break;
+                }
+                attrs.remove_prefix(close + 1);
+            }
             url = url.substr(0, url.find_first_of("?#"));
             if (url.ends_with('/')) url.remove_suffix(1);
             if (url.find("/releases/tag/") == std::string_view::npos) continue;
@@ -1007,17 +1032,8 @@ std::string Updater::extract_release_notes_from_atom(const std::string& atom_xml
                       metadata.find(title_needle) != std::string_view::npos;
         }
         if (matched) {
-            const size_t c_open = entry.find("<content");
-            if (c_open != std::string_view::npos) {
-                const size_t c_gt = entry.find('>', c_open);
-                const size_t c_close = (c_gt != std::string_view::npos) ? entry.find("</content>", c_gt + 1) : std::string_view::npos;
-                if (c_gt != std::string_view::npos && c_close != std::string_view::npos && c_close > c_gt + 1) {
-                    const std::string_view raw_content = entry.substr(c_gt + 1, c_close - (c_gt + 1));
-                    const std::string unescaped_html = decode_xml_entities(raw_content);
-                    return html_to_plain_text(unescaped_html);
-                }
-            }
-            return {};
+            const auto raw_content = entry.substr(c_gt + 1, c_close - c_gt - 1);
+            return html_to_plain_text(decode_xml_entities(raw_content));
         }
         pos = entry_end + 8;
     }

@@ -88,17 +88,78 @@ void test_monitor_instance() {
     }
 }
 
+void test_monitor_missing_identity() {
+    auto st = std::make_shared<UiAppState>();
+    st->config_read_only = true;
+    auto snap = std::make_shared<SystemSnapshot>();
+    ProcessInfo p{};
+    p.pid = 3999999999u;
+    p.name = "instance.exe";
+    snap->processes = {p};
+    st->snapshot = snap;
+    // A default creation time cannot identify an instance, even if both snapshots agree.
+    std::vector<ktui::MenuFlyoutItem> unknown;
+    append_proc_inspect_items(unknown, *st, p.pid);
+    KTM_EXPECT_EQ(unknown.size(), 1u); // Only the inspector remains available.
+    start_monitoring_process(*st, p.pid, 0);
+    KTM_EXPECT_TRUE(st->monitored_procs.empty());
+
+    auto mp = std::make_shared<MonitoredProcessState>();
+    mp->pid = p.pid;
+    st->monitored_procs.push_back(mp);
+    update_monitored_processes(*st, snap);
+    KTM_EXPECT_TRUE(st->monitored_procs.empty());
+    KTM_EXPECT_FALSE(mp->has_sample);
+}
+
+void test_monitor_menu_identity() {
+    auto st = std::make_shared<UiAppState>();
+    st->config_read_only = true;
+    auto snap = std::make_shared<SystemSnapshot>();
+    ProcessInfo p{};
+    p.pid = 3999999999u;
+    p.name = "instance.exe";
+    p.create_time_100ns = 100;
+    snap->processes = {p};
+    st->snapshot = snap;
+    std::vector<ktui::MenuFlyoutItem> menu;
+    append_proc_inspect_items(menu, *st, p.pid);
+    KTM_EXPECT_EQ(menu.size(), 2u);
+    if (menu.size() != 2) return;
+
+    st->snapshot = std::make_shared<SystemSnapshot>();
+    menu.front().on_click()();
+    KTM_EXPECT_TRUE(st->monitored_procs.empty());
+    auto replacement = std::make_shared<SystemSnapshot>();
+    p.create_time_100ns = 200;
+    replacement->processes = {p};
+    st->snapshot = replacement;
+    menu.front().on_click()();
+    KTM_EXPECT_TRUE(st->monitored_procs.empty());
+
+    std::vector<ktui::MenuFlyoutItem> current;
+    append_proc_inspect_items(current, *st, p.pid);
+    if (current.size() != 2) { KTM_EXPECT_TRUE(false); return; }
+    current.front().on_click()();
+    KTM_EXPECT_TRUE(is_process_monitored(*st, p.pid));
+    st->nav_selected.set("performance");
+    menu.front().on_click()();
+    KTM_EXPECT_EQ(st->nav_selected.get(), "performance");
+    current.front().on_click()();
+    KTM_EXPECT_EQ(st->monitored_procs.size(), 1u);
+    KTM_EXPECT_EQ(st->nav_selected.get(), "mon:3999999999");
+    stop_monitoring_process(*st, p.pid);
+}
+
 void test_chart_timing() {
     auto st = std::make_shared<UiAppState>();
     ChartInspectState chart;
     chart.norm_x = 0.0f;
-    sync_inspect_sample_index(chart, 0.0f);
-    const int left = 59 - chart.sample_index;
-    KTM_EXPECT_EQ(left, 58);
     for (int speed : {0, 1, 2}) {
         st->update_speed_idx.set(speed);
         sync_inspect_timing(*st, chart);
-        KTM_EXPECT_EQ(chart_seconds_ago(chart, left), 29 << speed);
+        KTM_EXPECT_EQ(chart_seconds_at(chart, 0.0f), 29 << speed);
+        KTM_EXPECT_EQ(chart_seconds_at(chart, 1.0f), 0);
     }
     auto sample = std::make_shared<SystemSnapshot>();
     for (uint64_t t : {1000, 1500, 2500, 4500, 4600}) sample->sample_times_ms.push(t);
@@ -115,12 +176,28 @@ void test_chart_timing() {
     sync_inspect_timing(*st, chart);
     KTM_EXPECT_EQ(chart_seconds_ago(chart, 1), 5);
     KTM_EXPECT_EQ(chart_seconds_ago(pinned, 1), 0);
+
+    chart.sample_times_ms.clear();
+    for (int i = 0; i < 60; ++i) chart.sample_times_ms.push(i == 0 ? 1000 : 31000 + i * 1000);
+    for (float phase : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+        chart.frozen_phase = phase;
+        KTM_EXPECT_EQ(chart_seconds_at(chart, 0.0f), phase > 0.5f ? 89 : 58);
+        KTM_EXPECT_EQ(chart_seconds_at(chart, 1.0f), phase > 0.5f ? 1 : 0);
+    }
+    const auto frozen = chart;
+    chart.frozen_phase = 0.0f;
+    chart.sample_times_ms.push(91000);
+    KTM_EXPECT_EQ(chart_seconds_at(chart, 0.0f), 58);
+    KTM_EXPECT_EQ(chart_seconds_at(frozen, 0.0f), 89);
+    KTM_EXPECT_EQ(chart_seconds_at(frozen, 1.0f), 1);
 }
 } // namespace
 
 int main() {
     ktm::test::run_test("SettingsAndNavigation", test_settings_and_navigation);
     ktm::test::run_test("MonitorInstance", test_monitor_instance);
+    ktm::test::run_test("MonitorMissingIdentity", test_monitor_missing_identity);
+    ktm::test::run_test("MonitorMenuIdentity", test_monitor_menu_identity);
     ktm::test::run_test("ChartTiming", test_chart_timing);
     return ktm::test::summarize_tests();
 }

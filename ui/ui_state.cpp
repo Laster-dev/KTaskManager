@@ -1931,10 +1931,16 @@ void append_proc_terminate_items(std::vector<ktui::MenuFlyoutItem>& items, uint3
 }
 
 void append_proc_inspect_items(std::vector<ktui::MenuFlyoutItem>& items, UiAppState& state, uint32_t pid) {
-    items.push_back(ktui::MenuFlyoutItem(
-            is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
-        .svg(menu_icons::kChart)
-        .on_click([&state, pid]() { start_monitoring_process(state, pid); }));
+    // A menu can outlive its source row. Capture the identity, never the row pointer.
+    const auto* p = state.snapshot ? SnapshotQuery::find_process_by_pid(*state.snapshot, pid) : nullptr;
+    if (pid && p && p->create_time_100ns) {
+        items.push_back(ktui::MenuFlyoutItem(
+                is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
+            .svg(menu_icons::kChart)
+            .on_click([&state, pid, created = p->create_time_100ns]() {
+                start_monitoring_process(state, pid, created);
+            }));
+    }
     items.push_back(ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
         .svg(menu_icons::kInspector)
         .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));
