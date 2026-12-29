@@ -97,6 +97,8 @@ jobs:
           $cmakeBin = Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
           $msvcRoot = Join-Path $vsPath "VC\Tools\MSVC"
 
+          # Some VS images also contain a newer preview toolset without the ARM64 CRT.
+          # Select the newest installed toolset that has the ARM64 static CRT libraries.
           $toolset = Get-ChildItem $msvcRoot -Directory |
             Sort-Object Name -Descending |
             Where-Object { Test-Path (Join-Path $_.FullName "lib\arm64\libcmt.lib") } |
@@ -111,6 +113,7 @@ jobs:
             throw "clang-cl.exe not found in $llvmBin"
           }
           $env:PATH = "$($llvmBin -replace '/','\');$cmakeBin;$ninjaBin;$env:PATH"
+
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           $cmd = @(
@@ -133,11 +136,11 @@ jobs:
             throw "The ARM64 build did not produce an ARM64 PE image"
           }
           Write-Host "Verified IMAGE_FILE_MACHINE_ARM64"
-
           $item = Get-Item "dist/KTaskManager-windows-arm64.exe"
           $sizeMB = [math]::Round($item.Length / 1MB, 3)
           $sizeKB = [math]::Round($item.Length / 1KB, 1)
           Write-Host "Built $($item.Name): $($item.Length) bytes ($sizeKB KB / $sizeMB MB)"
+
           $hash = (Get-FileHash "dist/KTaskManager-windows-arm64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  KTaskManager-windows-arm64.exe" | Out-File -FilePath "dist/SHA256SUMS-windows-arm64.txt" -Encoding ascii
           Get-Content "dist/SHA256SUMS-windows-arm64.txt"
@@ -222,7 +225,7 @@ jobs:
           tag_name: latest
           name: Latest Build (main)
           body: |
-            自动构建于提交 `${{ github.sha }}`（Clang-CL `-Oz` + Full LTO + Outliner/ICF + Hybrid CRT，零外部运行时依赖单文件可执行程序）。
+            自动构建于提交 `${{ github.sha }}`（同时提供 Windows x64 与原生 ARM64 版本，Clang-CL `-Oz` + Full LTO + Outliner/ICF + Hybrid CRT，零外部运行时依赖单文件可执行程序）。
           prerelease: true
           make_latest: false
           files: release-assets/*
