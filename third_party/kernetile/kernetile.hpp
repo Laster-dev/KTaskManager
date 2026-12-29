@@ -737,6 +737,8 @@ static_assert(alignof(TileHeader) == 4, "TileHeader alignment must be 4 bytes");
 #include <span>
 #include <vector>
 
+namespace kernetile { class KerneTileRendererImpl; }
+
 namespace kernetile::tile {
 
 struct BinningResult {
@@ -751,7 +753,7 @@ public:
     explicit TileBinner(size_t initial_tile_capacity = 32400) {
         m_tile_counts.reserve(initial_tile_capacity);
         m_tile_occluded_from.reserve(initial_tile_capacity);
-        m_write_cursors.reserve(initial_tile_capacity);
+        m_prev_tile_occluded_from.reserve(initial_tile_capacity);
     }
 
     [[nodiscard]] const BinningResult& bin_primitives(
@@ -765,6 +767,9 @@ public:
     }
 
 private:
+    friend class DirtyTracker;
+    friend class kernetile::KerneTileRendererImpl;
+
     struct PrimBinMeta {
         uint16_t tx0{0};
         uint16_t ty0{0};
@@ -775,7 +780,6 @@ private:
         uint16_t h_tx1{0};
         uint16_t h_ty1{0};
         uint8_t  visible{0};
-        uint8_t  solid{0};
         uint8_t  hollow{0};
     };
 
@@ -788,10 +792,13 @@ private:
     };
 
     std::vector<ResolvedClip> m_resolved_clips;
+    uint32_t m_tiles_x{0};
+    bool m_reused_bins{false};
     std::vector<PrimBinMeta> m_prim_meta;
+    std::vector<PrimBinMeta> m_prev_prim_meta;
     std::vector<uint32_t> m_tile_counts;
     std::vector<uint32_t> m_tile_occluded_from;
-    std::vector<uint32_t> m_write_cursors;
+    std::vector<uint32_t> m_prev_tile_occluded_from;
     BinningResult m_result;
 };
 
@@ -803,7 +810,11 @@ private:
 #include <span>
 #include <vector>
 
+namespace kernetile { class KerneTileRendererImpl; }
+
 namespace kernetile::tile {
+
+class TileBinner;
 
 struct DirtyTileInfo {
     uint32_t tx{0};
@@ -853,6 +864,7 @@ public:
     // 仅使局部瓦片区域的缓存签名失效（供纯 CPU 局部直通重绘后保持后续全帧 DirtyTracker 一致）
     // 必须使用幂等哨兵赋值而非 ^= 异或，防止偶数次局部重绘后签名自我抵消还原导致残影
     void invalidate_region(uint32_t tiles_x, uint32_t tx0, uint32_t ty0, uint32_t tx1, uint32_t ty1) noexcept {
+        m_region_invalidated = true;
         for (uint32_t ty = ty0; ty <= ty1; ++ty) {
             const size_t row = static_cast<size_t>(ty) * tiles_x;
             for (uint32_t tx = tx0; tx <= tx1; ++tx) {
@@ -865,11 +877,24 @@ public:
     }
 
 private:
+    // 渲染器固定配对分箱器与追踪器，每次分箱后立即更新。独立调用 update 时没有此保证。
+    friend class kernetile::KerneTileRendererImpl;
+    [[nodiscard]] const DirtyTrackingResult& update_impl(
+        const TileGrid& grid,
+        std::span<const core::TileHeader> headers,
+        std::span<const uint32_t> indices,
+        std::span<const core::UiPrimitive> primitives,
+        std::span<const core::ClipRect> clips,
+        std::span<const float> waveform_data,
+        const TileBinner* binner);
+
     std::vector<uint64_t> m_prev_signatures;
     std::vector<uint64_t> m_prim_signatures;
     std::vector<uint64_t> m_clip_signatures;
     DirtyTrackingResult m_result;
+    uint32_t m_tiles_x{0};
     bool m_force_all_dirty{false};
+    bool m_region_invalidated{false};
 };
 
 } // namespace kernetile::tile
@@ -1785,6 +1810,9 @@ public:
     // 规避微小局部重绘下的线程同步与上下文切换开销反噬
     static uint32_t calculate_worker_threads(uint32_t dirty_tile_count, uint32_t cpu_cores) noexcept;
 
+    // 等待当前并行任务完成并回收共享线程池，返回回收的后台线程数。后续并行任务会按需重建。
+    static uint32_t release_worker_threads() noexcept;
+
     // 外部持久化动态缓冲直通引用 (纯 CPU 模式下免除 DynamicAtlas 二次拷贝)
     struct DirectImageRef {
         const uint8_t* rgba8_pixels{nullptr};
@@ -1810,7 +1838,7 @@ public:
         uint32_t                           color_atlas_height{0};
         std::span<const DirectImageRef>    direct_images{};
         std::span<const float>             waveform_data{}; // 原生波形图元的 1D 归一化高度数据
-        uint32_t                           thread_count{0}; // 0 代表自适应计算
+        uint32_t                           thread_count{0}; // 0 自适应，1 仅调用线程，其他值为含调用线程的并发上限
         bool                               mica_enabled{false};
         std::array<uint32_t, 16>           mica_grid{};
         bool                               enable_dithering{false};
@@ -1920,6 +1948,7 @@ struct RendererConfig {
     bool enable_font_gamma{true};        // 暗色/亮色文字光渗补偿 (Irradiation Illusion Compensation，默认开启，可手动关闭)
     bool enable_acrylic_grain{false};    // 零纹理亚克力微颗粒噪点 (Zero-Texture Acrylic Micro-Grain，按需开启)
     bool transparent_swapchain{false};   // 透明合成交换链 (Windows DirectComposition 预乘 Alpha，用于系统原生 Mica/Acrylic)
+    uint32_t cpu_thread_count{0};        // CPU 光栅化并发上限，含调用线程。0 自适应，1 单线程
 };
 
 struct FrameStats {
@@ -2009,6 +2038,7 @@ public:
 
     virtual void set_acrylic_grain_enabled(bool enabled) { (void)enabled; }
     [[nodiscard]] virtual bool is_acrylic_grain_enabled() const noexcept { return false; }
+    virtual void set_cpu_thread_count(uint32_t count) noexcept { (void)count; }
 
     virtual void draw_linear_gradient(
         math::Rect rect,
@@ -4274,9 +4304,12 @@ public:
 
     void clear() {
         m_items.clear();
+        ++m_clear_generation;
         notify({ListChangeType::Reset, 0, 0});
     }
 
+    // A detached view can distinguish an explicit clear from replacing a page.
+    [[nodiscard]] uint64_t clear_generation() const noexcept { return m_clear_generation; }
     [[nodiscard]] size_t size() const noexcept { return m_items.size(); }
     [[nodiscard]] bool empty() const noexcept { return m_items.empty(); }
 
@@ -4326,6 +4359,7 @@ private:
     };
 
     std::vector<T> m_items;
+    uint64_t m_clear_generation{0};
     std::vector<Entry> m_listeners;
     std::shared_ptr<bool> m_alive{std::make_shared<bool>(true)};
     inline static std::atomic<uint64_t> s_next_id{0};
@@ -4367,6 +4401,93 @@ private:
     std::shared_ptr<ObservableList<T>> m_list;
 };
 
+namespace detail {
+
+// A description owns the source (ListState) or borrows it (ObservableList).
+// Each render node owns its subscription, even when descriptions are shared.
+template <typename Node>
+class ListSubscription {
+public:
+    struct Binding {
+        std::weak_ptr<bool> alive;
+        std::shared_ptr<void> owner;
+        Fn<Fn<void()>(std::weak_ptr<Node>, bool)> connect;
+    };
+    using Descriptor = std::shared_ptr<Binding>;
+
+    template <typename T, typename Apply>
+    static Descriptor make(ObservableList<T>& list, Apply apply) {
+        auto binding = std::make_shared<Binding>();
+        binding->alive = list.alive_token();
+        binding->connect = [raw = &list, alive = binding->alive, apply = std::move(apply)]
+            (std::weak_ptr<Node> weak, bool preserve) -> Fn<void()> {
+            auto node = weak.lock();
+            if (!node) return nullptr;
+            auto token = alive.lock();
+            if (!token || !*token) {
+                apply(*node, nullptr, ListChangeEvent{}, false);
+                return nullptr;
+            }
+            apply(*node, raw, ListChangeEvent{}, preserve);
+            const auto id = raw->subscribe([weak, raw, alive, apply](const ListChangeEvent& ev) {
+                auto guard = alive.lock();
+                if (auto n = weak.lock(); n && guard && *guard) apply(*n, raw, ev, false);
+            });
+            return [raw, alive, id]() {
+                if (auto guard = alive.lock(); guard && *guard) raw->unsubscribe(id);
+            };
+        };
+        return binding;
+    }
+
+    ~ListSubscription() { disconnect(); }
+
+    bool same_source(const Descriptor& next) const {
+        if (!m_binding || !next) return false;
+        auto token = m_binding->alive.lock();
+        return token && *token && token == next->alive.lock();
+    }
+
+    [[nodiscard]] bool suspended() const noexcept { return m_suspended; }
+
+    void bind(const std::shared_ptr<Node>& node, const Descriptor& next) {
+        const bool preserve = same_source(next) && m_unsub;
+        if (preserve && next == m_binding) return;
+        disconnect();
+        m_binding = next;
+        m_node = node;
+        if (m_binding && !m_suspended) m_unsub = m_binding->connect(node, preserve);
+    }
+
+    void suspend() {
+        m_suspended = true;
+        disconnect();
+    }
+
+    void resume() {
+        if (!m_suspended) return;
+        m_suspended = false;
+        if (m_binding) m_unsub = m_binding->connect(m_node, false);
+    }
+
+    void set_unsub(Fn<void()> unsub) {
+        disconnect();
+        m_binding.reset();
+        m_unsub = std::move(unsub);
+    }
+
+private:
+    void disconnect() {
+        if (auto unsub = std::move(m_unsub)) unsub();
+    }
+
+    Descriptor m_binding;
+    std::weak_ptr<Node> m_node;
+    Fn<void()> m_unsub;
+    bool m_suspended{false};
+};
+
+} // namespace detail
 } // namespace ktui
 // ===== END KTUI/include/ktui/binding/observable_list.hpp =====
 
@@ -4746,7 +4867,24 @@ public:
         assert(child->m_parent == nullptr && "Child already has a parent, remove it first!");
 
         child->m_parent = this;
+        link_before(child, before);
+        m_child_count++;
+        child->on_mounted();
+        mark_needs_layout();
+    }
 
+    // Moving within a parent changes neither ownership nor the mount lifecycle.
+    void move_child_before(RenderNode* child, RenderNode* before) {
+        assert(child && child->m_parent == this);
+        assert(!before || before->m_parent == this);
+        if (child == before || child->m_next_sibling == before) return;
+        unlink_child(child);
+        link_before(child, before);
+        mark_needs_layout();
+    }
+
+private:
+    void link_before(RenderNode* child, RenderNode* before) {
         if (!m_first_child) {
             // 原本为空树
             m_first_child = child;
@@ -4775,17 +4913,9 @@ public:
             }
             before->m_prev_sibling = child;
         }
-
-        m_child_count++;
-        child->on_mounted();
-        mark_needs_layout();
     }
 
-    // 移除子节点
-    void remove_child(RenderNode* child) {
-        assert(child != nullptr && "Cannot remove null child!");
-        assert(child->m_parent == this && "Child does not belong to this parent!");
-
+    void unlink_child(RenderNode* child) {
         if (child->m_prev_sibling) {
             child->m_prev_sibling->m_next_sibling = child->m_next_sibling;
         } else {
@@ -4797,7 +4927,14 @@ public:
         } else {
             m_last_child = child->m_prev_sibling;
         }
+    }
 
+public:
+    // 移除子节点
+    void remove_child(RenderNode* child) {
+        assert(child != nullptr && "Cannot remove null child!");
+        assert(child->m_parent == this && "Child does not belong to this parent!");
+        unlink_child(child);
         child->m_parent = nullptr;
         child->m_prev_sibling = nullptr;
         child->m_next_sibling = nullptr;
@@ -4915,6 +5052,94 @@ protected:
 
 } // namespace ktui
 // ===== END KTUI/include/ktui/tree/render_node.hpp =====
+
+// ===== BEGIN KTUI/include/ktui/tree/deferred_unmount.hpp =====
+
+#include <memory>
+#include <vector>
+
+namespace ktui {
+
+// 帧末 / 事件派发末延迟析构队列 (Deferred Unmount Queue)
+// 在指针/键盘事件冒泡期间若回调触发子树卸载或页面切换，节点所有权先转交本队列保活，
+// 待整轮事件派发安全结束后统一 flush 销毁，从架构层面根治同步自毁导致的悬空指针 (UAF)。
+class DeferredUnmountQueue {
+public:
+    static DeferredUnmountQueue& global() noexcept {
+        static thread_local DeferredUnmountQueue s_queue;
+        return s_queue;
+    }
+
+    class DispatchScope {
+    public:
+        explicit DispatchScope(DeferredUnmountQueue& q = DeferredUnmountQueue::global()) noexcept
+            : m_queue(q) {
+            m_queue.begin_dispatch();
+        }
+        ~DispatchScope() noexcept {
+            m_queue.end_dispatch();
+        }
+        DispatchScope(const DispatchScope&) = delete;
+        DispatchScope& operator=(const DispatchScope&) = delete;
+
+    private:
+        DeferredUnmountQueue& m_queue;
+    };
+
+    void begin_dispatch() noexcept { ++m_dispatch_depth; }
+
+    void end_dispatch() noexcept {
+        if (m_dispatch_depth > 0) {
+            --m_dispatch_depth;
+        }
+        if (m_dispatch_depth == 0) {
+            flush();
+        }
+    }
+
+    [[nodiscard]] bool is_dispatching() const noexcept { return m_dispatch_depth > 0; }
+
+    void defer(std::shared_ptr<RenderNode> node) {
+        if (!node) return;
+        if (m_dispatch_depth > 0) {
+            m_pending_shared.push_back(std::move(node));
+        }
+    }
+
+    void defer_raw(RenderNode* node) {
+        if (!node) return;
+        if (m_dispatch_depth > 0) {
+            m_pending_raw.push_back(node);
+        } else {
+            delete node;
+        }
+    }
+
+    void flush() noexcept {
+        while (!m_pending_shared.empty() || !m_pending_raw.empty()) {
+            auto shared_batch = std::move(m_pending_shared);
+            auto raw_batch = std::move(m_pending_raw);
+            m_pending_shared.clear();
+            m_pending_raw.clear();
+            shared_batch.clear();
+            for (RenderNode* n : raw_batch) {
+                delete n;
+            }
+        }
+    }
+
+    [[nodiscard]] size_t pending_count() const noexcept {
+        return m_pending_shared.size() + m_pending_raw.size();
+    }
+
+private:
+    uint32_t m_dispatch_depth{0};
+    std::vector<std::shared_ptr<RenderNode>> m_pending_shared;
+    std::vector<RenderNode*> m_pending_raw;
+};
+
+} // namespace ktui
+// ===== END KTUI/include/ktui/tree/deferred_unmount.hpp =====
 
 // ===== BEGIN KTUI/include/ktui/layout/box_constraints.hpp =====
 
@@ -9850,6 +10075,7 @@ struct UiPrimitive;
 namespace ktui {
 
 class PaintContext;
+struct WidgetBindingSession;
 
 // 2D 盒模型渲染对象 (RenderBox)
 // 统一实现自顶向下传递 BoxConstraints，自底向上决定 Size，并推导 Relayout Boundary
@@ -10288,6 +10514,21 @@ public:
     }
 
 protected:
+    // Unlink immediately. A handler can still be running on the removed subtree.
+    void detach_owned_child(const std::shared_ptr<RenderBox>& child) {
+        if (!child || child->parent() != this) return;
+        auto& queue = DeferredUnmountQueue::global();
+        if (queue.is_dispatching()) queue.defer(child);
+        remove_child(child.get());
+    }
+
+    void replace_owned_child(std::shared_ptr<RenderBox>& slot, std::shared_ptr<RenderBox> next) {
+        if (slot == next) return;
+        detach_owned_child(slot);
+        slot = std::move(next);
+        if (slot) append_child(slot.get());
+    }
+
     [[nodiscard]] InputMessageResult route_pointer_input(const InputMessage& msg) {
         if (!msg.pointer) return InputMessageResult::Ignored;
         HitTestEntry fallback_entry{this, msg.pointer->local_position};
@@ -10380,6 +10621,12 @@ protected:
     std::unique_ptr<A11yOverrides> m_a11y_overrides;
     std::unique_ptr<SurfaceMaterial> m_material_override;
     std::vector<GestureRecognizer*> m_recognizers;
+
+private:
+    friend class Widget;
+    friend class WidgetBindingStorage;
+    std::shared_ptr<WidgetBindingSession> m_binding_session;
+    const void* m_widget_type{nullptr};
 };
 
 } // namespace ktui
@@ -12177,6 +12424,8 @@ inline void RenderBox::paint(PaintContext& context) {
 // ===== END KTUI/include/ktui/tree/render_box.hpp =====
 
 #include <memory>
+#include <span>
+#include <unordered_set>
 #include <vector>
 
 #if !defined(KTUI_NOINLINE)
@@ -12239,7 +12488,14 @@ public:
     }
 
     void set_render_node(std::shared_ptr<RenderBox> node) noexcept {
+        if (node) node->m_widget_type = m_type;
         m_render_node = node;
+    }
+
+    // update_render_node implementations downcast without RTTI. An untagged
+    // custom widget can only update a node it already owns.
+    [[nodiscard]] bool can_update(const RenderBox& node) const noexcept {
+        return (m_type && m_type == node.m_widget_type) || m_render_node.lock().get() == &node;
     }
 
     void set_binding_storage(std::unique_ptr<BindingStorageBase> storage) noexcept {
@@ -12252,19 +12508,29 @@ public:
 
 protected:
     void apply_bindings(const std::shared_ptr<RenderBox>& node) {
-        if (m_binding_storage && node) {
-            m_binding_storage->apply(node);
-        }
+        if (!node) return;
+        // A static description also takes ownership of a reused node.
+        node->m_binding_session.reset();
+        if (m_binding_storage) m_binding_storage->apply(node);
     }
 
     std::weak_ptr<RenderBox> m_render_node;
     std::unique_ptr<BindingStorageBase> m_binding_storage;
+
+private:
+    template <typename W, typename... Args>
+    friend WidgetPtr make_widget(Args&&...);
+    template <typename W>
+    inline static char s_type;
+    const void* m_type{nullptr};
 };
 
 // 共享单一 std::_Ref_count<Widget> 控制块，消除 50+ 种 XxxWidget 重复控制块虚表膨胀
 template <typename W, typename... Args>
 [[nodiscard]] inline WidgetPtr make_widget(Args&&... args) {
-    return WidgetPtr(static_cast<Widget*>(new W(std::forward<Args>(args)...)));
+    WidgetPtr widget(static_cast<Widget*>(new W(std::forward<Args>(args)...)));
+    widget->m_type = &Widget::s_type<W>;
+    return widget;
 }
 
 // 共享单一 std::_Ref_count<RenderNode> 控制块，消除 50+ 种 RenderXxx 重复控制块虚表膨胀
@@ -12273,6 +12539,78 @@ template <typename R, typename... Args>
     std::shared_ptr<RenderNode> base(static_cast<RenderNode*>(new R(std::forward<Args>(args)...)));
     return std::static_pointer_cast<R>(std::move(base));
 }
+
+namespace detail {
+// Descriptions can outlive or be shared by several containers. Only the
+// render parent owns its children. A null parent requests fresh nodes.
+inline std::shared_ptr<RenderBox> build_child(const WidgetPtr& widget, const RenderNode* parent = nullptr,
+                                             const RenderBox* excluded = nullptr) {
+    if (!widget) return nullptr;
+    if (parent) {
+        auto existing = widget->render_node();
+        if (existing && existing.get() != excluded && (!existing->parent() || existing->parent() == parent)) {
+            widget->update_render_node(existing);
+            return existing;
+        }
+    }
+    auto child = widget->create_render_node();
+    widget->set_render_node(child);
+    return child;
+}
+
+inline std::vector<std::shared_ptr<RenderBox>> build_children(
+    const std::vector<WidgetPtr>& children, const RenderNode* parent = nullptr,
+    std::span<const std::shared_ptr<RenderBox>> positional = {}, const RenderBox* header = nullptr) {
+    std::vector<std::shared_ptr<RenderBox>> boxes;
+    boxes.reserve(children.size());
+    if (!parent) {
+        for (const auto& widget : children) {
+            if (widget) boxes.push_back(build_child(widget));
+        }
+        return boxes;
+    }
+    // A description tracks just its last node. Resolve each candidate at most
+    // once, reserving explicit matches before considering positional fallback.
+    std::unordered_set<const RenderBox*> reserved;
+    auto* cursor = header ? header->next_sibling() : parent->first_child();
+    bool in_order = true;
+    for (const auto& widget : children) {
+        if (!widget) continue;
+        auto candidate = widget->render_node();
+        if (candidate && (candidate.get() == header ||
+            (candidate->parent() && candidate->parent() != parent))) {
+            candidate.reset();
+        }
+        if (in_order && (!candidate || candidate.get() != cursor)) {
+            in_order = false;
+            reserved.reserve(children.size());
+            for (const auto& box : boxes) reserved.insert(box.get());
+        }
+        if (in_order) cursor = cursor->next_sibling();
+        else if (candidate && !reserved.insert(candidate.get()).second) candidate.reset();
+        boxes.push_back(std::move(candidate));
+    }
+    size_t index = 0;
+    for (const auto& widget : children) {
+        if (!widget) continue;
+        auto& child = boxes[index];
+        if (!child && index < positional.size()) {
+            const auto& fallback = positional[index];
+            if (fallback && !reserved.contains(fallback.get()) && widget->can_update(*fallback)) {
+                child = fallback;
+            }
+        }
+        if (child) {
+            widget->set_render_node(child);
+            widget->update_render_node(child);
+        } else {
+            child = build_child(widget);
+        }
+        ++index;
+    }
+    return boxes;
+}
+} // namespace detail
 
 // 单子节点容器统一更新辅助：优先沿 Widget 自身 render_node 复用，其次检查宿主 RenderBox 当前子节点，
 // 并确保子 Widget 被移除时显式清理宿主子节点，避免无谓销毁重建或残留旧节点。
@@ -12284,12 +12622,12 @@ inline std::shared_ptr<RenderBox> reconcile_single_child(
     Setter&& set_child) {
     const auto& existing = get_child(parent_node);
     if (child_widget) {
-        if (auto w_node = child_widget->render_node()) {
+        if (auto w_node = child_widget->render_node(); w_node && (!w_node->parent() || w_node == existing)) {
             if (w_node != existing) set_child(parent_node, w_node);
             child_widget->update_render_node(w_node);
             return w_node;
         }
-        if (existing) {
+        if (existing && child_widget->can_update(*existing)) {
             child_widget->set_render_node(existing);
             child_widget->update_render_node(existing);
             return existing;
@@ -12309,6 +12647,7 @@ inline std::shared_ptr<RenderBox> reconcile_single_child(
 // ===== END KTUI/include/ktui/widgets/widget.hpp =====
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -12321,6 +12660,21 @@ inline std::shared_ptr<RenderBox> reconcile_single_child(
 namespace ktui {
 
 namespace detail {
+// Keep the last declaration separate from the live value on a reused node.
+// Bindings run afterwards, so only the fields they actually write take priority.
+template <typename T>
+class DeclaredValue {
+public:
+    [[nodiscard]] bool update(const T& value) {
+        if (m_previous && *m_previous == value) return false;
+        m_previous = value;
+        return true;
+    }
+
+private:
+    std::optional<T> m_previous;
+};
+
 inline void warn_expired_binding() noexcept {
 #if !defined(NDEBUG)
     std::fprintf(stderr,
@@ -12330,7 +12684,7 @@ inline void warn_expired_binding() noexcept {
 }
 } // namespace detail
 
-// 自动管理所有属性绑定的生命周期组 (Widget 析构或更新时自动退订)
+// 自动管理所有属性绑定的生命周期组（渲染节点销毁或换绑时退订）
 struct BindingGroup {
     std::vector<Fn<void()>> unbinders;
 
@@ -12383,23 +12737,31 @@ struct BindingGroup {
 using BindingHookFn = Fn<void(const std::shared_ptr<RenderBox>&, BindingGroup&)>;
 using BindingHookList = std::vector<BindingHookFn>;
 
+// Each live node owns its subscriptions. Keep managed sources alive until
+// after the group unsubscribes, even if its widget description was temporary.
+struct WidgetBindingSession {
+    std::shared_ptr<const BindingHookList> hooks;
+    BindingGroup group;
+};
+
 class WidgetBindingStorage final : public BindingStorageBase {
 public:
     explicit WidgetBindingStorage(std::shared_ptr<BindingHookList> hooks)
         : m_hooks(std::move(hooks)) {}
 
     void apply(const std::shared_ptr<RenderBox>& node) override {
-        m_group.clear();
-        if (m_hooks && node) {
-            for (const auto& hook : *m_hooks) {
-                if (hook) hook(node, m_group);
-            }
+        if (!m_hooks || !node) return;
+        auto session = std::make_shared<WidgetBindingSession>();
+        session->hooks = m_hooks;
+        node->m_binding_session = session;
+        for (const auto& hook : *session->hooks) {
+            if (hook) hook(node, session->group);
+            if (node->m_binding_session != session) break;
         }
     }
 
 private:
     std::shared_ptr<BindingHookList> m_hooks;
-    BindingGroup m_group;
 };
 
 template <typename Derived, typename RenderT>
@@ -12758,10 +13120,10 @@ private:
     }
 
     template <typename Setter, typename ChangeAttacher, typename T>
-    static BindingHookFn make_explicit_two_way_hook(Setter&& setter, ChangeAttacher&& attach_change, Property<T>& prop) {
-        Property<T>* p = &prop;
-        auto alive = p->alive_token();
-        return [p, alive = std::move(alive), s = std::forward<Setter>(setter), a = std::forward<ChangeAttacher>(attach_change)](
+    static BindingHookFn make_explicit_two_way_hook(Setter&& setter, ChangeAttacher&& attach_change,
+                                                    Property<T>& prop, std::shared_ptr<Property<T>> owner = {}) {
+        return [p = &prop, alive = prop.alive_token(), owner = std::move(owner),
+                s = std::forward<Setter>(setter), a = std::forward<ChangeAttacher>(attach_change)](
                    const std::shared_ptr<RenderBox>& raw, BindingGroup& bg) {
             if (auto guard = alive.lock(); !guard || !*guard) {
                 detail::warn_expired_binding();
@@ -12769,48 +13131,54 @@ private:
             }
             auto node = std::static_pointer_cast<RenderT>(raw);
             s(*node, p->get());
-            std::weak_ptr<RenderT> weak = node;
-            auto active = std::make_shared<bool>(true);
-            auto echo_guard = std::make_shared<bool>(false);
-            bg.defer([active]() { *active = false; });
-            bg.subscribe(*p, [weak, s, echo_guard](const T& v) {
-                if (!*echo_guard) {
-                    if (auto n = weak.lock()) s(*n, v);
+
+            // Keep an in-flight write alive even if an observer rebinds the node.
+            // Neither a retained UI callback nor the model owns the connection.
+            struct Connection {
+                std::weak_ptr<RenderT> view;
+                std::decay_t<Setter> setter;
+                std::shared_ptr<Property<T>> owner;
+                bool active = true;
+                bool syncing = false;
+
+                void update(const T& value) {
+                    if (auto n = view.lock()) {
+                        syncing = true;
+                        setter(*n, value);
+                        syncing = false;
+                    }
+                }
+            };
+            auto link = std::make_shared<Connection>(Connection{node, s, owner});
+            bg.defer([link] { link->active = false; });
+            std::weak_ptr<Connection> weak = link;
+            bg.subscribe(*p, [weak](const T& value) {
+                if (auto current = weak.lock(); current && current->active && !current->syncing) {
+                    current->update(value);
                 }
             });
-            a(*node, [p, alive, active, echo_guard](const T& v) {
-                if (!*active) return;
-                if (auto guard = alive.lock(); guard && *guard) {
-                    *echo_guard = true;
-                    p->set(v);
-                    *echo_guard = false;
+            a(*node, [weak, p, alive](const T& value) {
+                auto current = weak.lock();
+                if (!current || !current->active || current->syncing) return;
+                auto guard = alive.lock();
+                if (!guard || !*guard) return;
+                current->syncing = true;
+                p->set(value);
+                current->syncing = false;
+                // Nested observers may normalize more than once. Only echo the final correction.
+                if (current->active && *guard && !(p->get() == value)) {
+                    current->update(p->get());
                 }
             });
         };
     }
 
     template <typename Setter, typename ChangeAttacher, typename T>
-    static BindingHookFn make_explicit_two_way_shared_hook(Setter&& setter, ChangeAttacher&& attach_change, std::shared_ptr<Property<T>> prop) {
-        return [p = std::move(prop), s = std::forward<Setter>(setter), a = std::forward<ChangeAttacher>(attach_change)](
-                   const std::shared_ptr<RenderBox>& raw, BindingGroup& bg) {
-            auto node = std::static_pointer_cast<RenderT>(raw);
-            s(*node, p->get());
-            std::weak_ptr<RenderT> weak = node;
-            auto active = std::make_shared<bool>(true);
-            auto echo_guard = std::make_shared<bool>(false);
-            bg.defer([active]() { *active = false; });
-            bg.subscribe(*p, [weak, s, echo_guard](const T& v) {
-                if (!*echo_guard) {
-                    if (auto n = weak.lock()) s(*n, v);
-                }
-            });
-            a(*node, [p, active, echo_guard](const T& v) {
-                if (!*active) return;
-                *echo_guard = true;
-                p->set(v);
-                *echo_guard = false;
-            });
-        };
+    static BindingHookFn make_explicit_two_way_shared_hook(Setter&& setter, ChangeAttacher&& attach_change,
+                                                           std::shared_ptr<Property<T>> prop) {
+        auto& source = *prop;
+        return make_explicit_two_way_hook(std::forward<Setter>(setter),
+                                          std::forward<ChangeAttacher>(attach_change), source, std::move(prop));
     }
 
     std::shared_ptr<BindingHookList> m_bind_hooks;
@@ -14690,11 +15058,7 @@ public:
     }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child_box == child) return;
-        if (m_child_box) remove_child(m_child_box.get());
-        m_child_box = std::move(child);
-        if (m_child_box) append_child(m_child_box.get());
-        mark_needs_layout();
+        replace_owned_child(m_child_box, std::move(child));
     }
 
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child_box; }
@@ -15737,96 +16101,6 @@ private:
 
 // ===== BEGIN KTUI/include/ktui/tree/overlay.hpp =====
 
-// ===== BEGIN KTUI/include/ktui/tree/deferred_unmount.hpp =====
-
-#include <memory>
-#include <vector>
-
-namespace ktui {
-
-class RenderNode;
-
-// 帧末 / 事件派发末延迟析构队列 (Deferred Unmount Queue)
-// 在指针/键盘事件冒泡期间若回调触发子树卸载或页面切换，节点所有权先转交本队列保活，
-// 待整轮事件派发安全结束后统一 flush 销毁，从架构层面根治同步自毁导致的悬空指针 (UAF)。
-class DeferredUnmountQueue {
-public:
-    static DeferredUnmountQueue& global() noexcept {
-        static thread_local DeferredUnmountQueue s_queue;
-        return s_queue;
-    }
-
-    class DispatchScope {
-    public:
-        explicit DispatchScope(DeferredUnmountQueue& q = DeferredUnmountQueue::global()) noexcept
-            : m_queue(q) {
-            m_queue.begin_dispatch();
-        }
-        ~DispatchScope() noexcept {
-            m_queue.end_dispatch();
-        }
-        DispatchScope(const DispatchScope&) = delete;
-        DispatchScope& operator=(const DispatchScope&) = delete;
-
-    private:
-        DeferredUnmountQueue& m_queue;
-    };
-
-    void begin_dispatch() noexcept { ++m_dispatch_depth; }
-
-    void end_dispatch() noexcept {
-        if (m_dispatch_depth > 0) {
-            --m_dispatch_depth;
-        }
-        if (m_dispatch_depth == 0) {
-            flush();
-        }
-    }
-
-    [[nodiscard]] bool is_dispatching() const noexcept { return m_dispatch_depth > 0; }
-
-    void defer(std::shared_ptr<RenderNode> node) {
-        if (!node) return;
-        if (m_dispatch_depth > 0) {
-            m_pending_shared.push_back(std::move(node));
-        }
-    }
-
-    void defer_raw(RenderNode* node) {
-        if (!node) return;
-        if (m_dispatch_depth > 0) {
-            m_pending_raw.push_back(node);
-        } else {
-            delete node;
-        }
-    }
-
-    void flush() noexcept {
-        while (!m_pending_shared.empty() || !m_pending_raw.empty()) {
-            auto shared_batch = std::move(m_pending_shared);
-            auto raw_batch = std::move(m_pending_raw);
-            m_pending_shared.clear();
-            m_pending_raw.clear();
-            shared_batch.clear();
-            for (RenderNode* n : raw_batch) {
-                delete n;
-            }
-        }
-    }
-
-    [[nodiscard]] size_t pending_count() const noexcept {
-        return m_pending_shared.size() + m_pending_raw.size();
-    }
-
-private:
-    uint32_t m_dispatch_depth{0};
-    std::vector<std::shared_ptr<RenderNode>> m_pending_shared;
-    std::vector<RenderNode*> m_pending_raw;
-};
-
-} // namespace ktui
-// ===== END KTUI/include/ktui/tree/deferred_unmount.hpp =====
-
 #include <memory>
 #include <vector>
 #include <algorithm>
@@ -15911,15 +16185,9 @@ public:
             return e.id == id;
         });
         if (it != m_entries.end()) {
-            auto keep_alive = std::move(it->content);
-            auto cb = std::move(it->on_dismiss);
+            auto removed = std::move(*it);
             m_entries.erase(it);
-            if (DeferredUnmountQueue::global().is_dispatching() && keep_alive) {
-                DeferredUnmountQueue::global().defer(std::move(keep_alive));
-            }
-            if (cb) {
-                cb();
-            }
+            finish_dismiss(removed);
         }
     }
 
@@ -15928,9 +16196,7 @@ public:
         if (!m_entries.empty()) {
             auto top = std::move(m_entries.back());
             m_entries.pop_back();
-            if (top.on_dismiss) {
-                top.on_dismiss();
-            }
+            finish_dismiss(top);
         }
     }
 
@@ -15953,9 +16219,7 @@ public:
                 ++it;
             }
         }
-        for (auto& e : removed) {
-            if (e.on_dismiss) e.on_dismiss();
-        }
+        for (auto& e : removed) finish_dismiss(e);
     }
 
     [[nodiscard]] bool has_active_overlay() const noexcept {
@@ -16060,7 +16324,7 @@ public:
                 if (entry.on_request_dismiss) {
                     auto req = entry.on_request_dismiss;
                     entry.dismiss_on_outside_click = false;
-                    entry.allow_hit_passthrough = true;
+                    entry.allow_hit_passthrough = !was_modal; // 模态退场动画期间仍拦截底层输入
                     const bool handled = req();
                     if (i - 1 > m_entries.size()) i = m_entries.size() + 1;
                     if (handled) {
@@ -16118,6 +16382,11 @@ public:
     void forget_node(RenderBox* node) noexcept { (void)node; }
 
 private:
+    static void finish_dismiss(OverlayEntry& entry) {
+        DeferredUnmountQueue::global().defer(entry.content);
+        if (entry.on_dismiss) entry.on_dismiss();
+    }
+
     std::vector<OverlayEntry> m_entries;
     uint64_t m_next_id{1};
 };
@@ -17313,6 +17582,7 @@ public:
 
     // 沿焦点祖先链向上冒泡分发物理按键事件，遵循 KeyEventResult，并支持 Shortcuts/Actions
     KeyEventResult dispatch_key_event(RenderBox* scope_root, const KeyEvent& event) {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
         RenderBox* effective_scope = active_scope_root(scope_root);
         RenderBox* current = m_focused_node ? m_focused_node : effective_scope;
         const InputMessage msg = InputMessage::make_keyboard(&event);
@@ -18525,6 +18795,7 @@ public:
     }
 
     KeyEventResult dispatch_key_event_direct(FocusManager& focus_mgr, RenderBox* key_root, const KeyEvent& ev) {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
         KeyEventResult res = m_hardware_keyboard.dispatch_global_handlers(ev);
         if (res != KeyEventResult::Ignored) {
             return res;
@@ -19043,6 +19314,8 @@ public:
     [[nodiscard]] static bool hardware_acceleration_enabled() noexcept {
         return s_hardware_acceleration_enabled;
     }
+    static void set_cpu_render_thread_count(uint32_t count) noexcept;
+    [[nodiscard]] static uint32_t cpu_render_thread_count() noexcept { return s_cpu_render_thread_count; }
 
     // 公开扩展 API：供外部多窗口控件（如 KTUI-Extras DockPanel）在子树迁移前安全清理输入/焦点/无障碍引用
     void forget_subtree(RenderNode* root) noexcept;
@@ -19128,6 +19401,7 @@ public:
     [[nodiscard]] bool has_custom_titlebar() const { return m_show_titlebar && !is_decorated(); }
     [[nodiscard]] float titlebar_height() const { return has_custom_titlebar() ? m_titlebar.height() : 0.0f; }
     void set_titlebar_center_widget(WidgetPtr widget) {
+        DeferredUnmountQueue::global().defer(m_titlebar_center_box);
         m_titlebar_center_widget = std::move(widget);
         m_titlebar_center_box = m_titlebar_center_widget ? m_titlebar_center_widget->create_render_node() : nullptr;
         request_redraw();
@@ -19473,6 +19747,7 @@ private:
     FocusManager m_focus_manager;
     DragDropManager m_drag_drop;
     inline static bool s_hardware_acceleration_enabled{true};
+    inline static uint32_t s_cpu_render_thread_count{0};
     OverlayManager m_overlay_manager;
     struct ManagedOsPopup {
         uint64_t id{0};
@@ -19626,6 +19901,18 @@ public:
     }
     [[nodiscard]] static bool hardware_acceleration_enabled() noexcept {
         return Window::hardware_acceleration_enabled();
+    }
+
+    // UI 线程调用，作用于已有与新建窗口。0 自适应，1 仅调用线程，其他值含调用线程。
+    static void set_cpu_render_thread_count(uint32_t count) noexcept {
+        Window::set_cpu_render_thread_count(count);
+    }
+    [[nodiscard]] static uint32_t cpu_render_thread_count() noexcept {
+        return Window::cpu_render_thread_count();
+    }
+    // 等待当前并行任务完成，返回回收的共享后台线程数。保留配置，后续按需重建。
+    static uint32_t release_cpu_render_threads() noexcept {
+        return kernetile::cpu::CpuTileRasterizer::release_worker_threads();
     }
 
     // ==================== 全局动效与鼠标光晕开关 ====================
@@ -21496,17 +21783,7 @@ public:
             m_desc.padding
         );
 
-        m_child_render_boxes.clear();
-        m_child_render_boxes.reserve(m_desc.children.size());
-
-        for (auto& w : m_desc.children) {
-            if (w) {
-                auto child_box = w->create_render_node();
-                w->set_render_node(child_box);
-                m_child_render_boxes.push_back(child_box);
-            }
-        }
-        node->set_child_boxes(m_child_render_boxes);
+        node->set_child_boxes(detail::build_children(m_desc.children));
         apply_bindings(node);
         return node;
     }
@@ -21520,21 +21797,7 @@ public:
             flex_box->set_padding(m_desc.padding);
 
             // 增量同步子节点
-            m_child_render_boxes.clear();
-            m_child_render_boxes.reserve(m_desc.children.size());
-            for (auto& w : m_desc.children) {
-                if (w) {
-                    auto existing = w->render_node();
-                    if (!existing) {
-                        existing = w->create_render_node();
-                        w->set_render_node(existing);
-                    } else {
-                        w->update_render_node(existing);
-                    }
-                    m_child_render_boxes.push_back(existing);
-                }
-            }
-            flex_box->set_child_boxes(m_child_render_boxes);
+            flex_box->set_child_boxes(detail::build_children(m_desc.children, flex_box.get()));
         }
         apply_bindings(node);
     }
@@ -21543,7 +21806,6 @@ public:
 
 private:
     VStackProps m_desc;
-    std::vector<std::shared_ptr<RenderBox>> m_child_render_boxes;
 };
 
 KTUI_NOINLINE inline VStack::operator WidgetPtr() const& {
@@ -21683,17 +21945,7 @@ public:
             m_desc.padding
         );
 
-        m_child_render_boxes.clear();
-        m_child_render_boxes.reserve(m_desc.children.size());
-
-        for (auto& w : m_desc.children) {
-            if (w) {
-                auto child_box = w->create_render_node();
-                w->set_render_node(child_box);
-                m_child_render_boxes.push_back(child_box);
-            }
-        }
-        node->set_child_boxes(m_child_render_boxes);
+        node->set_child_boxes(detail::build_children(m_desc.children));
         apply_bindings(node);
         return node;
     }
@@ -21706,21 +21958,7 @@ public:
             flex_box->set_gap(m_desc.spacing);
             flex_box->set_padding(m_desc.padding);
 
-            m_child_render_boxes.clear();
-            m_child_render_boxes.reserve(m_desc.children.size());
-            for (auto& w : m_desc.children) {
-                if (w) {
-                    auto existing = w->render_node();
-                    if (!existing) {
-                        existing = w->create_render_node();
-                        w->set_render_node(existing);
-                    } else {
-                        w->update_render_node(existing);
-                    }
-                    m_child_render_boxes.push_back(existing);
-                }
-            }
-            flex_box->set_child_boxes(m_child_render_boxes);
+            flex_box->set_child_boxes(detail::build_children(m_desc.children, flex_box.get()));
         }
         apply_bindings(node);
     }
@@ -21729,7 +21967,6 @@ public:
 
 private:
     HStackProps m_desc;
-    std::vector<std::shared_ptr<RenderBox>> m_child_render_boxes;
 };
 
 KTUI_NOINLINE inline HStack::operator WidgetPtr() const& {
@@ -21833,11 +22070,7 @@ public:
     [[nodiscard]] std::optional<float> fixed_height() const noexcept { return m_height; }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child == child) return;
-        if (m_child) remove_child(m_child.get());
-        m_child = std::move(child);
-        if (m_child) append_child(m_child.get());
-        mark_needs_layout();
+        replace_owned_child(m_child, std::move(child));
     }
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child; }
 
@@ -22063,17 +22296,7 @@ public:
     std::shared_ptr<RenderBox> create_render_node() override {
         auto node = make_render_node<RenderZStack>(m_desc.alignment, m_desc.fit, m_desc.padding);
         node->set_size(m_desc.width, m_desc.height);
-        m_child_render_boxes.clear();
-        m_child_render_boxes.reserve(m_desc.children.size());
-
-        for (auto& w : m_desc.children) {
-            if (w) {
-                auto child_box = w->create_render_node();
-                w->set_render_node(child_box);
-                m_child_render_boxes.push_back(child_box);
-            }
-        }
-        node->set_child_boxes(m_child_render_boxes);
+        node->set_child_boxes(detail::build_children(m_desc.children));
         apply_bindings(node);
         return node;
     }
@@ -22084,21 +22307,7 @@ public:
             z_box->set_fit(m_desc.fit);
             z_box->set_padding(m_desc.padding);
             z_box->set_size(m_desc.width, m_desc.height);
-            m_child_render_boxes.clear();
-            m_child_render_boxes.reserve(m_desc.children.size());
-            for (auto& w : m_desc.children) {
-                if (w) {
-                    auto existing = w->render_node();
-                    if (!existing) {
-                        existing = w->create_render_node();
-                        w->set_render_node(existing);
-                    } else {
-                        w->update_render_node(existing);
-                    }
-                    m_child_render_boxes.push_back(existing);
-                }
-            }
-            z_box->set_child_boxes(m_child_render_boxes);
+            z_box->set_child_boxes(detail::build_children(m_desc.children, z_box.get()));
         }
         apply_bindings(node);
     }
@@ -22107,7 +22316,6 @@ public:
 
 private:
     ZStackProps m_desc;
-    std::vector<std::shared_ptr<RenderBox>> m_child_render_boxes;
 };
 
 inline ZStack::operator WidgetPtr() const& {
@@ -22185,11 +22393,7 @@ public:
     InputMessageResult handle_input_message(const InputMessage& msg) override;
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child == child) return;
-        if (m_child) remove_child(m_child.get());
-        m_child = std::move(child);
-        if (m_child) append_child(m_child.get());
-        mark_needs_layout();
+        replace_owned_child(m_child, std::move(child));
     }
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child; }
 
@@ -22420,11 +22624,7 @@ public:
     }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child == child) return;
-        if (m_child) remove_child(m_child.get());
-        m_child = std::move(child);
-        if (m_child) append_child(m_child.get());
-        mark_needs_layout();
+        replace_owned_child(m_child, std::move(child));
     }
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child; }
 
@@ -22555,11 +22755,7 @@ public:
     }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child == child) return;
-        if (m_child) remove_child(m_child.get());
-        m_child = std::move(child);
-        if (m_child) append_child(m_child.get());
-        mark_needs_layout();
+        replace_owned_child(m_child, std::move(child));
     }
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child; }
 
@@ -22668,11 +22864,7 @@ public:
     }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child == child) return;
-        if (m_child) remove_child(m_child.get());
-        m_child = std::move(child);
-        if (m_child) append_child(m_child.get());
-        mark_needs_layout();
+        replace_owned_child(m_child, std::move(child));
     }
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child; }
 
@@ -22875,11 +23067,7 @@ public:
     [[nodiscard]] bool maintain_size() const noexcept { return m_maintain_size; }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child == child) return;
-        if (m_child) remove_child(m_child.get());
-        m_child = std::move(child);
-        if (m_child) append_child(m_child.get());
-        mark_needs_layout();
+        replace_owned_child(m_child, std::move(child));
     }
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child; }
 
@@ -23029,6 +23217,183 @@ public:
 
 // ===== BEGIN KTUI/include/ktui/widgets/wrap/wrap_logic.hpp =====
 
+// ===== BEGIN KTUI/include/ktui/tree/reconciliation.hpp =====
+
+#include <algorithm>
+#include <memory>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace ktui {
+
+// 节点标识 Key (用于列表增量调和优化)
+struct WidgetKey {
+    std::string value;
+
+    bool operator==(const WidgetKey&) const noexcept = default;
+};
+
+// 增量调和器 (Reconciler - O(N) Keyed Diff 与原地零重挂快路径，兼容原始指针与 shared_ptr 所有权)
+class Reconciler {
+public:
+    using ChildSpan = std::span<const std::shared_ptr<RenderBox>>;
+
+    static void sync_child_order(RenderNode& parent, const std::vector<std::shared_ptr<RenderBox>>& boxes) {
+        sync_child_order(parent, boxes, {});
+    }
+
+    // Keep the old owners alive until nodes outside the new order are detached.
+    static void sync_child_order(RenderNode& parent, ChildSpan boxes, ChildSpan previous,
+                                 RenderNode* header = nullptr) {
+        RenderNode* cursor = parent.first_child();
+        if (header) {
+            if (header != cursor) parent.move_child_before(header, cursor);
+            cursor = header->next_sibling();
+        }
+        for (const auto& box : boxes) {
+            if (!box) continue;
+            if (box.get() == cursor) {
+                cursor = cursor->next_sibling();
+            } else if (box->parent() == &parent) {
+                parent.move_child_before(box.get(), cursor);
+            } else {
+                parent.insert_before(box.get(), cursor);
+            }
+        }
+        while (cursor) {
+            RenderNode* removed = cursor;
+            cursor = cursor->next_sibling();
+            parent.remove_child(removed);
+        }
+        auto& queue = DeferredUnmountQueue::global();
+        if (queue.is_dispatching()) {
+            for (const auto& old : previous) {
+                if (old && old->parent() != &parent) queue.defer(old);
+            }
+        }
+    }
+
+    static void replace_children(RenderNode& parent, std::vector<std::shared_ptr<RenderBox>>& storage,
+                                 std::vector<std::shared_ptr<RenderBox>> next, RenderNode* header = nullptr) {
+        sync_child_order(parent, next, storage, header);
+        storage = std::move(next);
+    }
+
+    struct DefaultRawDeleter {
+        void operator()(RenderNode* node) const noexcept {
+            DeferredUnmountQueue::global().defer_raw(node);
+        }
+    };
+
+    // 按位置索引同步子节点列表 (可选自定义 destroy_fn，托管所有权时可传入空操作避免 Double Free)
+    template <typename ItemSpec, typename FactoryFn, typename UpdaterFn, typename DestroyFn = DefaultRawDeleter>
+    static void sync_children(RenderNode* parent,
+                              const std::vector<ItemSpec>& new_specs,
+                              FactoryFn&& create_fn,
+                              UpdaterFn&& update_fn,
+                              DestroyFn&& destroy_fn = DestroyFn{}) {
+        if (!parent) return;
+
+        RenderNode* current_child = parent->first_child();
+        size_t new_count = new_specs.size();
+
+        for (size_t i = 0; i < new_count; ++i) {
+            const auto& spec = new_specs[i];
+
+            if (current_child != nullptr) {
+                RenderNode* next = current_child->next_sibling();
+                update_fn(current_child, spec);
+                current_child = next;
+            } else {
+                RenderNode* new_node = create_fn(spec);
+                if (new_node) {
+                    parent->append_child(new_node);
+                }
+            }
+        }
+
+        while (current_child != nullptr) {
+            RenderNode* to_remove = current_child;
+            current_child = current_child->next_sibling();
+            parent->remove_child(to_remove);
+            destroy_fn(to_remove);
+        }
+    }
+
+    // 基于 WidgetKey 的 O(N) 稳定增量调和：
+    // - 快路径：若新旧 Key 序列完全一致，则 100% 原地更新，零 remove_child / append_child，绝不误触 on_unmounted / on_mounted
+    // - 通用路径：O(N) 哈希索引复用既有节点并保持状态，仅重排变化区间，未复用节点自动安全释放
+    template <typename ItemSpec, typename KeyFn, typename FactoryFn, typename UpdaterFn>
+    static void sync_owned_children_keyed(RenderNode* parent,
+                                          std::vector<std::shared_ptr<RenderBox>>& owned_storage,
+                                          std::vector<std::string>& owned_keys,
+                                          const std::vector<ItemSpec>& new_specs,
+                                          KeyFn&& key_fn,
+                                          FactoryFn&& create_fn,
+                                          UpdaterFn&& update_fn) {
+        if (!parent) return;
+
+        const size_t old_count = std::min(owned_storage.size(), owned_keys.size());
+        const size_t new_count = new_specs.size();
+
+        // 1. 先计算新 Key 列表，检查是否命中 O(N) 原地零重挂快路径
+        std::vector<std::string> next_keys;
+        next_keys.reserve(new_count);
+        bool same_order = (old_count == new_count);
+        for (size_t i = 0; i < new_count; ++i) {
+            next_keys.push_back(key_fn(new_specs[i]));
+            if (same_order && (next_keys[i] != owned_keys[i] || !owned_storage[i])) {
+                same_order = false;
+            }
+        }
+
+        if (same_order) {
+            for (size_t i = 0; i < new_count; ++i) {
+                update_fn(owned_storage[i].get(), new_specs[i]);
+            }
+            return;
+        }
+
+        // 2. O(N) 哈希表索引旧节点
+        std::unordered_map<std::string, std::shared_ptr<RenderBox>> old_index;
+        old_index.reserve(old_count);
+        for (size_t i = 0; i < old_count; ++i) {
+            if (owned_storage[i]) {
+                old_index.emplace(std::move(owned_keys[i]), owned_storage[i]);
+            }
+        }
+
+        std::vector<std::shared_ptr<RenderBox>> next_storage;
+        next_storage.reserve(new_count);
+        size_t kept = 0;
+
+        for (size_t i = 0; i < new_count; ++i) {
+            std::shared_ptr<RenderBox> node;
+            if (auto it = old_index.find(next_keys[i]); it != old_index.end()) {
+                node = std::move(it->second);
+                old_index.erase(it);
+                update_fn(node.get(), new_specs[i]);
+            } else {
+                node = create_fn(new_specs[i]);
+            }
+            if (node) {
+                if (kept != i) next_keys[kept] = std::move(next_keys[i]);
+                ++kept;
+                next_storage.push_back(std::move(node));
+            }
+        }
+
+        next_keys.resize(kept);
+        replace_children(*parent, owned_storage, std::move(next_storage));
+        owned_keys = std::move(next_keys);
+    }
+};
+
+} // namespace ktui
+// ===== END KTUI/include/ktui/tree/reconciliation.hpp =====
+
 #include <algorithm>
 
 namespace ktui {
@@ -23073,12 +23438,7 @@ public:
     }
 
     void set_child_boxes(std::vector<std::shared_ptr<RenderBox>> boxes) {
-        while (first_child()) remove_child(first_child());
-        m_child_boxes = std::move(boxes);
-        for (auto& c : m_child_boxes) {
-            if (c) append_child(c.get());
-        }
-        mark_needs_layout();
+        Reconciler::replace_children(*this, m_child_boxes, std::move(boxes));
     }
 
     void perform_layout() override;
@@ -23156,16 +23516,7 @@ public:
         auto node = make_render_node<RenderWrap>(
             m_desc.direction, m_desc.spacing, m_desc.run_spacing,
             m_desc.alignment, m_desc.cross_alignment, m_desc.padding);
-        m_child_boxes.clear();
-        m_child_boxes.reserve(m_desc.children.size());
-        for (auto& w : m_desc.children) {
-            if (w) {
-                auto cb = w->create_render_node();
-                w->set_render_node(cb);
-                m_child_boxes.push_back(cb);
-            }
-        }
-        node->set_child_boxes(m_child_boxes);
+        node->set_child_boxes(detail::build_children(m_desc.children));
         apply_bindings(node);
         return node;
     }
@@ -23178,28 +23529,13 @@ public:
             wrap->set_alignment(m_desc.alignment);
             wrap->set_cross_alignment(m_desc.cross_alignment);
             wrap->set_padding(m_desc.padding);
-            m_child_boxes.clear();
-            m_child_boxes.reserve(m_desc.children.size());
-            for (auto& w : m_desc.children) {
-                if (w) {
-                    auto existing = w->render_node();
-                    if (!existing) {
-                        existing = w->create_render_node();
-                        w->set_render_node(existing);
-                    } else {
-                        w->update_render_node(existing);
-                    }
-                    m_child_boxes.push_back(existing);
-                }
-            }
-            wrap->set_child_boxes(m_child_boxes);
+            wrap->set_child_boxes(detail::build_children(m_desc.children, wrap.get()));
         }
         apply_bindings(node);
     }
 
 private:
     WrapProps m_desc;
-    std::vector<std::shared_ptr<RenderBox>> m_child_boxes;
 };
 
 inline Wrap::operator WidgetPtr() const& {
@@ -23292,11 +23628,7 @@ public:
     }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child == child) return;
-        if (m_child) remove_child(m_child.get());
-        m_child = std::move(child);
-        if (m_child) append_child(m_child.get());
-        mark_needs_layout();
+        replace_owned_child(m_child, std::move(child));
     }
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child; }
 
@@ -23435,12 +23767,7 @@ public:
     }
 
     void set_child_boxes(std::vector<std::shared_ptr<RenderBox>> boxes) {
-        while (first_child()) remove_child(first_child());
-        m_child_boxes = std::move(boxes);
-        for (auto& c : m_child_boxes) {
-            if (c) append_child(c.get());
-        }
-        mark_needs_layout();
+        Reconciler::replace_children(*this, m_child_boxes, std::move(boxes));
     }
 
     [[nodiscard]] uint32_t resolved_columns() const noexcept { return m_resolved_columns; }
@@ -23553,16 +23880,7 @@ public:
         node->set_max_item_width(m_desc.max_item_width);
         node->set_min_columns(m_desc.min_columns);
         node->set_max_columns(m_desc.max_columns);
-        m_child_boxes.clear();
-        m_child_boxes.reserve(m_desc.children.size());
-        for (auto& w : m_desc.children) {
-            if (w) {
-                auto cb = w->create_render_node();
-                w->set_render_node(cb);
-                m_child_boxes.push_back(cb);
-            }
-        }
-        node->set_child_boxes(m_child_boxes);
+        node->set_child_boxes(detail::build_children(m_desc.children));
         apply_bindings(node);
         return node;
     }
@@ -23579,28 +23897,13 @@ public:
             grid->set_row_spacing(m_desc.row_spacing);
             grid->set_cell_height(m_desc.cell_height);
             grid->set_padding(m_desc.padding);
-            m_child_boxes.clear();
-            m_child_boxes.reserve(m_desc.children.size());
-            for (auto& w : m_desc.children) {
-                if (w) {
-                    auto existing = w->render_node();
-                    if (!existing) {
-                        existing = w->create_render_node();
-                        w->set_render_node(existing);
-                    } else {
-                        w->update_render_node(existing);
-                    }
-                    m_child_boxes.push_back(existing);
-                }
-            }
-            grid->set_child_boxes(m_child_boxes);
+            grid->set_child_boxes(detail::build_children(m_desc.children, grid.get()));
         }
         apply_bindings(node);
     }
 
 private:
     GridProps m_desc;
-    std::vector<std::shared_ptr<RenderBox>> m_child_boxes;
 };
 
 inline Grid::operator WidgetPtr() const& {
@@ -23798,6 +24101,7 @@ public:
 // ===== BEGIN KTUI/include/ktui/widgets/split_view/split_view_logic.hpp =====
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -23870,11 +24174,11 @@ public:
     }
 
     void set_panes(std::shared_ptr<RenderBox> first, std::shared_ptr<RenderBox> second) {
-        while (first_child()) remove_child(first_child());
+        if (first == m_first && second == m_second) return;
+        Reconciler::sync_child_order(*this, std::array{first, second}, std::array{m_first, m_second});
         m_first = std::move(first);
         m_second = std::move(second);
-        if (m_first) append_child(m_first.get());
-        if (m_second) append_child(m_second.get());
+        // Moving a single pane between slots changes layout even if tree order is unchanged.
         mark_needs_layout();
     }
 
@@ -24048,11 +24352,7 @@ public:
             node->set_style(m_desc.style_factory());
             m_applied_style_tag = m_desc.style_tag;
         }
-        m_first_box = m_desc.first ? m_desc.first->create_render_node() : nullptr;
-        m_second_box = m_desc.second ? m_desc.second->create_render_node() : nullptr;
-        if (m_desc.first && m_first_box) m_desc.first->set_render_node(m_first_box);
-        if (m_desc.second && m_second_box) m_desc.second->set_render_node(m_second_box);
-        node->set_panes(m_first_box, m_second_box);
+        node->set_panes(detail::build_child(m_desc.first), detail::build_child(m_desc.second));
         apply_bindings(node);
         return node;
     }
@@ -24067,17 +24367,9 @@ public:
             sv->set_ratio(m_desc.ratio);
             sv->set_limits(m_desc.min_first, m_desc.min_second, m_desc.splitter_size);
             sv->set_on_ratio_changed(m_desc.on_ratio_changed);
-            auto sync = [](WidgetPtr& w, std::shared_ptr<RenderBox>& box) {
-                if (w) {
-                    if (!box) { box = w->create_render_node(); w->set_render_node(box); }
-                    else { w->update_render_node(box); }
-                } else {
-                    box.reset();
-                }
-            };
-            sync(m_desc.first, m_first_box);
-            sync(m_desc.second, m_second_box);
-            sv->set_panes(m_first_box, m_second_box);
+            auto first = detail::build_child(m_desc.first, sv.get());
+            auto second = detail::build_child(m_desc.second, sv.get(), first.get());
+            sv->set_panes(std::move(first), std::move(second));
         }
         apply_bindings(node);
     }
@@ -24085,8 +24377,6 @@ public:
 private:
     SplitViewProps m_desc;
     uintptr_t m_applied_style_tag{0};
-    std::shared_ptr<RenderBox> m_first_box;
-    std::shared_ptr<RenderBox> m_second_box;
 };
 
 inline SplitView::operator WidgetPtr() const& {
@@ -28196,6 +28486,8 @@ private:
     TapGestureRecognizer m_tap{nullptr};
     bool m_arena_tap_active{false};
 
+    friend class CheckboxWidget;
+    detail::DeclaredValue<CheckState> m_declared_state;
     CheckboxData m_data;
     CheckboxInteractiveState m_state;
     CheckboxStyleConfig m_style_config;
@@ -28315,42 +28607,33 @@ private:
 };
 
 inline void ktui_bind_two_way(const std::shared_ptr<RenderCheckbox>& node, Property<bool>& prop, BindingGroup& bg) {
-    auto guard = std::make_shared<bool>(false);
     node->set_checked(prop.get());
     std::weak_ptr<RenderCheckbox> weak = node;
-    bg.subscribe(prop, [weak, guard](bool val) {
-        if (!*guard) {
-            if (auto n = weak.lock()) n->set_checked(val);
-        }
+    bg.subscribe(prop, [weak](bool val) {
+        // An indeterminate checkbox also reports false. Keep that state on echo.
+        if (auto n = weak.lock(); n && n->checked() != val) n->set_checked(val);
     });
     auto prev = node->change_handler();
     Property<bool>* p = &prop;
     auto alive = prop.alive_token();
-    node->set_change_handler([prev = std::move(prev), p, guard, alive](bool is_chk) {
-        *guard = true;
+    node->set_change_handler([prev = std::move(prev), p, alive](bool is_chk) {
         if (auto ag = alive.lock(); ag && *ag) { p->set(is_chk); }
         if (prev) prev(is_chk);
-        *guard = false;
     });
 }
 
 inline void ktui_bind_two_way(const std::shared_ptr<RenderCheckbox>& node, Property<CheckState>& prop, BindingGroup& bg) {
-    auto guard = std::make_shared<bool>(false);
     node->set_state(prop.get());
     std::weak_ptr<RenderCheckbox> weak = node;
-    bg.subscribe(prop, [weak, guard](CheckState st) {
-        if (!*guard) {
-            if (auto n = weak.lock()) n->set_state(st);
-        }
+    bg.subscribe(prop, [weak](CheckState st) {
+        if (auto n = weak.lock()) n->set_state(st);
     });
     auto prev = node->state_change_handler();
     Property<CheckState>* p = &prop;
     auto alive = prop.alive_token();
-    node->set_state_change_handler([prev = std::move(prev), p, guard, alive](CheckState st) {
-        *guard = true;
+    node->set_state_change_handler([prev = std::move(prev), p, alive](CheckState st) {
         if (auto ag = alive.lock(); ag && *ag) { p->set(st); }
         if (prev) prev(st);
-        *guard = false;
     });
 }
 
@@ -28387,12 +28670,8 @@ private:
         node->set_three_state(m_desc.is_three_state);
         node->set_label(m_desc.label);
 
-        if (!has_bindings()) {
-            CheckState init_state = m_desc.state_explicit
-                ? m_desc.state
-                : (m_desc.checked ? CheckState::Checked : m_desc.state);
-            node->set_state(init_state);
-        }
+        const auto state = !m_desc.state_explicit && m_desc.checked ? CheckState::Checked : m_desc.state;
+        if (node->m_declared_state.update(state)) node->set_state(state);
         node->set_disabled(m_desc.disabled);
 
         std::optional<Color> bg_norm = (m_desc.background_color.r >= 0.0f) ? std::optional<Color>(m_desc.background_color) : std::nullopt;
@@ -28781,6 +29060,8 @@ private:
     void dispatch_style_event(const ToggleSwitchStyleEvent& ev);
     void setup_behavior();
 
+    friend class ToggleSwitchWidget;
+    detail::DeclaredValue<bool> m_declared_checked;
     ToggleSwitchData m_data;
     ToggleSwitchInteractiveState m_state;
     ToggleSwitchStyleConfig m_style_config;
@@ -28886,22 +29167,17 @@ private:
 };
 
 inline void ktui_bind_two_way(const std::shared_ptr<RenderToggleSwitch>& node, Property<bool>& prop, BindingGroup& bg) {
-    auto guard = std::make_shared<bool>(false);
     node->set_checked(prop.get(), false);
     std::weak_ptr<RenderToggleSwitch> weak = node;
-    bg.subscribe(prop, [weak, guard](bool v) {
-        if (!*guard) {
-            if (auto n = weak.lock()) n->set_checked(v, true);
-        }
+    bg.subscribe(prop, [weak](bool v) {
+        if (auto n = weak.lock()) n->set_checked(v, true);
     });
     auto prev = node->on_change_handler();
     Property<bool>* p = &prop;
     auto alive = prop.alive_token();
-    node->set_on_change([prev = std::move(prev), p, guard, alive](bool val) {
-        *guard = true;
+    node->set_on_change([prev = std::move(prev), p, alive](bool val) {
         if (auto ag = alive.lock(); ag && *ag) { p->set(val); }
         if (prev) prev(val);
-        *guard = false;
     });
 }
 
@@ -28933,7 +29209,7 @@ public:
 
 private:
     void apply_desc_to_node(const std::shared_ptr<RenderToggleSwitch>& node, bool animate) {
-        if (!has_bindings()) {
+        if (node->m_declared_checked.update(m_desc.checked)) {
             node->set_checked(m_desc.checked, animate);
         }
         node->set_label(m_desc.label);
@@ -29339,6 +29615,9 @@ public:
     [[nodiscard]] const std::string& label() const noexcept { return m_data.label; }
     [[nodiscard]] bool disabled() const noexcept { return m_state.is_disabled; }
     [[nodiscard]] const RadioButtonData& data() const noexcept { return m_data; }
+    [[nodiscard]] bool is_focus_disabled() const noexcept override { return disabled(); }
+    void describe_semantics(SemanticInfo& out) const override;
+    bool perform_a11y_action(const A11yAction& action) override;
 
     void set_checked(bool checked, bool animate = true);
     void set_value(int val) noexcept { m_data.value = val; }
@@ -29405,6 +29684,8 @@ private:
     bool m_arena_tap_active{false};
     bool m_checked_initialized{false};
 
+    friend class RadioButtonWidget;
+    detail::DeclaredValue<std::pair<int, int>> m_declared_selection;
     RadioButtonData m_data;
     RadioButtonInteractiveState m_state;
     RadioButtonStyleConfig m_style_config;
@@ -29473,22 +29754,17 @@ private:
 };
 
 inline void ktui_bind_two_way(const std::shared_ptr<RenderRadioButton>& node, Property<int>& prop, BindingGroup& bg) {
-    auto guard = std::make_shared<bool>(false);
     node->set_checked(prop.get() == node->value(), false);
     std::weak_ptr<RenderRadioButton> weak = node;
-    bg.subscribe(prop, [weak, guard](int cur) {
-        if (!*guard) {
-            if (auto n = weak.lock()) n->set_checked(cur == n->value(), true);
-        }
+    bg.subscribe(prop, [weak](int cur) {
+        if (auto n = weak.lock()) n->set_checked(cur == n->value(), true);
     });
     auto prev = node->on_select_handler();
     Property<int>* p = &prop;
     auto alive = prop.alive_token();
-    node->set_on_select([prev = std::move(prev), p, guard, alive](int val) {
-        *guard = true;
+    node->set_on_select([prev = std::move(prev), p, alive](int val) {
         if (auto ag = alive.lock(); ag && *ag) { p->set(val); }
         if (prev) prev(val);
-        *guard = false;
     });
 }
 
@@ -29521,7 +29797,7 @@ public:
 private:
     void apply_desc_to_node(const std::shared_ptr<RenderRadioButton>& node, bool animate) {
         node->set_value(m_desc.value);
-        if (!has_bindings()) {
+        if (node->m_declared_selection.update({m_desc.value, m_desc.selected_value})) {
             node->set_checked(m_desc.selected_value == m_desc.value, animate);
         }
         node->set_label(m_desc.label);
@@ -29695,6 +29971,9 @@ public:
     [[nodiscard]] const std::string& label() const noexcept { return m_data.label; }
     [[nodiscard]] bool disabled() const noexcept { return m_state.is_disabled; }
     [[nodiscard]] const RadioCardData& data() const noexcept { return m_data; }
+    [[nodiscard]] bool is_focus_disabled() const noexcept override { return disabled(); }
+    void describe_semantics(SemanticInfo& out) const override;
+    bool perform_a11y_action(const A11yAction& action) override;
 
     void set_checked(bool checked, bool animate = true);
     void set_value(int val) noexcept { m_data.value = val; }
@@ -29768,6 +30047,8 @@ private:
     bool m_arena_tap_active{false};
     bool m_checked_initialized{false};
 
+    friend class RadioCardWidget;
+    detail::DeclaredValue<std::pair<int, int>> m_declared_selection;
     RadioCardData m_data;
     RadioButtonInteractiveState m_state;
     RadioCardStyleConfig m_style_config;
@@ -29867,22 +30148,17 @@ private:
 };
 
 inline void ktui_bind_two_way(const std::shared_ptr<RenderRadioCard>& node, Property<int>& prop, BindingGroup& bg) {
-    auto guard = std::make_shared<bool>(false);
     node->set_checked(prop.get() == node->value(), false);
     std::weak_ptr<RenderRadioCard> weak = node;
-    bg.subscribe(prop, [weak, guard](int cur) {
-        if (!*guard) {
-            if (auto n = weak.lock()) n->set_checked(cur == n->value(), true);
-        }
+    bg.subscribe(prop, [weak](int cur) {
+        if (auto n = weak.lock()) n->set_checked(cur == n->value(), true);
     });
     auto prev = node->on_select_handler();
     Property<int>* p = &prop;
     auto alive = prop.alive_token();
-    node->set_on_select([prev = std::move(prev), p, guard, alive](int val) {
-        *guard = true;
+    node->set_on_select([prev = std::move(prev), p, alive](int val) {
         if (auto ag = alive.lock(); ag && *ag) { p->set(val); }
         if (prev) prev(val);
-        *guard = false;
     });
 }
 
@@ -29915,7 +30191,7 @@ public:
 private:
     void apply_desc_to_node(const std::shared_ptr<RenderRadioCard>& node, bool animate) {
         node->set_value(m_desc.value);
-        if (!has_bindings()) {
+        if (node->m_declared_selection.update({m_desc.value, m_desc.selected_value})) {
             node->set_checked(m_desc.selected_value == m_desc.value, animate);
         }
         node->set_label(m_desc.label);
@@ -31061,11 +31337,7 @@ public:
     void set_popup_mode(PopupPresentationMode mode) noexcept { m_popup_mode = mode; }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child_box == child) return;
-        if (m_child_box) remove_child(m_child_box.get());
-        m_child_box = std::move(child);
-        if (m_child_box) append_child(m_child_box.get());
-        mark_needs_layout();
+        replace_owned_child(m_child_box, std::move(child));
     }
 
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child_box; }
@@ -34383,6 +34655,8 @@ private:
     void setup_behavior();
     void update_value_from_pos(Vec2 local_pos);
 
+    friend class SliderWidget;
+    detail::DeclaredValue<float> m_declared_value;
     SliderData m_data;
     SliderInteractiveState m_state;
     SliderStyleConfig m_style_config;
@@ -34511,22 +34785,18 @@ private:
 };
 
 inline void ktui_bind_two_way(const std::shared_ptr<RenderSlider>& node, Property<float>& prop, BindingGroup& bg) {
-    auto guard = std::make_shared<bool>(false);
     node->set_value(prop.get(), false);
     std::weak_ptr<RenderSlider> weak = node;
-    bg.subscribe(prop, [weak, guard](float v) {
-        if (!*guard) {
-            if (auto n = weak.lock()) n->set_value(v, false);
-        }
+    // Silent writes cannot recurse and must also accept corrections made in on_change.
+    bg.subscribe(prop, [weak](float v) {
+        if (auto n = weak.lock()) n->set_value(v, false);
     });
     auto prev = node->on_change_handler();
     Property<float>* p = &prop;
     auto alive = prop.alive_token();
-    node->set_on_change([prev = std::move(prev), p, guard, alive](float val) {
-        *guard = true;
+    node->set_on_change([prev = std::move(prev), p, alive](float val) {
         if (auto ag = alive.lock(); ag && *ag) { p->set(val); }
         if (prev) prev(val);
-        *guard = false;
     });
 }
 
@@ -34559,7 +34829,7 @@ public:
 private:
     void apply_desc_to_node(const std::shared_ptr<RenderSlider>& node) {
         node->set_range(m_desc.min_value, m_desc.max_value, m_desc.step);
-        if (!has_bindings()) {
+        if (node->m_declared_value.update(m_desc.value)) {
             node->set_value(m_desc.value, false);
         }
         node->set_disabled(m_desc.disabled);
@@ -40190,11 +40460,7 @@ public:
     }
 
     void set_child_box(std::shared_ptr<RenderBox> child) {
-        if (m_child == child) return;
-        if (m_child && m_child->parent() == this) remove_child(m_child.get());
-        m_child = std::move(child);
-        if (m_child) append_child(m_child.get());
-        mark_needs_layout();
+        replace_owned_child(m_child, std::move(child));
     }
 
     [[nodiscard]] const std::shared_ptr<RenderBox>& child_box() const noexcept { return m_child; }
@@ -40437,6 +40703,7 @@ struct ContentDialogDesc {
     bool acrylic_grain{false};
     WidgetPtr content_widget{nullptr};
     Fn<void(ContentDialogResult)> on_result{nullptr};
+    bool dismiss_on_outside_click{false};
 };
 
 } // namespace ktui
@@ -40629,6 +40896,10 @@ public:
         m_smoke_window_size = window_size;
     }
 
+    void request_dismiss() {
+        if (!m_state.is_closing && m_on_close) m_on_close(ContentDialogResult::None);
+    }
+
     void begin_close(Fn<void()> on_done) {
         if (m_state.is_closing) return;
         m_state.is_closing = true;
@@ -40682,6 +40953,7 @@ struct ContentDialog {
     KTUI_FLUENT_PROP_NOEXCEPT(ContentDialog, desc.width, width, float) ///< 显式宽度（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(ContentDialog, desc.directional_rim, directional_rim, bool) ///< 是否开启光源方向性高光边框
     KTUI_FLUENT_PROP_NOEXCEPT(ContentDialog, desc.acrylic_grain, acrylic_grain, bool) ///< 是否启用亚克力微颗粒噪点质感
+    KTUI_FLUENT_PROP_NOEXCEPT(ContentDialog, desc.dismiss_on_outside_click, dismiss_on_outside_click, bool) ///< 点击遮罩时关闭对话框并返回 None
     KTUI_FLUENT_PROP(ContentDialog, desc.on_result, on_result, Fn<void(ContentDialogResult)>) ///< 模态对话框点击主/次/取消按钮返回结果的回调
 
     template <typename ConcreteStyle>
@@ -40746,9 +41018,7 @@ struct ContentDialog {
                 *result_fired = true;
                 if (on_result) on_result(res);
                 if (auto dlg = dialog_weak->lock()) {
-                    dlg->begin_close([hide_overlay_safe]() {
-                        hide_overlay_safe();
-                    });
+                    dlg->begin_close(hide_overlay_safe);
                 } else {
                     hide_overlay_safe();
                 }
@@ -40765,7 +41035,13 @@ struct ContentDialog {
         entry.content = dialog;
         entry.global_pos = Vec2{gx, gy};
         entry.size = dlg_sz;
-        entry.dismiss_on_outside_click = false;
+        entry.dismiss_on_outside_click = desc.dismiss_on_outside_click;
+        if (desc.dismiss_on_outside_click) {
+            entry.on_request_dismiss = [dialog]() {
+                dialog->request_dismiss();
+                return true;
+            };
+        }
         entry.is_modal = true;
         entry.center_in_viewport = true;
         entry.barrier_color = Color::transparent();
@@ -42637,11 +42913,7 @@ public:
     }
 
     void set_content_box(std::shared_ptr<RenderBox> content) {
-        if (m_content_box == content) return;
-        if (m_content_box) remove_child(m_content_box.get());
-        m_content_box = std::move(content);
-        if (m_content_box) append_child(m_content_box.get());
-        mark_needs_layout();
+        replace_owned_child(m_content_box, std::move(content));
     }
 
     [[nodiscard]] const std::shared_ptr<RenderBox>& content_box() const noexcept { return m_content_box; }
@@ -45387,12 +45659,17 @@ public:
     }
 
     ~RenderVirtualList() override {
-        detach_list_binding();
+        m_subscription.suspend();
         clear_pool();
     }
 
+    void on_mounted() override {
+        RenderBox::on_mounted();
+        m_subscription.resume();
+    }
+
     void on_unmounted() override {
-        detach_list_binding();
+        m_subscription.suspend();
         RenderBox::on_unmounted();
     }
 
@@ -45401,8 +45678,7 @@ public:
 
     // 挂载列表退订器（析构或卸载时自动清理）
     void set_list_unsub(Fn<void()> unsub) {
-        detach_list_binding();
-        m_list_unsub = std::move(unsub);
+        m_subscription.set_unsub(std::move(unsub));
     }
 
     void set_style(std::unique_ptr<IVirtualListStyle> style, uintptr_t tag = 0) {
@@ -45481,32 +45757,20 @@ private:
         size_t index{0};
         std::shared_ptr<RenderBox> node;
         WidgetPtr widget;
+        bool needs_update{false};
     };
 
-    RenderBox* find_in_pool(size_t idx) const noexcept {
-        for (const auto& entry : m_pool) {
-            if (entry.index == idx) return entry.node.get();
-        }
-        return nullptr;
-    }
-
-    void detach_list_binding() {
-        if (m_list_unsub) {
-            auto fn = std::move(m_list_unsub);
-            m_list_unsub = nullptr;
-            fn();
-        }
-    }
-
+    friend class VirtualListWidget;
+    void detach_row(const PoolEntry& entry);
     void clear_pool();
-    void sync_visible_window();
+    void sync_visible_window(const ListChangeEvent* change = nullptr);
     void setup_behavior();
 
     VirtualListData m_data;
     VirtualListStyleConfig m_style_config;
     std::unique_ptr<IVirtualListStyle> m_style;
     uintptr_t m_style_tag{0};
-    Fn<void()> m_list_unsub{nullptr};
+    detail::ListSubscription<RenderVirtualList> m_subscription;
 
     ScrollableController m_scroll;
     std::vector<PoolEntry> m_pool;
@@ -45529,7 +45793,7 @@ struct VirtualListProps {
 
     StyleFactory<IVirtualListStyle> style_factory{nullptr};
     uintptr_t style_tag{0};
-    Fn<void(const std::shared_ptr<RenderVirtualList>&)> list_binder{nullptr};
+    detail::ListSubscription<RenderVirtualList>::Descriptor list_binding;
 };
 
 class VirtualList : public FluentMixin<VirtualList, RenderVirtualList> {
@@ -45596,31 +45860,17 @@ public:
     // 绑定 ObservableList<T> 实现增删改局部 Diff 自动刷新虚拟列表行
     template <typename T>
     VirtualList& bind_items(ObservableList<T>& list, std::type_identity_t<Fn<WidgetPtr(size_t, const T&)>> builder) & { ///< 绑定 ObservableList<T> 实现增删改局部 Diff 刷新
-        ObservableList<T>* raw = &list;
-        auto list_alive = list.alive_token();
-        m_props.item_count = list.size();
-        m_props.item_builder = [raw, list_alive, builder](size_t idx) -> WidgetPtr {
-            auto g = list_alive.lock();
-            if (!g || !*g || idx >= raw->size()) return nullptr;
+        m_props.item_builder = [raw = &list, alive = list.alive_token(), builder = std::move(builder)]
+            (size_t idx) -> WidgetPtr {
+            auto guard = alive.lock();
+            if (!guard || !*guard || idx >= raw->size()) return nullptr;
             return builder(idx, (*raw)[idx]);
         };
-        m_props.list_binder = [raw, list_alive](const std::shared_ptr<RenderVirtualList>& node) {
-            auto g = list_alive.lock();
-            if (!g || !*g) return;
-            std::weak_ptr<RenderVirtualList> weak_node = node;
-            const uint64_t sid = raw->subscribe([weak_node, raw, list_alive](const ListChangeEvent& ev) {
-                auto lg = list_alive.lock();
-                auto n = weak_node.lock();
-                if (lg && *lg && n) {
-                    n->apply_list_change(ev, raw->size());
-                }
+        m_props.list_binding = detail::ListSubscription<RenderVirtualList>::make(list,
+            [](RenderVirtualList& node, const ObservableList<T>* source, const ListChangeEvent& ev, bool preserve) {
+                // A new builder for the same source is refreshed by set_properties at layout.
+                if (!preserve) node.apply_list_change(ev, source ? source->size() : 0);
             });
-            node->set_list_unsub([raw, list_alive, sid]() {
-                if (auto lg = list_alive.lock(); lg && *lg) {
-                    raw->unsubscribe(sid);
-                }
-            });
-        };
         return *this;
     }
     template <typename T>
@@ -45632,24 +45882,8 @@ public:
     // 绑定引用计数托管的 ListState<T>（推荐用于页面局部列表状态）
     template <typename T>
     VirtualList& bind_items(ListState<T> state, std::type_identity_t<Fn<WidgetPtr(size_t, const T&)>> builder) & { ///< 绑定 ListState<T> 实现生命周期安全的局部 Diff 刷新
-        auto shared_list = state.shared();
-        m_props.item_count = shared_list->size();
-        m_props.item_builder = [shared_list, builder](size_t idx) -> WidgetPtr {
-            if (!shared_list || idx >= shared_list->size()) return nullptr;
-            return builder(idx, (*shared_list)[idx]);
-        };
-        m_props.list_binder = [shared_list](const std::shared_ptr<RenderVirtualList>& node) {
-            if (!shared_list) return;
-            std::weak_ptr<RenderVirtualList> weak_node = node;
-            const uint64_t sid = shared_list->subscribe([weak_node, shared_list](const ListChangeEvent& ev) {
-                if (auto n = weak_node.lock()) {
-                    n->apply_list_change(ev, shared_list->size());
-                }
-            });
-            node->set_list_unsub([shared_list, sid]() {
-                if (shared_list) shared_list->unsubscribe(sid);
-            });
-        };
+        bind_items(state.list(), std::move(builder));
+        m_props.list_binding->owner = state.shared();
         return *this;
     }
     template <typename T>
@@ -45676,32 +45910,31 @@ public:
         if (m_desc.style_factory) {
             node->set_style(m_desc.style_factory(), m_desc.style_tag);
         }
-        node->set_properties(m_desc.item_count, m_desc.item_height, m_desc.width, m_desc.height, m_desc.overscan, m_desc.item_builder);
-        node->set_rubber_band_enabled(m_desc.rubber_band_overscroll);
-        node->set_edge_feather(m_desc.edge_feather, m_desc.feather_size);
-        if (m_desc.list_binder) {
-            m_desc.list_binder(node);
-        }
+        apply(node);
         apply_bindings(node);
         return node;
     }
 
     void update_render_node(std::shared_ptr<RenderBox> node) override {
         if (auto n = std::static_pointer_cast<RenderVirtualList>(node)) {
-            if (m_desc.style_factory && n->style_tag() != m_desc.style_tag) {
-                n->set_style(m_desc.style_factory(), m_desc.style_tag);
+            if (n->style_tag() != m_desc.style_tag) {
+                n->set_style(m_desc.style_factory ? m_desc.style_factory() : nullptr, m_desc.style_tag);
             }
-            n->set_properties(m_desc.item_count, m_desc.item_height, m_desc.width, m_desc.height, m_desc.overscan, m_desc.item_builder);
-            n->set_rubber_band_enabled(m_desc.rubber_band_overscroll);
-            n->set_edge_feather(m_desc.edge_feather, m_desc.feather_size);
-            if (m_desc.list_binder) {
-                m_desc.list_binder(n);
-            }
+            apply(n);
         }
         apply_bindings(node);
     }
 
 private:
+    void apply(const std::shared_ptr<RenderVirtualList>& node) {
+        const size_t count = m_desc.list_binding ? node->item_count() : m_desc.item_count;
+        node->set_properties(count, m_desc.item_height, m_desc.width, m_desc.height,
+                             m_desc.overscan, m_desc.item_builder);
+        node->set_rubber_band_enabled(m_desc.rubber_band_overscroll);
+        node->set_edge_feather(m_desc.edge_feather, m_desc.feather_size);
+        node->m_subscription.bind(node, m_desc.list_binding);
+    }
+
     VirtualListProps m_desc;
 };
 
@@ -46057,6 +46290,7 @@ private:
 #include <memory>
 #include <numeric>
 #include <type_traits>
+#include <unordered_map>
 
 namespace ktui {
 
@@ -46083,13 +46317,22 @@ public:
     }
 
     ~RenderDataGrid() override {
-        detach_list_binding();
+        m_selection_binding.reset();
+        m_subscription.suspend();
         invalidate_alive_token();
         m_popup.close();
     }
 
+    void on_mounted() override {
+        RenderBox::on_mounted();
+        // Resume the model first so the fresh row snapshot reconciles it exactly once.
+        if (m_subscription.suspended()) connect_selection();
+        m_subscription.resume();
+    }
+
     void on_unmounted() override {
-        detach_list_binding();
+        m_selection_binding.reset();
+        m_subscription.suspend();
         m_popup.close();
         RenderBox::on_unmounted();
     }
@@ -46220,8 +46463,7 @@ public:
     }
 
     void set_list_unsub(Fn<void()> unsub) {
-        detach_list_binding();
-        m_list_unsub = std::move(unsub);
+        m_subscription.set_unsub(std::move(unsub));
     }
 
     void request_paint() override { mark_needs_paint(); }
@@ -46262,6 +46504,8 @@ public:
         }
         return cnt;
     }
+    // Number of full sorts on flat rows, excluding order resets.
+    [[nodiscard]] size_t row_sort_count() const noexcept { return m_row_sort_count; }
     [[nodiscard]] int sorted_column() const noexcept { return m_sort_col; }
     [[nodiscard]] DataGridSortDirection sort_direction() const noexcept { return m_sort_dir; }
     void set_sort_state(int col, DataGridSortDirection dir) {
@@ -46277,6 +46521,8 @@ public:
     }
     [[nodiscard]] int selected_row() const noexcept { return m_selected_orig_row; }
     [[nodiscard]] size_t selected_count() const noexcept { return m_selected_count; }
+    // Unique IDs on the current page, with the primary selection last.
+    [[nodiscard]] std::vector<std::string> selected_ids() const;
     [[nodiscard]] std::vector<size_t> selected_rows() const {
         std::vector<size_t> out;
         out.reserve(m_selected_count);
@@ -46337,6 +46583,10 @@ public:
     void set_multi_select(bool enabled) noexcept {
         if (m_multi_select != enabled) {
             m_multi_select = enabled;
+            if (!enabled && m_selection_binding) {
+                restore_selection(capture_selection());
+                return;
+            }
             if (!m_multi_select && m_selected_count > 1) {
                 std::fill(m_selected_mask.begin(), m_selected_mask.end(), false);
                 m_selected_count = 0;
@@ -46428,21 +46678,43 @@ private:
                                std::max(0.0f, size().y - hh - inset * 2.0f));
     }
 
-    void detach_list_binding() {
-        if (m_list_unsub) {
-            auto fn = std::move(m_list_unsub);
-            m_list_unsub = nullptr;
-            fn();
-        }
-    }
-
+    friend class DataGridWidget;
+    friend class DataGrid;
+    using IdList = std::vector<std::string>;
+    struct RowKeys {
+        static constexpr int missing = -1;
+        static constexpr int duplicate = -2;
+        IdList ids;
+        std::unordered_map<std::string, int> index;
+        uint64_t clear_generation{0};
+        void add(size_t i);
+        void rebuild();
+        [[nodiscard]] int find(const std::string& id) const;
+    };
+    struct Selection {
+        IdList ids;
+        std::string anchor;
+    };
+    [[nodiscard]] Selection capture_selection() const;
+    void restore_selection(Selection selection);
+    void clear_selection();
+    void publish_selection();
+    void connect_selection();
+    void replace_bound_rows(std::vector<std::vector<std::string>> rows, std::optional<IdList> ids,
+                            bool remap, uint64_t clear_generation);
+    void insert_bound_row(size_t index, std::vector<std::string> row, std::string id);
+    void update_bound_row(size_t index, std::vector<std::string> row, std::string id);
+    void sort_flat_rows();
+    void update_bound_properties(std::vector<DataGridColumn> columns, float row_height,
+                                 float width, float height, Fn<void(size_t)> on_row_selected,
+                                 DataGridCellOverflow cell_overflow);
     void flatten_tree_rows(bool preserve_selection = false);
     bool hit_row_expand_chevron(size_t vis_row, Vec2 local_pos) const noexcept;
     void rebuild_row_order_preserve_sort();
     void setup_behavior();
 
     std::unique_ptr<IDataGridStyle> m_style;
-    Fn<void()> m_list_unsub{nullptr};
+    detail::ListSubscription<RenderDataGrid> m_subscription;
     Fn<void(const std::string&, bool)> m_on_row_expanded{nullptr};
     std::vector<DataGridRow> m_tree_rows;
     std::vector<DataGridRowVisual> m_row_visuals;
@@ -46454,6 +46726,11 @@ private:
     DataGridStyleConfig m_style_config{};
     std::vector<DataGridColumn> m_columns;
     std::vector<std::vector<std::string>> m_rows;
+    std::unique_ptr<RowKeys> m_row_keys;
+    std::shared_ptr<Property<IdList>> m_selection_model;
+    std::optional<TwoWayBinding<IdList>> m_selection_binding;
+    bool m_preserve_selection{true};
+    bool m_keep_missing_ids{false};
     std::vector<size_t> m_order;
     std::vector<size_t> m_col_order;
     std::vector<bool> m_col_visible;
@@ -46465,6 +46742,7 @@ private:
     float m_drag_start_x{0.0f};
     float m_drag_cur_x{0.0f};
     std::vector<bool> m_selected_mask;
+    size_t m_row_sort_count{0};
     int m_sort_col{-1};
     DataGridSortDirection m_sort_dir{DataGridSortDirection::None};
     int m_hovered_col{-1};
@@ -46484,7 +46762,7 @@ private:
     size_t m_last_paint_selected_count{0};
     bool m_has_last_paint_scroll{false};
     int m_selected_orig_row{-1};
-    int m_anchor_vis_row{-1};
+    int m_anchor_orig_row{-1};
     bool m_multi_select{true};
     float m_reserved_right{0.0f};
     float m_reserved_bottom{0.0f};
@@ -46555,7 +46833,11 @@ struct DataGridProps {
     std::string header_font_family{};
     StyleFactory<IDataGridStyle> style_factory{};
     uintptr_t style_tag{0};
-    Fn<void(const std::shared_ptr<RenderDataGrid>&)> list_binder{nullptr};
+    detail::ListSubscription<RenderDataGrid>::Descriptor list_binding;
+    bool keyed{false};
+    bool preserve_selection{true};
+    bool keep_missing_selected_ids{false};
+    std::optional<State<std::vector<std::string>>> selected_ids;
 };
 
 // SwiftUI / Flutter 风格流式链式 WinUI 3 DataGrid
@@ -46581,6 +46863,9 @@ public:
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.edge_feather, edge_feather, bool) ///< 是否在滚动视口边缘启用柔和渐隐羽化
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.feather_size, feather_size, float) ///< 滚动边缘羽化区域高度/宽度（逻辑像素）
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.multi_select, multi_select, bool) ///< 是否允许多行选择（Ctrl/Shift/拖拽框选），默认 true
+    KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.preserve_selection, preserve_selection, bool) ///< 按唯一行键恢复整批刷新后的选择
+    KTUI_FLUENT_PROP(DataGrid, m_props.selected_ids, bind_selected_ids, State<std::vector<std::string>>) ///< 双向绑定选中 ID，末项为主选
+    KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.keep_missing_selected_ids, keep_missing_selected_ids, bool) ///< 分页时在绑定状态中保留当前页缺席的 ID
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.show_border, show_border, bool) ///< 是否绘制外围 1px 边框（嵌入 NavigationView 全铺页面时可设为 false）
     KTUI_FLUENT_PROP_NOEXCEPT(DataGrid, m_props.scrollbar_mode, scrollbar_layout_mode, ScrollBarLayoutMode) ///< 滚动条布局模式（Overlay 悬浮 / ReserveSpace 占用独立空间）
     DataGrid& overlay_scrollbar(bool overlay) & noexcept {
@@ -46725,86 +47010,57 @@ public:
 
     // 绑定 ObservableList<T> 实现表格行增删改局部 Diff 联动
     template <typename T>
-    DataGrid& bind_rows(ObservableList<T>& list, std::type_identity_t<Fn<std::vector<std::string>(const T&)>> mapper) & { ///< 绑定 ObservableList<T> 实现表格行增删改增量联动
-        ObservableList<T>* raw = &list;
-        auto list_alive = list.alive_token();
+    DataGrid& bind_rows(ObservableList<T>& list, std::type_identity_t<Fn<std::vector<std::string>(const T&)>> mapper,
+                        std::type_identity_t<Fn<std::string(const T&)>> row_key = nullptr) & {
         m_props.rows.clear();
-        m_props.rows.reserve(list.size());
-        for (size_t i = 0; i < list.size(); ++i) {
-            m_props.rows.push_back(mapper(list[i]));
-        }
-        m_props.list_binder = [raw, list_alive, mapper](const std::shared_ptr<RenderDataGrid>& node) {
-            auto g = list_alive.lock();
-            if (!g || !*g) return;
-            std::weak_ptr<RenderDataGrid> weak_node = node;
-            const uint64_t sid = raw->subscribe([weak_node, raw, list_alive, mapper](const ListChangeEvent& ev) {
-                auto lg = list_alive.lock();
-                auto n = weak_node.lock();
-                if (!lg || !*lg || !n) return;
-                if (ev.type == ListChangeType::Added && ev.index < raw->size()) {
-                    n->insert_row(ev.index, mapper((*raw)[ev.index]));
-                } else if (ev.type == ListChangeType::Removed) {
-                    n->erase_row(ev.index);
-                } else if (ev.type == ListChangeType::Updated && ev.index < raw->size()) {
-                    n->update_row(ev.index, mapper((*raw)[ev.index]));
+        m_props.keyed = static_cast<bool>(row_key);
+        m_props.list_binding = detail::ListSubscription<RenderDataGrid>::make(list,
+            [mapper = std::move(mapper), key = std::move(row_key)](RenderDataGrid& node,
+                const ObservableList<T>* source, const ListChangeEvent& ev, bool remap) {
+                if (source && (ev.type == ListChangeType::Added || ev.type == ListChangeType::Updated)
+                    && ev.index < source->size()) {
+                    const auto& item = (*source)[ev.index];
+                    auto id = key ? key(item) : std::string{};
+                    if (ev.type == ListChangeType::Added) node.insert_bound_row(ev.index, mapper(item), std::move(id));
+                    else node.update_bound_row(ev.index, mapper(item), std::move(id));
+                } else if (source && ev.type == ListChangeType::Removed) {
+                    node.erase_row(ev.index);
                 } else {
-                    std::vector<std::vector<std::string>> all;
-                    all.reserve(raw->size());
-                    for (size_t i = 0; i < raw->size(); ++i) all.push_back(mapper((*raw)[i]));
-                    n->reset_rows(std::move(all));
+                    std::vector<std::vector<std::string>> rows;
+                    std::optional<std::vector<std::string>> ids;
+                    if (source) {
+                        rows.reserve(source->size());
+                        if (key) ids.emplace().reserve(source->size());
+                        for (const auto& item : *source) {
+                            if (ids) ids->push_back(key(item));
+                            rows.push_back(mapper(item));
+                        }
+                    }
+                    node.replace_bound_rows(std::move(rows), std::move(ids), remap,
+                                            source ? source->clear_generation() : 0);
                 }
             });
-            node->set_list_unsub([raw, list_alive, sid]() {
-                if (auto lg = list_alive.lock(); lg && *lg) {
-                    raw->unsubscribe(sid);
-                }
-            });
-        };
         return *this;
     }
     template <typename T>
-    DataGrid&& bind_rows(ObservableList<T>& list, std::type_identity_t<Fn<std::vector<std::string>(const T&)>> mapper) && {
-        bind_rows(list, std::move(mapper));
+    DataGrid&& bind_rows(ObservableList<T>& list, std::type_identity_t<Fn<std::vector<std::string>(const T&)>> mapper,
+                         std::type_identity_t<Fn<std::string(const T&)>> row_key = nullptr) && {
+        bind_rows(list, std::move(mapper), std::move(row_key));
         return std::move(*this);
     }
 
     // 绑定引用计数托管的 ListState<T>（推荐用于页面局部表格数据）
     template <typename T>
-    DataGrid& bind_rows(ListState<T> state, std::type_identity_t<Fn<std::vector<std::string>(const T&)>> mapper) & { ///< 绑定 ListState<T> 实现生命周期安全的表格行增量联动
-        auto shared_list = state.shared();
-        m_props.rows.clear();
-        m_props.rows.reserve(shared_list->size());
-        for (size_t i = 0; i < shared_list->size(); ++i) {
-            m_props.rows.push_back(mapper((*shared_list)[i]));
-        }
-        m_props.list_binder = [shared_list, mapper](const std::shared_ptr<RenderDataGrid>& node) {
-            if (!shared_list) return;
-            std::weak_ptr<RenderDataGrid> weak_node = node;
-            const uint64_t sid = shared_list->subscribe([weak_node, shared_list, mapper](const ListChangeEvent& ev) {
-                auto n = weak_node.lock();
-                if (!n || !shared_list) return;
-                if (ev.type == ListChangeType::Added && ev.index < shared_list->size()) {
-                    n->insert_row(ev.index, mapper((*shared_list)[ev.index]));
-                } else if (ev.type == ListChangeType::Removed) {
-                    n->erase_row(ev.index);
-                } else if (ev.type == ListChangeType::Updated && ev.index < shared_list->size()) {
-                    n->update_row(ev.index, mapper((*shared_list)[ev.index]));
-                } else {
-                    std::vector<std::vector<std::string>> all;
-                    all.reserve(shared_list->size());
-                    for (size_t i = 0; i < shared_list->size(); ++i) all.push_back(mapper((*shared_list)[i]));
-                    n->reset_rows(std::move(all));
-                }
-            });
-            node->set_list_unsub([shared_list, sid]() {
-                if (shared_list) shared_list->unsubscribe(sid);
-            });
-        };
+    DataGrid& bind_rows(ListState<T> state, std::type_identity_t<Fn<std::vector<std::string>(const T&)>> mapper,
+                        std::type_identity_t<Fn<std::string(const T&)>> row_key = nullptr) & {
+        bind_rows(state.list(), std::move(mapper), std::move(row_key));
+        m_props.list_binding->owner = state.shared();
         return *this;
     }
     template <typename T>
-    DataGrid&& bind_rows(ListState<T> state, std::type_identity_t<Fn<std::vector<std::string>(const T&)>> mapper) && {
-        bind_rows(std::move(state), std::move(mapper));
+    DataGrid&& bind_rows(ListState<T> state, std::type_identity_t<Fn<std::vector<std::string>(const T&)>> mapper,
+                         std::type_identity_t<Fn<std::string(const T&)>> row_key = nullptr) && {
+        bind_rows(std::move(state), std::move(mapper), std::move(row_key));
         return std::move(*this);
     }
 
@@ -46856,14 +47112,36 @@ public:
 
 private:
     void apply(const std::shared_ptr<RenderDataGrid>& node) {
-        node->set_properties(m_desc.columns, m_desc.rows, m_desc.row_height, m_desc.width, m_desc.height, m_desc.on_row_selected, m_desc.cell_overflow);
+        const auto binding = m_desc.tree_rows.empty() ? m_desc.list_binding : nullptr;
+        const bool same_source = node->m_subscription.same_source(binding);
+        auto model = binding && m_desc.keyed && m_desc.selected_ids ? m_desc.selected_ids->shared() : nullptr;
+        const bool reset_model = !same_source && model && model == node->m_selection_model;
+        if (!same_source || model != node->m_selection_model) {
+            node->m_selection_binding.reset();
+            node->m_selection_model.reset();
+        }
+        const bool prune = node->m_keep_missing_ids && !m_desc.keep_missing_selected_ids;
+        node->m_keep_missing_ids = m_desc.keep_missing_selected_ids;
+        node->m_preserve_selection = m_desc.preserve_selection;
+        node->set_multi_select(m_desc.multi_select);
+        if (same_source) {
+            node->update_bound_properties(m_desc.columns, m_desc.row_height, m_desc.width,
+                                          m_desc.height, m_desc.on_row_selected, m_desc.cell_overflow);
+        } else {
+            node->set_properties(m_desc.columns, m_desc.rows, m_desc.row_height, m_desc.width,
+                                 m_desc.height, m_desc.on_row_selected, m_desc.cell_overflow);
+        }
+        node->m_subscription.bind(node, binding);
+        if (reset_model) model->set({});
+        node->m_selection_model = std::move(model);
+        if (prune && node->m_selection_binding) node->restore_selection(node->capture_selection());
+        if (!node->m_subscription.suspended()) node->connect_selection();
         node->set_on_row_expanded(m_desc.on_row_expanded);
         if (!m_desc.tree_rows.empty()) {
             node->set_tree_rows(m_desc.tree_rows);
         }
         node->set_rubber_band_enabled(m_desc.rubber_band_overscroll);
         node->set_edge_feather(m_desc.edge_feather, m_desc.feather_size);
-        node->set_multi_select(m_desc.multi_select);
         node->set_scrollbar_layout_mode(m_desc.scrollbar_mode);
         node->set_tabular_nums(m_desc.tabular_nums);
         node->set_show_border(m_desc.show_border);
@@ -46877,9 +47155,6 @@ private:
         node->set_context_menu_items(m_desc.context_menu_items);
         node->set_header_context_menu_builder(m_desc.header_context_menu_builder);
         node->set_header_context_menu_items(m_desc.header_context_menu_items);
-        if (m_desc.list_binder) {
-            m_desc.list_binder(node);
-        }
     }
 
     DataGridProps m_desc;
@@ -49004,7 +49279,7 @@ public:
 private:
     void clear_active_content() {
         if (m_active_content_box) {
-            remove_child(m_active_content_box.get());
+            detach_owned_child(m_active_content_box);
             m_active_content_box.reset();
             m_active_content_widget.reset();
         }
@@ -50022,15 +50297,22 @@ public:
         mark_needs_layout();
     }
 
-    [[nodiscard]] int hit_test_sidebar_row(PointF local_pos, bool* out_is_footer = nullptr) const noexcept {
+    [[nodiscard]] bool is_sidebar_blank_point(PointF local_pos) const noexcept {
         const NavigationPaneDisplayMode eff = compute_effective_mode(size().x);
-        int row_idx = -1;
-        bool is_footer = false;
-        if (eff != NavigationPaneDisplayMode::Top) {
-            hit_test_left_row(local_pos, eff, row_idx, is_footer);
+        if (eff == NavigationPaneDisplayMode::Top) return false;
+        const float pane_w = current_pane_width(eff);
+        if (local_pos.x < 0.0f || local_pos.x > pane_w || local_pos.y < 0.0f || local_pos.y > size().y) return false;
+        if (hit_test_chrome(local_pos, eff) != ChromeButton::None) return false;
+        if (m_search_box && m_data.is_search_box_visible && m_data.is_pane_open && m_pane_open_anim > 0.5f) {
+            const Vec2 soff = m_search_box->offset();
+            if (Rect::from_xywh(soff.x, soff.y, m_search_box->size().x, m_search_box->size().y).contains(local_pos)) {
+                return false;
+            }
         }
-        if (out_is_footer) *out_is_footer = (row_idx >= 0) && is_footer;
-        return row_idx;
+        int r_idx = -1;
+        bool r_footer = false;
+        hit_test_left_row(local_pos, eff, r_idx, r_footer);
+        return r_idx < 0;
     }
 
     void set_selected_id(const std::string& id, bool notify = true, bool record_history = true);
@@ -51166,12 +51448,7 @@ public:
                         Fn<void(bool)> on_expanded_changed);
 
     void set_header_content_box(std::shared_ptr<RenderBox> box) {
-        if (m_header_content_box && m_header_content_box->parent() == this) {
-            remove_child(m_header_content_box.get());
-        }
-        m_header_content_box = std::move(box);
-        if (m_header_content_box) append_child(m_header_content_box.get());
-        mark_needs_layout();
+        replace_owned_child(m_header_content_box, std::move(box));
     }
 
     void set_item_boxes(std::vector<std::shared_ptr<RenderBox>> boxes);
@@ -51381,16 +51658,7 @@ public:
             m_desc.header_content->set_render_node(hcb);
             node->set_header_content_box(std::move(hcb));
         }
-        std::vector<std::shared_ptr<RenderBox>> boxes;
-        boxes.reserve(m_desc.items.size());
-        for (const auto& w : m_desc.items) {
-            if (w) {
-                auto cb = w->create_render_node();
-                w->set_render_node(cb);
-                boxes.push_back(std::move(cb));
-            }
-        }
-        node->set_item_boxes(std::move(boxes));
+        node->set_item_boxes(detail::build_children(m_desc.items));
         apply_bindings(node);
         return node;
     }
@@ -51408,25 +51676,8 @@ public:
                 m_desc.header_content, *ex,
                 [](const RenderSettingsExpander& n) -> const std::shared_ptr<RenderBox>& { return n.header_content_box(); },
                 [](RenderSettingsExpander& n, std::shared_ptr<RenderBox> cb) { n.set_header_content_box(std::move(cb)); });
-            std::vector<std::shared_ptr<RenderBox>> boxes;
-            boxes.reserve(m_desc.items.size());
-            const auto& old_boxes = ex->item_boxes();
-            for (size_t i = 0; i < m_desc.items.size(); ++i) {
-                const auto& w = m_desc.items[i];
-                if (!w) continue;
-                auto existing = w->render_node();
-                if (!existing && i < old_boxes.size()) existing = old_boxes[i];
-                if (existing) {
-                    w->set_render_node(existing);
-                    w->update_render_node(existing);
-                    boxes.push_back(std::move(existing));
-                } else {
-                    auto cb = w->create_render_node();
-                    if (cb) w->set_render_node(cb);
-                    boxes.push_back(std::move(cb));
-                }
-            }
-            ex->set_item_boxes(std::move(boxes));
+            ex->set_item_boxes(detail::build_children(m_desc.items, ex.get(), ex->item_boxes(),
+                                                     ex->header_content_box().get()));
         }
         apply_bindings(node);
     }
