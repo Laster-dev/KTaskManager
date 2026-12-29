@@ -568,6 +568,24 @@ NtQuerySystemInformationFn get_nt_query_sys_info() noexcept {
 }
 
 std::string query_cpu_brand_string() {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    char brand[256]{};
+    DWORD brand_len = static_cast<DWORD>(sizeof(brand));
+    if (::RegGetValueA(HKEY_LOCAL_MACHINE,
+                       "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                       "ProcessorNameString",
+                       RRF_RT_REG_SZ,
+                       nullptr,
+                       brand,
+                       &brand_len) == ERROR_SUCCESS && brand[0] != '\0') {
+        return std::string(brand);
+    }
+    const DWORD env_len = ::GetEnvironmentVariableA("PROCESSOR_IDENTIFIER", brand, sizeof(brand));
+    if (env_len > 0 && env_len < sizeof(brand)) {
+        return std::string(brand, env_len);
+    }
+    return "ARM64 CPU";
+#else
     int regs[4]{};
     ::__cpuid(regs, 0x80000000);
     unsigned int max_ext = static_cast<unsigned int>(regs[0]);
@@ -586,6 +604,7 @@ std::string query_cpu_brand_string() {
     }
     auto last = s.find_last_not_of(' ');
     return s.substr(first, last - first + 1);
+#endif
 }
 
 void query_cpu_topology(CpuPerformance& cpu) {

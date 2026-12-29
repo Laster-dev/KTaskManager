@@ -121,6 +121,9 @@ struct ProcessGroup {
 
 // 性能历史曲线容量：覆盖 15 分钟 @ 最快采样（High 0.5s = 1800 点）
 inline constexpr std::size_t kPerfHistoryCapacity = 1800;
+
+// 曲线采样时间戳容量：覆盖两页最大 30 分钟 @ 最快采样（High 0.5s = 3600 点）
+inline constexpr std::size_t kSampleTimesCapacity = 3600;
 using PerfHistory = RingBuffer<float, kPerfHistoryCapacity>;
 
 struct CpuPerformance {
@@ -469,6 +472,7 @@ struct ThreadWaitChain {
 struct SystemSnapshot {
     uint64_t sequence_id = 0;
     uint64_t timestamp_ms = 0;
+    RingBuffer<uint64_t, kSampleTimesCapacity> sample_times_ms;
     double sample_interval_sec = 0.0;
     bool is_elevated = false;
     bool srum_loaded = false;

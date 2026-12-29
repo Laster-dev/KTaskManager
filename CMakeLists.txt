@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
-project(KTaskManager VERSION 0.7.0 LANGUAGES CXX)
+# Keep the version literal in one place. Xmake's project scope cannot read files.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/xmake.lua")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/xmake.lua" KTM_VERSION_LINE REGEX "^local ktm_version = ")
+string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" KTM_VERSION "${KTM_VERSION_LINE}")
+project(KTaskManager VERSION "${KTM_VERSION}" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -206,17 +210,17 @@ set_source_files_properties(
     PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS};${KTM_I18N_TABLES}"
 )
 
-# Generate wsl_agent_bin.hpp at configure time from tools/wsl_agent/ktm_wsl_agent.gz
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tools/wsl_agent/ktm_wsl_agent.gz" _KTM_WSL_HEX HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _KTM_WSL_BYTES "${_KTM_WSL_HEX}")
-file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/wsl_agent_bin.hpp"
-    "#pragma once\n#include <cstddef>\n#include <cstdint>\nnamespace ktm {\n"
-    "inline constexpr int kWslAgentProtoVersion = 2;\n"
-    "inline constexpr const char* kWslAgentTag = \"v2_653d87f7\";\n"
-    "alignas(8) inline constexpr uint8_t kWslAgentElfGz[] = {\n${_KTM_WSL_BYTES}\n};\n"
-    "inline constexpr size_t kWslAgentElfGzSize = sizeof(kWslAgentElfGz);\n}\n"
+# Track both the generated header and its inputs, even with localized MSVC dependency output.
+set(KTM_WSL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools/wsl_agent")
+set(KTM_WSL_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/wsl_agent_bin.hpp")
+add_custom_command(
+    OUTPUT "${KTM_WSL_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${KTM_WSL_HEADER}" -P "${KTM_WSL_DIR}/embed.cmake"
+    DEPENDS "${KTM_WSL_DIR}/ktm_wsl_agent.gz" "${KTM_WSL_DIR}/agent.hpp.in" "${KTM_WSL_DIR}/embed.cmake"
+    VERBATIM
 )
+target_sources(ktm_core PRIVATE "${KTM_WSL_HEADER}")
+set_property(SOURCE core/src/wsl_manager.cpp APPEND PROPERTY OBJECT_DEPENDS "${KTM_WSL_HEADER}")
 
 target_include_directories(ktm_core
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core/include
@@ -253,6 +257,13 @@ target_link_libraries(ktm_core PUBLIC
     tdh
 )
 
+# Localized MSVC /showIncludes output is not recognized by all Ninja versions.
+# Keep the CLI/MCP translation units in sync with public snapshot and JSON layouts.
+file(GLOB KTM_MCP_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/mcp/*.hpp")
+set_source_files_properties(mcp/mcp_server.cpp mcp/app_modes.cpp tests/test_mcp_unit.cpp
+    PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS};${KTM_MCP_HEADERS}")
+set_source_files_properties(cli/main.cpp PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS}")
+
 # ==================== ktm_cli (Diagnostic CLI Tool) ====================
 if (KTM_BUILD_CLI)
     add_executable(ktm_cli cli/main.cpp)
@@ -278,7 +289,7 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         endif()
     endif()
 
-    add_executable(KTaskManager WIN32
+    add_library(ktm_ui OBJECT
         ui/ui_state.cpp
         ui/page_processes.cpp
         ui/page_performance.cpp
@@ -288,20 +299,20 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         ui/page_connections.cpp
         ui/page_wsl.cpp
         ui/win32_tray.cpp
+    )
+    target_include_directories(ktm_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ui)
+    target_link_libraries(ktm_ui PUBLIC ktm_core kernetile_sdk gdi32)
+    add_executable(KTaskManager WIN32
         ui/main.cpp
         ui/resources/ktaskmgr.rc
         $<$<BOOL:${KTM_ENABLE_MCP}>:mcp/mcp_server.cpp>
         $<$<BOOL:${KTM_ENABLE_MCP}>:mcp/app_modes.cpp>
     )
+    target_compile_definitions(KTaskManager PRIVATE $<$<BOOL:${KTM_ENABLE_MCP}>:KTM_ENABLE_MCP=1>)
     target_include_directories(KTaskManager PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/ui
         $<$<BOOL:${KTM_ENABLE_MCP}>:${CMAKE_CURRENT_SOURCE_DIR}/mcp>
     )
-    target_link_libraries(KTaskManager PRIVATE
-        ktm_core
-        kernetile_sdk
-        gdi32
-    )
+    target_link_libraries(KTaskManager PRIVATE ktm_ui)
     file(GLOB KTM_UI_HEADERS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.hpp"
     )
@@ -323,6 +334,7 @@ if (KTM_BUILD_UI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/k
         PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/kernetile.hpp;${KTM_CORE_HEADERS};${KTM_UI_HEADERS}"
     )
     if (MSVC)
+        target_compile_options(ktm_ui PRIVATE /bigobj)
         target_compile_options(KTaskManager PRIVATE /bigobj)
         target_link_libraries(KTaskManager PRIVATE delayimp)
         target_link_options(KTaskManager PRIVATE
@@ -360,8 +372,19 @@ if (BUILD_TESTING)
 
     add_ktm_test(ktm_unit_tests                tests/test_core_unit.cpp)
     add_ktm_test(ktm_collectors_live_tests     tests/test_collectors_live.cpp)
+    set_tests_properties(ktm_collectors_live_tests PROPERTIES TIMEOUT 60)
     add_ktm_test(ktm_controllers_sandbox_tests tests/test_controllers_sandbox.cpp)
     add_ktm_test(ktm_perf_and_icons_tests      tests/test_perf_and_icons.cpp)
+
+    if (TARGET ktm_ui)
+        add_ktm_test(ktm_ui_state_tests tests/test_ui_state.cpp)
+        target_link_libraries(ktm_ui_state_tests PRIVATE ktm_ui)
+        set_property(SOURCE tests/test_ui_state.cpp APPEND PROPERTY OBJECT_DEPENDS
+            "${KTM_UI_HEADERS};${CMAKE_CURRENT_SOURCE_DIR}/third_party/kernetile/kernetile.hpp")
+        if (MSVC)
+            target_compile_options(ktm_ui_state_tests PRIVATE /bigobj)
+        endif()
+    endif()
 
     if (KTM_ENABLE_MCP)
         add_executable(ktm_mcp_unit_tests
@@ -373,10 +396,13 @@ if (BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/mcp
         )
         target_link_libraries(ktm_mcp_unit_tests PRIVATE ktm_core)
-        set_source_files_properties(
-            tests/test_mcp_unit.cpp
-            PROPERTIES OBJECT_DEPENDS "${KTM_CORE_HEADERS};${CMAKE_CURRENT_SOURCE_DIR}/mcp/json.hpp;${CMAKE_CURRENT_SOURCE_DIR}/mcp/mcp_server.hpp"
-        )
         add_test(NAME ktm_mcp_unit_tests COMMAND ktm_mcp_unit_tests)
+        find_program(KTM_PWSH NAMES pwsh)
+        if (TARGET KTaskManager AND TARGET ktm_cli AND KTM_PWSH)
+            add_test(NAME ktm_cli_tests COMMAND "${KTM_PWSH}" -NoProfile -NonInteractive
+                -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.ps1"
+                -Desktop "$<TARGET_FILE:KTaskManager>" -Standalone "$<TARGET_FILE:ktm_cli>")
+            set_tests_properties(ktm_cli_tests PROPERTIES TIMEOUT 120)
+        endif()
     endif()
 endif()

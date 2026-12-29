@@ -1,0 +1,11 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+namespace ktm {
+inline constexpr int kWslAgentProtoVersion = 2;
+inline constexpr const char* kWslAgentTag = "v2_@DIGEST@";
+alignas(8) inline constexpr uint8_t kWslAgentElfGz[] = {
+@BYTES@
+};
+inline constexpr size_t kWslAgentElfGzSize = sizeof(kWslAgentElfGz);
+}

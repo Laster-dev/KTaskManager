@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -33,8 +34,16 @@ struct TaskManagerEngine::Impl {
     BinarySignatureCache signatures;
 
     std::mutex sample_mutex;
+    struct Notification {
+        SnapshotPtr snapshot;
+        std::vector<std::weak_ptr<SnapshotCallback>> callbacks;
+    };
+    static constexpr size_t kMaxPendingNotifications = 8;
+    std::deque<Notification> notifications;
+    bool notifying = false;
     uint64_t sequence_id = 0;
     uint64_t last_sample_ms = 0;
+    RingBuffer<uint64_t, kSampleTimesCapacity> sample_times_ms;
     bool elevated = false;
 
     // Cached slower-changing tabs to minimize per-tick latency
@@ -55,7 +64,7 @@ struct TaskManagerEngine::Impl {
 
     std::mutex sub_mutex;
     uint64_t next_sub_token = 1;
-    std::unordered_map<uint64_t, SnapshotCallback> subscribers;
+    std::unordered_map<uint64_t, std::shared_ptr<SnapshotCallback>> subscribers;
 
     std::atomic<bool> running{false};
     std::atomic<bool> wake_now{false};
@@ -65,7 +74,6 @@ struct TaskManagerEngine::Impl {
     std::condition_variable wake_cv;
     std::thread worker;
 
-    bool net_monitor_started = false;
     uint32_t last_bios_time_ms = 0;
     uint64_t sru_creation_ft = 0;
 
@@ -144,8 +152,17 @@ struct TaskManagerEngine::Impl {
         net_monitor.stop();
     }
 
-    SnapshotPtr do_sample(SampleMask mask, bool fast_initial = false) {
+    bool start_network_monitor() {
         std::lock_guard<std::mutex> lock(sample_mutex);
+        return net_monitor.is_active() || (elevated && net_monitor.start());
+    }
+
+    SnapshotPtr do_sample(SampleMask mask, bool fast_initial = false) {
+        if (static_cast<uint32_t>(mask) == 0) {
+            std::lock_guard<std::mutex> lock(snapshot_mutex);
+            return latest;
+        }
+        std::unique_lock<std::mutex> lock(sample_mutex);
 
         const uint64_t now_ms = win::now_monotonic_ms();
         const double dt_sec = (last_sample_ms > 0 && now_ms > last_sample_ms)
@@ -155,6 +172,8 @@ struct TaskManagerEngine::Impl {
         auto snap = std::make_shared<SystemSnapshot>();
         snap->sequence_id = ++sequence_id;
         snap->timestamp_ms = now_ms;
+        sample_times_ms.push(now_ms);
+        snap->sample_times_ms = sample_times_ms;
         snap->sample_interval_sec = dt_sec;
         snap->is_elevated = elevated;
         snap->last_bios_time_ms = last_bios_time_ms;
@@ -317,17 +336,36 @@ struct TaskManagerEngine::Impl {
             latest = immutable;
         }
 
-        std::vector<SnapshotCallback> cbs;
+        std::vector<std::weak_ptr<SnapshotCallback>> cbs;
         {
             std::lock_guard<std::mutex> clock(sub_mutex);
             cbs.reserve(subscribers.size());
             for (const auto& [tok, fn] : subscribers) {
-                if (fn) cbs.push_back(fn);
+                cbs.emplace_back(fn);
             }
         }
-        for (const auto& fn : cbs) {
-            fn(immutable);
+        // A single publisher drains the FIFO in sequence order. A concurrent or
+        // reentrant sample enqueues its notification without blocking a callback.
+        if (!cbs.empty()) {
+            // Never block a nested sample on its own dispatcher. Under sustained
+            // overload evict the oldest waiting snapshot, preserving FIFO order.
+            if (notifications.size() == kMaxPendingNotifications) notifications.pop_front();
+            notifications.push_back({immutable, std::move(cbs)});
         }
+        if (notifying) return immutable;
+        notifying = true;
+        while (!notifications.empty()) {
+            {
+                auto pending = std::move(notifications.front());
+                notifications.pop_front();
+                lock.unlock();
+                for (const auto& weak : pending.callbacks) {
+                    if (auto fn = weak.lock()) (*fn)(pending.snapshot);
+                }
+            } // Destroy captured user objects outside the sampling lock as well.
+            lock.lock();
+        }
+        notifying = false;
 
         return immutable;
     }
@@ -342,19 +380,26 @@ struct TaskManagerEngine::Impl {
         worker = std::thread([this]() {
             bool first_tick = true;
             while (running.load(std::memory_order_acquire)) {
+                // Static tray mode has no consumers. Only a mask change or stop
+                // should wake us, even when hardware initialization finishes.
+                auto mask = static_cast<SampleMask>(active_mask.load(std::memory_order_relaxed));
+                if (static_cast<uint32_t>(mask) == 0) {
+                    std::unique_lock<std::mutex> lk(wake_mutex);
+                    wake_cv.wait(lk, [this]() {
+                        return !running.load() || active_mask.load() != 0;
+                    });
+                    wake_now.store(false);
+                    continue;
+                }
                 UpdateSpeed cur_speed = speed.load(std::memory_order_relaxed);
                 if (cur_speed != UpdateSpeed::Paused || first_tick) {
-                    auto mask = static_cast<SampleMask>(active_mask.load(std::memory_order_relaxed));
                     do_sample(mask, first_tick);
                 }
 
                 if (first_tick) {
                     first_tick = false;
                     // Start ETW network monitor and pre-warm App History asynchronously after Tick 1 has already published!
-                    if (elevated && !net_monitor_started) {
-                        net_monitor_started = true;
-                        net_monitor.start();
-                    }
+                    start_network_monitor();
                     app_history_collector.prewarm_async();
                     // Follow up quickly (120ms max, or immediately when async hardware init finishes)
                     // so Tick 2 enriches display names, Disks/GPUs/Battery, & real CPU % deltas.
@@ -439,20 +484,33 @@ BinarySignatureCache& TaskManagerEngine::signature_cache() noexcept {
     return impl_->signatures;
 }
 
+bool TaskManagerEngine::start_network_monitor() {
+    return impl_->start_network_monitor();
+}
+
 bool TaskManagerEngine::is_network_etw_active() const noexcept {
     return impl_->net_monitor.is_active();
 }
 
 uint64_t TaskManagerEngine::subscribe(SnapshotCallback cb) {
+    if (!cb) return 0;
+    auto fn = std::make_shared<SnapshotCallback>(std::move(cb));
     std::lock_guard<std::mutex> lock(impl_->sub_mutex);
     uint64_t tok = impl_->next_sub_token++;
-    impl_->subscribers.emplace(tok, std::move(cb));
+    impl_->subscribers.emplace(tok, std::move(fn));
     return tok;
 }
 
 void TaskManagerEngine::unsubscribe(uint64_t token) {
-    std::lock_guard<std::mutex> lock(impl_->sub_mutex);
-    impl_->subscribers.erase(token);
+    // Captures may themselves call the engine as they are destroyed.
+    std::shared_ptr<SnapshotCallback> removed;
+    {
+        std::lock_guard<std::mutex> lock(impl_->sub_mutex);
+        auto it = impl_->subscribers.find(token);
+        if (it == impl_->subscribers.end()) return;
+        removed = std::move(it->second);
+        impl_->subscribers.erase(it);
+    }
 }
 
 void TaskManagerEngine::reset_app_history() {

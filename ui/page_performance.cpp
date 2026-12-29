@@ -18,6 +18,10 @@
 
 #include <cstdarg>
 
+#if defined(_WIN32)
+#include <Windows.h>
+#endif
+
 namespace ktm::ui {
 
 namespace {
@@ -341,7 +345,6 @@ void begin_or_update_chart_inspect(
     }
 
     state.chart_inspect.norm_x = norm_x;
-    sync_inspect_sample_index(state.chart_inspect, state.chart_inspect.frozen_phase);
     state.chart_inspect_rev.set(state.chart_inspect_rev.get() + 1);
 }
 
@@ -413,9 +416,7 @@ void draw_chart_inspect_overlay(
     }
 
     // 悬浮层文字与尺寸计算
-    const size_t sample_count = inspect.frozen_series.empty() ? 60 : inspect.frozen_series[0].vals.size();
-    const int samples_ago = std::max(0, static_cast<int>(sample_count) - 1 - inspect.sample_index);
-    const int sec_ago = static_cast<int>(std::lround(static_cast<float>(samples_ago) * inspect.sample_interval_sec));
+    const int sec_ago = chart_seconds_at(inspect, inspect.norm_x);
     char hdr_buf[96]{};
     if (sec_ago <= 0) {
         std::snprintf(hdr_buf, sizeof(hdr_buf), "%s", KTMT("Now"));
@@ -489,24 +490,78 @@ void draw_chart_inspect_overlay(
 
 void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect) {
     const int speed_idx = state.update_speed_idx.get();
+    const int effective_speed = (speed_idx == 3) ? state.prev_non_paused_speed_idx : speed_idx;
     inspect.data_paused = (speed_idx == 3);
-    const bool is_monitor = inspect.chart_id.rfind("mon:", 0) == 0;
-    const int span_sec = is_monitor ? state.monitor_time_span_sec.get() : state.chart_time_span_sec.get();
-    const size_t points = is_monitor ? monitor_history_window_points(state) : history_window_points(state);
-    inspect.sample_interval_sec = (points > 1)
-        ? static_cast<float>(span_sec) / static_cast<float>(points - 1)
-        : 1.0f;
+    if (state.snapshot) inspect.sample_times_ms = state.snapshot->sample_times_ms;
+    else inspect.sample_times_ms.clear();
+    inspect.sample_interval_sec = (effective_speed == 0) ? 0.5f : ((effective_speed == 2) ? 2.0f : 1.0f);
 }
 
-void sync_inspect_sample_index(ChartInspectState& inspect, float lead) {
-    size_t n = 60;
-    if (!inspect.frozen_series.empty() && !inspect.frozen_series[0].vals.empty()) {
-        n = inspect.frozen_series[0].vals.size();
+int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago) {
+    // Values are right-aligned in a 60-point chart. Only the blank leading
+    // slots have no timestamps and need the nominal sampling interval.
+    const auto& times = inspect.sample_times_ms;
+    const int measured = std::min(samples_ago, std::max(0, static_cast<int>(times.size()) - 1));
+    double seconds = (samples_ago - measured) * inspect.sample_interval_sec;
+    if (measured > 0) {
+        const auto then = times[times.size() - 1 - measured];
+        if (times.latest() >= then) seconds += (times.latest() - then) / 1000.0;
     }
-    const float denom = (n >= 3) ? static_cast<float>(n - 2) : 1.0f;
-    const float fidx = static_cast<float>(n - 1) - ((1.0f - inspect.norm_x) * denom + lead);
-    inspect.sample_index = std::clamp(
-        static_cast<int>(std::lround(fidx)), 0, static_cast<int>(n - 1));
+    return static_cast<int>(std::lround(seconds));
+}
+
+int chart_seconds_at(const ChartInspectState& inspect, float norm_x) {
+    // Match the waveform's horizontal transform, including the scrolling point
+    // just beyond the right edge. Timestamps are relative to the latest sample.
+    const int n = inspect.frozen_series.empty() || inspect.frozen_series.front().vals.empty()
+        ? 60 : static_cast<int>(inspect.frozen_series.front().vals.size());
+    const float phase = std::clamp(inspect.frozen_phase, 0.0f, 1.0f);
+    const float pos = (n - 1) - ((1.0f - std::clamp(norm_x, 0.0f, 1.0f)) * std::max(1, n - 2) + phase);
+    const int index = std::clamp(static_cast<int>(std::lround(pos)), 0, n - 1);
+    return chart_seconds_ago(inspect, n - 1 - index);
+}
+
+ktui::WidgetPtr make_time_axis_row(UiAppState& state, std::string chart_id,
+                                   std::shared_ptr<MonitoredProcessState> monitor) {
+    const auto muted = ktui::ThemeContext::current().colors.text_secondary;
+    auto endpoint = [&state, chart_id, monitor, muted](bool left) {
+        auto label = [&state, chart_id, monitor, left]() {
+            const auto& frozen = state.chart_inspect;
+            const bool pinned = frozen.active && frozen.pinned &&
+                (monitor ? frozen.chart_id == chart_id + ":" + std::to_string(monitor->active_tab.get())
+                         : frozen.chart_id == chart_id);
+            ChartInspectState live;
+            if (!pinned) {
+                sync_inspect_timing(state, live);
+                live.frozen_phase = state.chart_scroll_phase.get();
+                if (monitor) live.sample_times_ms = monitor->sample_times_ms;
+                const size_t window_points = monitor ? monitor_history_window_points(state)
+                                                     : history_window_points(state);
+                live.frozen_series.resize(1);
+                live.frozen_series[0].vals.assign(window_points, 0.0f);
+            }
+            const int seconds = chart_seconds_at(pinned ? frozen : live, left ? 0.0f : 1.0f);
+            if (!left) return std::to_string(seconds);
+            char buf[80]{};
+            std::snprintf(buf, sizeof(buf), KTMT("%d seconds"), seconds);
+            return std::string(buf);
+        };
+        auto refresh = [label](ktui::RenderText& t, uint64_t) { t.set_text(label()); };
+        return ktui::Text(label()).font_size(11.0f).color(muted).tabular_nums(true)
+            .bind(state.rev, refresh)
+            .bind(state.chart_inspect_rev, refresh)
+            .bind(state.update_speed_idx, [label](ktui::RenderText& t, int) { t.set_text(label()); })
+            .bind(state.chart_scroll_phase, [label, shifted = std::make_shared<bool>(state.chart_scroll_phase.get() > 0.5f)]
+                  (ktui::RenderText& t, float phase) {
+                // Only crossing half a sample changes the rounded endpoint index.
+                if (*shifted == (phase > 0.5f)) return;
+                *shifted = phase > 0.5f;
+                t.set_text(label());
+            });
+    };
+    return ktui::HStack {
+        endpoint(true), ktui::Spacer(), endpoint(false)
+    }.align_items(ktui::AlignItems::Center);
 }
 
 namespace {
@@ -575,15 +630,6 @@ std::string disk_transfer_top_right(const UiAppState& state) {
         std::snprintf(b, sizeof(b), "%.0f KB/s", hi);
     }
     return b;
-}
-
-ktui::WidgetPtr make_time_axis_row(const UiAppState& state) {
-    const auto muted = ktui::ThemeContext::current().colors.text_secondary;
-    return ktui::HStack {
-        ktui::Text(time_span_label(state.chart_time_span_sec.get())).font_size(11.0f).color(muted),
-        ktui::Spacer(),
-        ktui::Text("0").font_size(11.0f).color(muted).tabular_nums(true)
-    }.align_items(ktui::AlignItems::Center);
 }
 
 bool is_gpu_or_npu_sel(const std::string& sel) {
@@ -713,9 +759,10 @@ void paint_frozen_or_live(
         preview.max_val = 100.0f;
         sync_inspect_timing(state, preview);
         inspect_fn(preview);
-        sync_inspect_sample_index(preview, state.chart_scroll_phase.get());
+        // 悬停提示叠在同一画布上：禁用整像素平移搬移，否则旧提示像素会随波形一起被平移（拖影）
+        chart_scroll_track_invalidate(chart_id.c_str());
         draw_win11_waveform(ctx, box, live_series, live_max_val, live_accent, is_dark,
-                            grid_cols, grid_rows, state.chart_scroll_phase.get(), chart_id.c_str());
+                            grid_cols, grid_rows, state.chart_scroll_phase.get());
         draw_chart_inspect_overlay(ctx, box, preview, is_dark);
         return;
     }
@@ -2180,7 +2227,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     [&state](ChartInspectState& out) { populate_single_inspect(state, out); })
                 .bind(state.cpu_show_kernel_times, [](ktui::RenderCanvas& c, bool) { c.mark_needs_paint(); })
             },
-            make_time_axis_row(state)
+            make_time_axis_row(state, "perf:single")
         }
         .align_items(ktui::AlignItems::Stretch)
         .spacing(3.0f)
@@ -2278,7 +2325,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     "perf:mem",
                     [&state](ChartInspectState& out) { populate_mem_inspect(state, out); })
             },
-            make_time_axis_row(state),
+            make_time_axis_row(state, "perf:mem"),
             make_perf_canvas(
                 48.0f,
                 [&state](ktui::PaintContext& ctx, ktui::Vec2 sz) { paint_memory_composition_bar(state, ctx, sz); },
@@ -2309,7 +2356,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     "perf:disk_active",
                     [&state](ChartInspectState& out) { populate_disk_active_inspect(state, out); })
             },
-            make_time_axis_row(state),
+            make_time_axis_row(state, "perf:disk_active"),
             ktui::HStack {
                 ktui::Text(KTMT("Disk transfer rate")).font_size(11.5f).color(muted_lbl),
                 ktui::Spacer(),
@@ -2332,7 +2379,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 [&state]() { return state.perf_selected.get().rfind("disk:", 0) == 0; },
                 "perf:disk_xfer",
                 [&state](ChartInspectState& out) { populate_disk_xfer_inspect(state, out); }),
-            make_time_axis_row(state)
+            make_time_axis_row(state, "perf:disk_xfer")
         }
         .align_items(ktui::AlignItems::Stretch)
         .spacing(3.0f)
@@ -2417,7 +2464,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     [&state](ChartInspectState& out) { populate_gpu_focus_inspect(state, out); })
                 .bind(state.gpu_focus_engine, [](ktui::RenderCanvas& c, const std::string&) { c.mark_needs_paint(); })
             },
-            make_time_axis_row(state)
+            make_time_axis_row(state, "perf:gpu_focus")
         }
         .align_items(ktui::AlignItems::Stretch)
         .spacing(3.0f)

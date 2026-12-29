@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cctype>
+#include <charconv>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -21,6 +22,7 @@ struct JsonValue {
         Null = 0,
         Bool,
         Int,
+        UInt,
         Double,
         String,
         Array,
@@ -33,6 +35,7 @@ struct JsonValue {
     Type type = Type::Null;
     bool bool_val = false;
     int64_t int_val = 0;
+    uint64_t uint_val = 0;
     double double_val = 0.0;
     std::string str_val;
     Array arr_val;
@@ -44,7 +47,15 @@ struct JsonValue {
     JsonValue(int i) : type(Type::Int), int_val(i) {}
     JsonValue(int64_t i) : type(Type::Int), int_val(i) {}
     JsonValue(uint32_t u) : type(Type::Int), int_val(static_cast<int64_t>(u)) {}
-    JsonValue(uint64_t u) : type(Type::Int), int_val(static_cast<int64_t>(u)) {}
+    JsonValue(uint64_t u) {
+        if (u <= INT64_MAX) {
+            type = Type::Int;
+            int_val = static_cast<int64_t>(u);
+        } else {
+            type = Type::UInt;
+            uint_val = u;
+        }
+    }
     JsonValue(double d) : type(Type::Double), double_val(d) {}
     JsonValue(const char* s) : type(Type::String), str_val(s ? s : "") {}
     JsonValue(std::string s) : type(Type::String), str_val(std::move(s)) {}
@@ -57,7 +68,7 @@ struct JsonValue {
 
     [[nodiscard]] bool is_null() const noexcept { return type == Type::Null; }
     [[nodiscard]] bool is_bool() const noexcept { return type == Type::Bool; }
-    [[nodiscard]] bool is_number() const noexcept { return type == Type::Int || type == Type::Double; }
+    [[nodiscard]] bool is_number() const noexcept { return type == Type::Int || type == Type::UInt || type == Type::Double; }
     [[nodiscard]] bool is_string() const noexcept { return type == Type::String; }
     [[nodiscard]] bool is_array() const noexcept { return type == Type::Array; }
     [[nodiscard]] bool is_object() const noexcept { return type == Type::Object; }
@@ -94,37 +105,24 @@ struct JsonValue {
     }
 
     [[nodiscard]] bool try_get_u32(std::string_view key, uint32_t& out) const noexcept {
-        const auto* v = find(key);
-        if (!v || !v->is_number()) return false;
-        if (v->type == Type::Int) {
-            if (v->int_val < 0 || v->int_val > 0xFFFFFFFFLL) return false;
-            out = static_cast<uint32_t>(v->int_val);
-            return true;
-        }
-        if (v->type == Type::Double && std::isfinite(v->double_val) &&
-            v->double_val >= 0.0 && v->double_val <= 4294967295.0 &&
-            std::floor(v->double_val) == v->double_val) {
-            out = static_cast<uint32_t>(v->double_val);
-            return true;
-        }
-        return false;
+        uint64_t value = 0;
+        if (!try_get_u64(key, value) || value > UINT32_MAX) return false;
+        out = static_cast<uint32_t>(value);
+        return true;
     }
 
+    // PID and affinity arguments must be integer tokens. Converting a rounded
+    // floating-point representation back to an integer can silently change it.
     [[nodiscard]] bool try_get_u64(std::string_view key, uint64_t& out) const noexcept {
         const auto* v = find(key);
-        if (!v || !v->is_number()) return false;
-        if (v->type == Type::Int) {
-            if (v->int_val < 0) return false;
-            out = static_cast<uint64_t>(v->int_val);
+        if (!v) return false;
+        if (v->type == Type::UInt) {
+            out = v->uint_val;
             return true;
         }
-        if (v->type == Type::Double && std::isfinite(v->double_val) &&
-            v->double_val >= 0.0 && v->double_val < 18446744073709551616.0 &&
-            std::floor(v->double_val) == v->double_val) {
-            out = static_cast<uint64_t>(v->double_val);
-            return true;
-        }
-        return false;
+        if (v->type != Type::Int || v->int_val < 0) return false;
+        out = static_cast<uint64_t>(v->int_val);
+        return true;
     }
 
     [[nodiscard]] uint32_t get_u32(std::string_view key, uint32_t fallback = 0) const noexcept {
@@ -356,24 +354,21 @@ private:
             while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_;
         }
 
-        std::string num_str(s_.substr(start, pos_ - start));
-        char* end_ptr = nullptr;
-        if (!is_float) {
-            errno = 0;
-            long long iv = std::strtoll(num_str.c_str(), &end_ptr, 10);
-            if (errno != ERANGE && end_ptr == num_str.c_str() + num_str.size()) {
-                out = JsonValue(static_cast<int64_t>(iv));
-                return true;
+        const auto token = s_.substr(start, pos_ - start);
+        const char* first = token.data();
+        const char* last = first + token.size();
+        const auto read = [&](auto value) {
+            const auto result = std::from_chars(first, last, value);
+            if (result.ec != std::errc{} || result.ptr != last) {
+                err = "Number out of range";
+                return false;
             }
-        }
-        errno = 0;
-        double dv = std::strtod(num_str.c_str(), &end_ptr);
-        if (errno == ERANGE || end_ptr != num_str.c_str() + num_str.size() || !std::isfinite(dv)) {
-            err = "Number out of range";
-            return false;
-        }
-        out = JsonValue(dv);
-        return true;
+            out = JsonValue(value);
+            return true;
+        };
+        if (is_float) return read(double{});
+        if (*first == '-') return read(int64_t{});
+        return read(uint64_t{});
     }
 
     bool parse_array(JsonValue& out, std::string& err, int depth) {
@@ -487,13 +482,16 @@ inline void dump_value(std::string& out, const JsonValue& v) {
             out += buf;
             break;
         }
+        case JsonValue::Type::UInt:
+            out += std::to_string(v.uint_val);
+            break;
         case JsonValue::Type::Double: {
             if (!std::isfinite(v.double_val)) {
                 out += "null";
             } else {
                 char buf[64]{};
-                std::snprintf(buf, sizeof(buf), "%.6g", v.double_val);
-                out += buf;
+                const auto result = std::to_chars(buf, buf + sizeof(buf), v.double_val);
+                out.append(buf, result.ptr);
             }
             break;
         }

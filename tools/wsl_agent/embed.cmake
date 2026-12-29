@@ -1,0 +1,6 @@
+set(input "${CMAKE_CURRENT_LIST_DIR}/ktm_wsl_agent.gz")
+file(READ "${input}" raw HEX)
+file(SHA256 "${input}" sha)
+string(SUBSTRING "${sha}" 0 8 DIGEST)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," BYTES "${raw}")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/agent.hpp.in" "${OUTPUT}" @ONLY NEWLINE_STYLE LF)

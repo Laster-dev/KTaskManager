@@ -119,22 +119,6 @@ const char* media_type_str(DiskMediaType t) noexcept {
     return "Unknown";
 }
 
-std::optional<ProcessSortColumn> parse_sort_column(std::string_view s) noexcept {
-    const std::string lower = to_lower_ascii(s);
-    if (lower.empty() || lower == "cpu") return ProcessSortColumn::Cpu;
-    if (lower == "memory" || lower == "mem") return ProcessSortColumn::Memory;
-    if (lower == "disk") return ProcessSortColumn::Disk;
-    if (lower == "network" || lower == "net") return ProcessSortColumn::Network;
-    if (lower == "gpu") return ProcessSortColumn::Gpu;
-    if (lower == "pid") return ProcessSortColumn::Pid;
-    if (lower == "name") return ProcessSortColumn::Name;
-    if (lower == "threads") return ProcessSortColumn::Threads;
-    if (lower == "handles") return ProcessSortColumn::Handles;
-    if (lower == "status") return ProcessSortColumn::Status;
-    if (lower == "user" || lower == "user_name") return ProcessSortColumn::UserName;
-    return std::nullopt;
-}
-
 std::optional<ProcessPriority> parse_priority(std::string_view s) noexcept {
     const std::string lower = to_lower_ascii(s);
     if (lower == "idle") return ProcessPriority::Idle;
@@ -278,10 +262,45 @@ JsonValue process_summary_to_json(const ProcessInfo& p, bool include_windows) {
 
 } // namespace
 
-McpServer::McpServer(TaskManagerEngine& engine, uint32_t initial_delta_wait_ms)
-    : engine_(engine), initial_delta_wait_ms_(initial_delta_wait_ms) {}
+std::optional<ProcessSortColumn> parse_sort_column(std::string_view s) noexcept {
+    const std::string lower = to_lower_ascii(s);
+    if (lower.empty() || lower == "cpu") return ProcessSortColumn::Cpu;
+    if (lower == "memory" || lower == "mem") return ProcessSortColumn::Memory;
+    if (lower == "disk") return ProcessSortColumn::Disk;
+    if (lower == "network" || lower == "net") return ProcessSortColumn::Network;
+    if (lower == "gpu") return ProcessSortColumn::Gpu;
+    if (lower == "pid") return ProcessSortColumn::Pid;
+    if (lower == "name") return ProcessSortColumn::Name;
+    if (lower == "threads") return ProcessSortColumn::Threads;
+    if (lower == "handles") return ProcessSortColumn::Handles;
+    if (lower == "status") return ProcessSortColumn::Status;
+    if (lower == "user" || lower == "user_name") return ProcessSortColumn::UserName;
+    return std::nullopt;
+}
+
+bool get_positive_limit(const JsonValue& args,
+                        std::string_view key,
+                        int64_t fallback,
+                        int64_t maximum,
+                        int64_t& out) noexcept {
+    const auto* value = args.find(key);
+    if (!value) {
+        out = fallback;
+        return true;
+    }
+    uint64_t parsed = 0;
+    if (!args.try_get_u64(key, parsed) || parsed == 0) {
+        return false;
+    }
+    out = static_cast<int64_t>(std::min<uint64_t>(parsed, static_cast<uint64_t>(maximum)));
+    return true;
+}
+
+McpServer::McpServer(TaskManagerEngine& engine, uint32_t initial_delta_wait_ms, SnapshotPtr cli_snapshot)
+    : engine_(engine), cli_snapshot_(std::move(cli_snapshot)), initial_delta_wait_ms_(initial_delta_wait_ms) {}
 
 SnapshotPtr McpServer::acquire_snapshot(SampleMask mask, bool force_refresh) {
+    if (cli_snapshot_) return cli_snapshot_;
     if (!force_refresh) {
         if (auto snap = engine_.latest_snapshot()) {
             const uint32_t bg_mask = static_cast<uint32_t>(SampleMask::Processes | SampleMask::Performance);
@@ -456,7 +475,8 @@ JsonValue McpServer::handle_tools_list() {
           {"state", "string", "Filter by service state (default: all).", {"all", "running", "stopped", "paused"}},
           {"limit", "integer", "Maximum number of services to return (default: 50, max: 300).", {}}}, {}, true},
         {"list_startup_apps", "List Windows startup entries (Registry Run, Startup folders, Scheduled Tasks, UWP startup apps, etc.).",
-         {{"search", "string", "Filter startup items by name, publisher, command, or location.", {}}}, {}, true},
+         {{"search", "string", "Filter startup items by name, publisher, command, or location.", {}},
+          {"limit", "integer", "Maximum startup items to return (default: all matches).", {}}}, {}, true},
         {"list_connections", "List active TCP/UDP network connections and their owning processes.",
          {{"pid", "integer", "Optional PID filter.", {}},
           {"protocol", "string", "Optional protocol filter.", {"all", "tcp", "tcpv6", "udp", "udpv6"}},
@@ -634,6 +654,10 @@ JsonValue McpServer::tool_get_system_summary(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_list_processes(const JsonValue& args) {
+    int64_t limit = 30;
+    if (!get_positive_limit(args, "limit", 30, 200, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
     auto snap = acquire_snapshot(SampleMask::Processes);
     if (!snap) {
         return make_tool_text("Failed to collect process snapshot.", true);
@@ -644,13 +668,12 @@ JsonValue McpServer::tool_list_processes(const JsonValue& args) {
         return make_tool_text("Invalid 'sort_by' value.", true);
     }
 
+    if (*sort_col == ProcessSortColumn::Network && !engine_.is_network_etw_active()) {
+        return make_tool_text("Network rates unavailable. ETW is not active.", true);
+    }
     const bool descending = args.get_bool("descending", true);
     const std::string search = args.get_string("search");
     const bool include_windows = args.get_bool("include_windows", false);
-    int64_t limit = args.get_int("limit", 30);
-    if (limit <= 0) limit = 30;
-    if (limit > 200) limit = 200;
-
     auto list = SnapshotQuery::query_processes(*snap, *sort_col, {search, descending});
     JsonValue items = JsonValue::array();
     for (const auto* p : list) {
@@ -852,6 +875,10 @@ JsonValue McpServer::tool_get_performance(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_list_services(const JsonValue& args) {
+    int64_t limit = 50;
+    if (!get_positive_limit(args, "limit", 50, 300, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
     auto snap = acquire_snapshot(SampleMask::Services, true);
     if (!snap) {
         return make_tool_text("Failed to collect services snapshot.", true);
@@ -859,10 +886,6 @@ JsonValue McpServer::tool_list_services(const JsonValue& args) {
 
     const std::string search = args.get_string("search");
     const std::string state_filter = to_lower_ascii(args.get_string("state", "all"));
-    int64_t limit = args.get_int("limit", 50);
-    if (limit <= 0) limit = 50;
-    if (limit > 300) limit = 300;
-
     auto list = SnapshotQuery::query_services(*snap, ServiceSortColumn::Name, {search, false});
     JsonValue items = JsonValue::array();
     std::size_t matched = 0;
@@ -892,6 +915,10 @@ JsonValue McpServer::tool_list_services(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_list_startup_apps(const JsonValue& args) {
+    uint32_t limit = UINT32_MAX;
+    if (args.find("limit") && (!args.try_get_u32("limit", limit) || limit == 0)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
     auto snap = acquire_snapshot(SampleMask::Startup, true);
     if (!snap) {
         return make_tool_text("Failed to collect startup apps snapshot.", true);
@@ -899,6 +926,7 @@ JsonValue McpServer::tool_list_startup_apps(const JsonValue& args) {
 
     const std::string search = args.get_string("search");
     auto list = SnapshotQuery::query_startup_apps(*snap, search);
+    if (list.size() > limit) list.resize(limit);
     JsonValue items = JsonValue::array();
     for (const auto* s : list) {
         JsonValue obj = JsonValue::object();
@@ -919,18 +947,21 @@ JsonValue McpServer::tool_list_startup_apps(const JsonValue& args) {
 }
 
 JsonValue McpServer::tool_list_connections(const JsonValue& args) {
+    uint32_t pid_filter = 0;
+    const bool has_pid = args.find("pid") != nullptr;
+    if (has_pid && !args.try_get_u32("pid", pid_filter)) {
+        return make_tool_text("Invalid unsigned integer parameter 'pid'.", true);
+    }
+    int64_t limit = 100;
+    if (!get_positive_limit(args, "limit", 100, 500, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
     auto snap = acquire_snapshot(SampleMask::Processes | SampleMask::Connections, true);
     if (!snap) {
         return make_tool_text("Failed to collect network connections.", true);
     }
 
-    const bool has_pid = (args.find("pid") != nullptr && args.find("pid")->is_number());
-    const uint32_t pid_filter = args.get_u32("pid");
     const std::string proto_filter = to_lower_ascii(args.get_string("protocol", "all"));
-    int64_t limit = args.get_int("limit", 100);
-    if (limit <= 0) limit = 100;
-    if (limit > 500) limit = 500;
-
     JsonValue items = JsonValue::array();
     std::size_t matched = 0;
     for (const auto& c : snap->connections) {
@@ -1080,7 +1111,10 @@ JsonValue McpServer::tool_create_memory_dump(const JsonValue& args) {
 
 JsonValue McpServer::tool_list_app_history(const JsonValue& args) {
     const std::string search = to_lower_ascii(args.get_string("search"));
-    const int64_t limit = std::clamp<int64_t>(args.get_int("limit", 50), 1, 300);
+    int64_t limit = 50;
+    if (!get_positive_limit(args, "limit", 50, 300, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
 
     auto snap = acquire_snapshot(SampleMask::AppHistory, false);
     if (!snap) return make_tool_text("Failed to collect App History snapshot.", true);
@@ -1249,7 +1283,10 @@ JsonValue McpServer::tool_list_wsl_processes(const JsonValue& args) {
     const std::string distro_filter = args.get_string("distro");
     const std::string search = to_lower_ascii(args.get_string("search"));
     const std::string sort_by = to_lower_ascii(args.get_string("sort_by", "memory"));
-    const int64_t limit = std::clamp<int64_t>(args.get_int("limit", 50), 1, 300);
+    int64_t limit = 50;
+    if (!get_positive_limit(args, "limit", 50, 300, limit)) {
+        return make_tool_text("Invalid positive integer parameter 'limit'.", true);
+    }
 
     auto probe = WslManager::probe_wsl2_status(false);
     auto snap_win = acquire_snapshot(SampleMask::Processes, false);

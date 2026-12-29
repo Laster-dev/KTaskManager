@@ -119,9 +119,9 @@
 
 ## 下载与系统要求
 
-前往 [GitHub Releases](https://github.com/Laster-dev/KTaskManager/releases) 下载 `KTaskManager-windows-x64.exe`，双击即可运行。
+前往 [GitHub Releases](https://github.com/Laster-dev/KTaskManager/releases) 下载 `KTaskManager-windows-x64.exe`，或在 ARM64 Windows 上下载原生的 `KTaskManager-windows-arm64.exe`，双击即可运行。
 
-- **最低系统要求**：**Windows 10 1607 (Build 14393)** 或 **Windows Server 2016** 及以上（仅 64 位 x64）。
+- **最低系统要求**：**Windows 10 1607 (Build 14393)** 或 **Windows Server 2016** 及以上，使用受支持的 64 位 x64 或 ARM64 版本。
 - **推荐系统**：**Windows 11 (22H2+)**，可完整体验原生 Mica / Mica Alt / Acrylic 材质与 Fluent 2 动效。
 
 <details>

@@ -1,4 +1,8 @@
 #include "ktm/engine.hpp"
+#include "ktm/cli_options.hpp"
+#include "ktm/config.hpp"
+
+#include <algorithm>
 #include "ktm/elevated_privilege_launcher.hpp"
 #include "ktm/wsl_manager.hpp"
 
@@ -150,10 +154,12 @@ void print_services(const SystemSnapshot& s, std::size_t limit) {
     }
 }
 
-void print_startup(const SystemSnapshot& s) {
-    std::printf("\n=== Startup Apps (%zu) ===\n", s.startup_apps.size());
+void print_startup(const SystemSnapshot& s, std::size_t limit) {
+    const auto count = std::min(limit, s.startup_apps.size());
+    std::printf("\n=== Startup Apps (%zu) ===\n", count);
     std::printf("%-30s %-10s %-24s %s\n", "Name", "Status", "Publisher", "Target");
-    for (const auto& item : s.startup_apps) {
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& item = s.startup_apps[i];
         std::printf("%-30.30s %-10s %-24.24s %.50s\n",
                     item.name.c_str(), item.enabled ? "Enabled" : "Disabled",
                     item.publisher.c_str(), item.target_path.c_str());
@@ -202,7 +208,7 @@ int main(int argc, char** argv) {
     bool show_startup = false;
     bool show_app_history = false;
     bool show_wsl = false;
-    std::size_t limit = 15;
+    uint32_t limit = 15;
 
     if (argc <= 1) {
         show_summary = true;
@@ -214,8 +220,9 @@ int main(int argc, char** argv) {
                 show_summary = true;
             } else if (std::strcmp(argv[i], "--top-processes") == 0) {
                 show_top = true;
-                if (i + 1 < argc && argv[i + 1][0] != '-') {
-                    limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
+                if (i + 1 < argc && argv[i + 1][0] != '-' && !parse_positive_count(argv[++i], limit)) {
+                    std::fprintf(stderr, "Expected a positive integer after --top-processes.\n");
+                    return 2;
                 }
             } else if (std::strcmp(argv[i], "--performance") == 0) {
                 show_perf = true;
@@ -227,13 +234,20 @@ int main(int argc, char** argv) {
                 show_app_history = true;
             } else if (std::strcmp(argv[i], "--wsl") == 0) {
                 show_wsl = true;
-            } else if (std::strcmp(argv[i], "--limit") == 0 && i + 1 < argc) {
-                limit = static_cast<std::size_t>(std::strtoul(argv[++i], nullptr, 10));
+            } else if (std::strcmp(argv[i], "--limit") == 0) {
+                if (i + 1 >= argc || !parse_positive_count(argv[++i], limit)) {
+                    std::fprintf(stderr, "Expected a positive integer after --limit.\n");
+                    return 2;
+                }
+            } else {
+                std::fprintf(stderr, "Unknown option or missing argument.\n");
+                return 2;
             }
         }
     }
 
     TaskManagerEngine engine;
+    engine.set_app_history_reset_time_ft(AppConfig::load().app_history_reset_time_ft);
     engine.sample_once();
     std::this_thread::sleep_for(std::chrono::milliseconds(600));
     auto snap = engine.sample_once();
@@ -246,7 +260,7 @@ int main(int argc, char** argv) {
     if (show_top) print_top_processes(*snap, limit);
     if (show_perf) print_performance(*snap);
     if (show_services) print_services(*snap, limit);
-    if (show_startup) print_startup(*snap);
+    if (show_startup) print_startup(*snap, limit);
     if (show_app_history) print_app_history(*snap, limit);
 
     if (show_wsl) {

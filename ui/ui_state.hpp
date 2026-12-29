@@ -66,6 +66,8 @@ inline constexpr FontWeightOption kFontWeightOptions[] = {
 inline constexpr int kFontWeightOptionCount =
     static_cast<int>(sizeof(kFontWeightOptions) / sizeof(kFontWeightOptions[0]));
 
+
+
 struct FrozenChartSeries {
     std::string label;
     std::vector<float> vals;
@@ -80,9 +82,9 @@ struct ChartInspectState {
     bool active = false;
     bool pinned = false;              // 点击固定；悬停预览在鼠标移出图表后自动关闭
     bool data_paused = false;         // 全局更新速度处于「已暂停」
-    float sample_interval_sec = 1.0f; // 每个采样点对应的时间跨度（随更新速度变化）
+    float sample_interval_sec = 1.0f; // Fallback for padded samples without timestamps.
+    RingBuffer<uint64_t, ktm::kSampleTimesCapacity> sample_times_ms;
     std::string chart_id;
-    int sample_index = 59;
     float norm_x = 1.0f;
     float frozen_phase = 0.0f;
     float max_val = 100.0f;
@@ -95,6 +97,7 @@ struct ChartInspectState {
 
 struct MonitoredProcessState {
     uint32_t pid = 0;
+    RingBuffer<uint64_t, ktm::kSampleTimesCapacity> sample_times_ms;
     std::string page_id;       // e.g. "mon:1234"
     std::string display_name;  // 程序名称
     std::string image_path;
@@ -153,6 +156,8 @@ inline constexpr NavVisibilitySpec kNavVisibilitySpecs[kNavToggleItemCount] = {
 
 struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     ktm::TaskManagerEngine engine;
+    std::string config_path; // Empty selects the user's default settings file.
+    bool config_read_only = false;
     ktui::Application* app = nullptr;
     std::mutex app_dispatch_mutex;
     std::atomic<bool> app_shutting_down{false};
@@ -565,7 +570,7 @@ ktui::MenuFlyoutItem make_proc_properties_item(const std::string& ppath);
 ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname, const char* dump_label);
 
 void clear_chart_inspect(UiAppState& state);
-void sync_inspect_sample_index(ChartInspectState& inspect, float lead);
+int chart_seconds_at(const ChartInspectState& inspect, float norm_x);
 void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect);
 
 // 性能曲线时间跨度（右键菜单选项）
@@ -597,7 +602,9 @@ size_t monitor_history_window_points(const UiAppState& state);
 std::vector<float> history_window(const std::vector<float>& src, size_t n);
 std::string time_span_label(int seconds);
 ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state, ktui::State<int>& target, int max_seconds);
-
+int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago);
+ktui::WidgetPtr make_time_axis_row(UiAppState& state, std::string chart_id,
+                                   std::shared_ptr<MonitoredProcessState> monitor = {});
 void begin_or_update_chart_inspect(
     UiAppState& state,
     const std::string& chart_id,
@@ -613,7 +620,7 @@ void draw_chart_inspect_overlay(
     bool is_dark);
 
 // Per-process live monitoring lifecycle & page builder
-void start_monitoring_process(UiAppState& state, uint32_t pid);
+void start_monitoring_process(UiAppState& state, uint32_t pid, uint64_t created);
 void stop_monitoring_process(UiAppState& state, uint32_t pid);
 bool is_process_monitored(const UiAppState& state, uint32_t pid) noexcept;
 void update_monitored_processes(UiAppState& state, const ktm::SnapshotPtr& snap);

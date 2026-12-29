@@ -42,7 +42,7 @@ struct UpdateReleaseInfo {
     std::string tag_name;           // e.g. "v0.2.0"
     std::string version;            // normalized e.g. "0.2.0"
     std::string release_url;        // e.g. "https://github.com/Laster-dev/KTaskManager/releases/tag/v0.2.0"
-    std::string asset_name;         // e.g. "KTaskManager-windows-x64.exe"
+    std::string asset_name;         // e.g. "KTaskManager-windows-x64.exe" or "KTaskManager-windows-arm64.exe"
     std::string download_url;       // original GitHub download URL
     std::string sha256_url;         // original GitHub SHA256SUMS.txt URL
     std::string expected_sha256;    // lowercase 64-hex if known from API digest or SHA256SUMS.txt
@@ -72,7 +72,11 @@ class Updater {
 public:
     static constexpr const char* kRepoOwner = "Laster-dev";
     static constexpr const char* kRepoName = "KTaskManager";
+#if defined(_M_ARM64) || defined(__aarch64__)
+    static constexpr const char* kDefaultAssetName = "KTaskManager-windows-arm64.exe";
+#else
     static constexpr const char* kDefaultAssetName = "KTaskManager-windows-x64.exe";
+#endif
 
     [[nodiscard]] static const char* current_version() noexcept { return KTM_APP_VERSION; }
 

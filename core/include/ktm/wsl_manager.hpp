@@ -88,7 +88,11 @@ public:
     // Pre-warm AF_HYPERV connection / agent asynchronously when WSL 2 boots.
     void prewarm();
 
-    // Close active AF_HYPERV connection (e.g., when leaving WSL page).
+    // UI refreshes must not wait for agent deployment or a pending snapshot.
+    // A busy connection can be retried on the next refresh.
+    bool try_disconnect();
+
+    // Wait for any in-flight operation and close the connection.
     void disconnect();
 
     // Send POSIX signal to a process or process tree inside WSL2 VM.
@@ -103,6 +107,8 @@ public:
     static Status open_distro_terminal(const std::string& distro);
 
 private:
+    friend struct WslManagerTestAccess;
+    static std::wstring agent_launch_args(const std::wstring& wsl_path, const std::wstring& tag);
     bool ensure_connected(std::string& err_out);
     bool deploy_and_start_agent(std::string& err_out);
     void disconnect_locked();

@@ -18,7 +18,11 @@
 #include <string>
 #include <thread>
 #if defined(_WIN32)
+#if defined(KTM_ENABLE_MCP)
 #include "app_modes.hpp"
+#include "ktm/win_utils.hpp"
+#include <vector>
+#endif
 #include "ktm/elevated_privilege_launcher.hpp"
 #include <dbghelp.h>
 #include <objbase.h>
@@ -408,13 +412,24 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // Headless `--mcp` (non-HTTP stdio MCP server) or CLI flags inside the single KTaskManager.exe binary.
-    {
+#if defined(KTM_ENABLE_MCP)
+    // The CRT's narrow argv uses the system code page, while the CLI expects UTF-8.
+    if (argc > 1) {
+        int count = 0;
+        auto wide = ::CommandLineToArgvW(::GetCommandLineW(), &count);
+        if (!wide) return 2;
+        std::vector<std::string> utf8;
+        utf8.reserve(count);
+        for (int i = 0; i < count; ++i) utf8.push_back(ktm::win::wide_to_utf8(wide[i]));
+        ::LocalFree(wide);
+        std::vector<char*> args;
+        args.reserve(count + 1);
+        for (auto& arg : utf8) args.push_back(arg.data());
+        args.push_back(nullptr);
         int headless_rc = 0;
-        if (ktm::mcp::try_handle_headless_args(argc, argv, headless_rc)) {
-            return headless_rc;
-        }
+        if (ktm::mcp::try_handle_headless_args(count, args.data(), headless_rc)) return headless_rc;
     }
+#endif
 #else
     (void)argc;
     (void)argv;
@@ -505,6 +520,7 @@ int main(int argc, char** argv) {
 
     auto state = std::make_shared<ktm::ui::UiAppState>();
     state->app = &app;
+    state->config_read_only = smoke_pages;
     ktm::ui::load_ui_config(*state);
 
     // Start background data collection IMMEDIATELY after config load (before window/D3D11/UI tree
@@ -552,7 +568,7 @@ int main(int argc, char** argv) {
                 ktm::ui::update_wsl_state(*state, snap);
                 state->rev.set(state->rev.get() + 1);
             } else {
-                state->wsl_manager.disconnect();
+                state->wsl_manager.try_disconnect();
             }
             if (snap) {
                 ktm::win32_tray::TrayMetricsSnapshot tm{};
@@ -999,26 +1015,41 @@ int main(int argc, char** argv) {
             auto rn = nav_widget->render_node();
             if (!rn) return items;
             auto* nav_view = static_cast<ktui::RenderNavigationView*>(rn.get());
-            const int row_idx = nav_view->hit_test_sidebar_row(local_pos, nullptr);
-            const auto& nav_data = nav_view->data();
-            const float pane_w = nav_data.is_pane_open ? nav_data.open_pane_length : nav_data.compact_pane_length;
-            if (row_idx >= 0 || local_pos.x < 0.0f || local_pos.x > pane_w || local_pos.y < 44.0f) return items;
+            if (local_pos.y < 44.0f || !nav_view->is_sidebar_blank_point(local_pos)) return items;
 
             items.reserve(ktm::ui::kNavToggleItemCount);
             const int vis_count = ktm::ui::visible_nav_page_count(*st);
             for (int i = 0; i < ktm::ui::kNavToggleItemCount; ++i) {
+                if (i == ktm::ui::kNavRunNewTaskIdx) {
+                    items.push_back(ktui::MenuFlyoutItem::separator());
+                }
                 const bool vis = st->nav_page_visible[i].get();
                 const bool disable_last = (i < ktm::ui::kNavPageCount && vis && vis_count <= 1);
-                items.push_back(
-                    ktui::MenuFlyoutItem(KTMT(ktm::ui::kNavVisibilitySpecs[i].label))
-                        .is_checkable(true)
-                        .checked(vis)
-                        .disabled(disable_last)
-                        .keep_open_on_click(true)
-                        .on_toggle([st, i](bool on) {
-                            ktm::ui::set_nav_item_visibility(*st, i, on);
-                        })
-                );
+                ktui::MenuFlyoutItem item(KTMT(ktm::ui::kNavVisibilitySpecs[i].label));
+                item.is_checkable(true)
+                    .checked(vis)
+                    .disabled(disable_last)
+                    .keep_open_on_click(true)
+                    .on_toggle([st, i](bool on) {
+                        ktm::ui::set_nav_item_visibility(*st, i, on);
+                    });
+                if (i == 0) {
+                    // 菜单保持打开时勾选会连续变化：同步钩子在每次切换回调后按最新可见数重算置灰，
+                    // 使“至少保留一个页面”在菜单不关闭的情况下立即生效，无需重新弹出。
+                    item.menu_sync([st](std::vector<ktui::MenuFlyoutItem>& menu_items) {
+                        const int page_count = ktm::ui::visible_nav_page_count(*st);
+                        const int sync_count = static_cast<int>(menu_items.size()) < ktm::ui::kNavPageCount
+                            ? static_cast<int>(menu_items.size())
+                            : ktm::ui::kNavPageCount;
+                        for (int k = 0; k < sync_count; ++k) {
+                            const bool page_vis = st->nav_page_visible[k].get();
+                            auto& entry = menu_items[static_cast<size_t>(k)];
+                            entry.checked(page_vis);
+                            entry.disabled(page_vis && page_count <= 1);
+                        }
+                    });
+                }
+                items.push_back(std::move(item));
             }
             return items;
         });

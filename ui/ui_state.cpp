@@ -1414,6 +1414,9 @@ void set_nav_item_visibility(UiAppState& state, int idx, bool on) {
         if (state.default_page_idx.get() == idx) {
             state.default_page_idx.set(fallback_idx);
         }
+        if (state.nav_selected.get() == kNavVisibilitySpecs[idx].id) {
+            state.nav_selected.set(kNavVisibilitySpecs[fallback_idx].id);
+        }
         if (state.last_real_nav_id == kNavVisibilitySpecs[idx].id) {
             state.last_real_nav_id = kNavVisibilitySpecs[fallback_idx].id;
         }
@@ -1423,7 +1426,7 @@ void set_nav_item_visibility(UiAppState& state, int idx, bool on) {
 }
 
 void load_ui_config(UiAppState& state) {
-    ktm::AppConfig cfg = ktm::AppConfig::load();
+    ktm::AppConfig cfg = ktm::AppConfig::load(state.config_path);
     state.theme_mode.set(std::clamp(cfg.theme_mode, 0, 2));
     state.is_dark.set(resolve_theme_is_dark(state.theme_mode.get()));
     state.backdrop_idx.set(cfg.backdrop_idx);
@@ -1433,7 +1436,7 @@ void load_ui_config(UiAppState& state) {
     state.byte_unit_idx.set(cfg.byte_unit_idx);
     set_byte_unit_mode(cfg.byte_unit_idx);
 
-    state.language_idx.set(std::clamp(cfg.language_idx, 0, 8));
+    state.language_idx.set(std::clamp(cfg.language_idx, 0, ktm::i18n::kLanguageCount - 1));
     ktm::i18n::set_language(static_cast<ktm::i18n::Language>(state.language_idx.get()));
 
     for (int i = 0; i < kNavToggleItemCount; ++i) {
@@ -1563,6 +1566,7 @@ void load_ui_config(UiAppState& state) {
 }
 
 void save_ui_config(UiAppState& state) {
+    if (state.config_read_only) return;
     ktm::AppConfig cfg;
     cfg.theme_mode = std::clamp(state.theme_mode.get(), 0, 2);
     cfg.is_dark = state.is_dark.get();
@@ -1574,7 +1578,7 @@ void save_ui_config(UiAppState& state) {
     cfg.pointer_reveal_enabled = state.pointer_reveal_enabled.get();
     cfg.update_speed_idx = state.update_speed_idx.get();
     cfg.byte_unit_idx = state.byte_unit_idx.get();
-    cfg.language_idx = std::clamp(state.language_idx.get(), 0, 8);
+    cfg.language_idx = std::clamp(state.language_idx.get(), 0, ktm::i18n::kLanguageCount - 1);
 
     const int def_idx = std::clamp(state.default_page_idx.get(), 0, kNavPageCount - 1);
     cfg.default_page = kNavVisibilitySpecs[def_idx].id;
@@ -1683,7 +1687,7 @@ void save_ui_config(UiAppState& state) {
     cfg.detail_sort_col = state.detail_sort_col;
     cfg.detail_sort_dir = state.detail_sort_dir;
 
-    ktm::AppConfig::save(cfg);
+    ktm::AppConfig::save(cfg, state.config_path);
 }
 
 ktm::UpdateProxyConfig current_update_proxy_config(const UiAppState& state) {
@@ -2011,10 +2015,16 @@ void append_proc_terminate_items(std::vector<ktui::MenuFlyoutItem>& items, uint3
 }
 
 void append_proc_inspect_items(std::vector<ktui::MenuFlyoutItem>& items, UiAppState& state, uint32_t pid) {
-    items.push_back(ktui::MenuFlyoutItem(
-            is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
-        .svg(menu_icons::kChart)
-        .on_click([&state, pid]() { start_monitoring_process(state, pid); }));
+    // A menu can outlive its source row. Capture the identity, never the row pointer.
+    const auto* p = state.snapshot ? SnapshotQuery::find_process_by_pid(*state.snapshot, pid) : nullptr;
+    if (pid && p && p->create_time_100ns) {
+        items.push_back(ktui::MenuFlyoutItem(
+                is_process_monitored(state, pid) ? KTMT("Open process monitor") : KTMT("Monitor process"))
+            .svg(menu_icons::kChart)
+            .on_click([&state, pid, created = p->create_time_100ns]() {
+                start_monitoring_process(state, pid, created);
+            }));
+    }
     items.push_back(ktui::MenuFlyoutItem(KTMT("Process inspector (deep details)"))
         .svg(menu_icons::kInspector)
         .on_click([&state, pid]() { show_process_inspector_dialog(state, pid); }));

@@ -1804,37 +1804,14 @@ ktui::WidgetPtr build_settings_page(UiAppState& state) {
                 ktui::ComboBoxItem(KTMT("Services")), ktui::ComboBoxItem(KTMT("Connections")),
                 ktui::ComboBoxItem(KTMT("File lock inspector"))
             },
-            state.default_page_idx, nullptr));
-        {
-            std::vector<ktui::WidgetPtr> nav_items;
-            nav_items.reserve(kNavToggleItemCount);
-            for (int i = 0; i < kNavToggleItemCount; ++i) {
-                const bool is_page_item = (i < kNavPageCount);
-                const bool is_last_visible = is_page_item && state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
-                nav_items.push_back(
-                    ktui::SettingsCard(KTMT(kNavVisibilitySpecs[i].label))
-                        .child(
-                            ktui::ToggleSwitch()
-                                .checked(state.nav_page_visible[i].get())
-                                .disabled(is_last_visible)
-                                .on_change([&state, i](bool on) {
-                                    set_nav_item_visibility(state, i, on);
-                                })
-                                .bind(state.nav_menu_rev, [&state, i, is_page_item](ktui::RenderToggleSwitch& sw, uint64_t) {
-                                    const bool only_one = is_page_item && state.nav_page_visible[i].get() && visible_nav_page_count(state) <= 1;
-                                    sw.set_disabled(only_one);
-                                })
-                                .bind_two_way(state.nav_page_visible[i])
-                        )
-                );
-            }
-            cards.push_back(
-                ktui::SettingsExpander(KTMT("Sidebar navigation pages"))
-                    .description(KTMT("Choose which pages appear in the left navigation menu (keep at least one)"))
-                    .expanded(false)
-                    .items(std::move(nav_items))
-            );
-        }
+            state.default_page_idx, [&state](int idx) {
+                if (idx < 0 || idx >= kNavPageCount) return;
+                state.default_page_idx.set(idx);
+                if (!state.nav_page_visible[idx].get()) {
+                    state.nav_page_visible[idx].set(true);
+                    state.nav_menu_rev.set(state.nav_menu_rev.get() + 1);
+                }
+            }));
         cards.push_back(make_combo_card(
             "Real-time update speed", "Control the kernel sampling rate (press Space to pause/resume quickly)",
             {
