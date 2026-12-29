@@ -312,7 +312,7 @@ void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
     const auto now = std::chrono::steady_clock::now();
     const bool on_wsl_page = is_wsl_nav_id(state.nav_selected.get());
     if (!on_wsl_page) {
-        state.wsl_manager.disconnect();
+        state.wsl_manager.try_disconnect();
     }
 
     // Fast path when on WSL page & elevated: collect AF_HYPERV directly (~1-2ms) without waiting on wsl.exe
@@ -366,7 +366,7 @@ void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
                             } else if ((tnow - s->wsl_zero_since) >= std::chrono::milliseconds(2500)) {
                                 s->wsl_has_zero_since = false;
                                 s->wsl_nav_visible.set(false);
-                                s->wsl_manager.disconnect();
+                                s->wsl_manager.try_disconnect();
                             }
                         }
                     }
@@ -427,7 +427,7 @@ void update_wsl_state(UiAppState& state, const ktm::SnapshotPtr& snap) {
                             } else if ((tnow - s->wsl_zero_since) >= std::chrono::milliseconds(2500)) {
                                 s->wsl_has_zero_since = false;
                                 s->wsl_nav_visible.set(false);
-                                s->wsl_manager.disconnect();
+                                s->wsl_manager.try_disconnect();
                             }
                         }
                     }

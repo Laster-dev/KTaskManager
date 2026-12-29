@@ -445,6 +445,13 @@ void WslManager::disconnect() {
     disconnect_locked();
 }
 
+bool WslManager::try_disconnect() {
+    std::unique_lock<std::mutex> lock(mu_, std::try_to_lock);
+    if (!lock) return false;
+    disconnect_locked();
+    return true;
+}
+
 bool WslManager::deploy_and_start_agent(std::string& err_out) {
     // Stage version-tagged gzip ELF in %TEMP%\ktm_wsl_agent_<tag>.gz
     wchar_t temp_dir[MAX_PATH]{};
@@ -497,25 +504,7 @@ bool WslManager::deploy_and_start_agent(std::string& err_out) {
 
     std::string out;
     DWORD code = 1;
-    const std::wstring wsl_path_w = win::utf8_to_wide(gz_wsl);
-    const std::wstring remote_bin = L"/run/ktm_wsl_agent_" + tag_w;
-    // Escape wsl_path_w for Windows CreateProcess double-quoted argv passing and pass it as $1
-    // to sh -c so special characters (', ", $, `, \) in %TEMP% are never interpreted by sh.
-    std::wstring quoted_wsl_path = L"\"";
-    for (wchar_t ch : wsl_path_w) {
-        if (ch == L'"') quoted_wsl_path += L"\\\"";
-        else quoted_wsl_path.push_back(ch);
-    }
-    quoted_wsl_path += L"\"";
-    const std::wstring script =
-        L"--system -u root -- sh -c \""
-        L"([ -x '" + remote_bin + L"' ] || ("
-        L"rm -f /run/ktm_wsl_agent /run/ktm_wsl_agent_v* && "
-        L"gzip -dc \\\"$1\\\" > '" + remote_bin + L".tmp' && "
-        L"chmod +x '" + remote_bin + L".tmp' && "
-        L"mv -f '" + remote_bin + L".tmp' '" + remote_bin + L"')) && "
-        L"'" + remote_bin + L"' --vsock 50050 --daemon\" _ " + quoted_wsl_path;
-
+    const auto script = agent_launch_args(win::utf8_to_wide(gz_wsl), tag_w);
     if (!run_wsl_command(script, nullptr, 0, &out, 15000, &code)) {
         err_out = "Timed out launching WSL2 agent";
         return false;
@@ -525,6 +514,26 @@ bool WslManager::deploy_and_start_agent(std::string& err_out) {
         return false;
     }
     return true;
+}
+
+std::wstring WslManager::agent_launch_args(const std::wstring& wsl_path, const std::wstring& tag) {
+    const std::wstring remote_bin = L"/run/ktm_wsl_agent_" + tag;
+    // Pass the path as a separate Windows argument. --exec prevents an outer
+    // shell from expanding $1 before sh -c receives this argument.
+    std::wstring quoted_wsl_path = L"\"";
+    for (wchar_t ch : wsl_path) {
+        if (ch == L'"') quoted_wsl_path += L"\\\"";
+        else quoted_wsl_path.push_back(ch);
+    }
+    quoted_wsl_path += L"\"";
+    return
+        L"--system -u root --exec sh -c \""
+        L"([ -x '" + remote_bin + L"' ] || ("
+        L"rm -f /run/ktm_wsl_agent /run/ktm_wsl_agent_v* && "
+        L"gzip -dc \\\"$1\\\" > '" + remote_bin + L".tmp' && "
+        L"chmod +x '" + remote_bin + L".tmp' && "
+        L"mv -f '" + remote_bin + L".tmp' '" + remote_bin + L"')) && "
+        L"'" + remote_bin + L"' --vsock 50050 --daemon\" _ " + quoted_wsl_path;
 }
 
 bool WslManager::ensure_connected(std::string& err_out) {

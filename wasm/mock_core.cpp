@@ -1133,6 +1133,7 @@ WslManager::~WslManager() = default;
 WslProbeResult WslManager::probe_wsl2_status(bool) { return {}; }
 WslSnapshot WslManager::collect_snapshot(uint64_t, const std::vector<WslDistroInfo>&) { return {}; }
 void WslManager::prewarm() {}
+bool WslManager::try_disconnect() { return true; }
 void WslManager::disconnect() {}
 Status WslManager::send_signal(uint32_t, int, bool) { return Status::success(); }
 Status WslManager::drop_caches() { return Status::success(); }

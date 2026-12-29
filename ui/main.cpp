@@ -568,7 +568,7 @@ int main(int argc, char** argv) {
                 ktm::ui::update_wsl_state(*state, snap);
                 state->rev.set(state->rev.get() + 1);
             } else {
-                state->wsl_manager.disconnect();
+                state->wsl_manager.try_disconnect();
             }
             if (snap) {
                 ktm::win32_tray::TrayMetricsSnapshot tm{};

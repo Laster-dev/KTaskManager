@@ -11,11 +11,58 @@
 #include "ktm/signature_cache.hpp"
 #include "ktm/types.hpp"
 #include "ktm/updater.hpp"
+#include "ktm/wsl_manager.hpp"
 
 #include <Windows.h>
 #include <iphlpapi.h>
+#include <shellapi.h>
+#include <thread>
 
 using namespace ktm;
+
+namespace ktm {
+struct WslManagerTestAccess {
+    static std::wstring launch_args(const std::wstring& path) {
+        return WslManager::agent_launch_args(path, L"v2_test");
+    }
+    static std::mutex& connection_mutex(WslManager& manager) { return manager.mu_; }
+};
+} // namespace ktm
+
+static void test_wsl_agent_arguments() {
+    const std::wstring path = L"/mnt/c/Temp dir/$USER's 文件/agent.gz";
+    const auto cmd = L"wsl.exe " + WslManagerTestAccess::launch_args(path);
+    int argc = 0;
+    auto argv = ::CommandLineToArgvW(cmd.c_str(), &argc);
+    KTM_EXPECT_TRUE(argv != nullptr);
+    if (!argv) return;
+    KTM_EXPECT_EQ(argc, 10);
+    if (argc == 10) {
+        KTM_EXPECT_EQ(std::wstring(argv[4]), L"--exec");
+        KTM_EXPECT_EQ(std::wstring(argv[5]), L"sh");
+        KTM_EXPECT_EQ(std::wstring(argv[6]), L"-c");
+        const std::wstring script = argv[7];
+        KTM_EXPECT_NE(script.find(L"gzip -dc \"$1\""), std::wstring::npos);
+        KTM_EXPECT_EQ(script.find(path), std::wstring::npos);
+        KTM_EXPECT_EQ(std::wstring(argv[8]), L"_");
+        KTM_EXPECT_EQ(std::wstring(argv[9]), path);
+    }
+    ::LocalFree(argv);
+}
+
+static void test_wsl_busy_disconnect() {
+    WslManager manager;
+    // Simulate a worker deploying the agent while the UI refreshes another page.
+    std::unique_lock<std::mutex> busy(WslManagerTestAccess::connection_mutex(manager));
+    bool disconnected = true;
+    std::thread refresh([&] { disconnected = manager.try_disconnect(); });
+    const auto result = ::WaitForSingleObject(refresh.native_handle(), 2000);
+    busy.unlock();
+    refresh.join();
+    KTM_EXPECT_EQ(result, WAIT_OBJECT_0);
+    KTM_EXPECT_FALSE(disconnected);
+    KTM_EXPECT_TRUE(manager.try_disconnect());
+}
 
 static void test_ring_buffer() {
     RingBuffer<float, 4> rb;
@@ -1029,6 +1076,8 @@ int main() {
     ktm::test::run_test("HistoryPrecisionAndReuse", test_history_precision_and_reuse);
     ktm::test::run_test("CountValidation", test_count_validation);
     ktm::test::run_test("DiskBusLabelAndPerfColors", test_disk_bus_label_and_perf_colors);
+    ktm::test::run_test("WslAgentArguments", test_wsl_agent_arguments);
+    ktm::test::run_test("WslBusyDisconnect", test_wsl_busy_disconnect);
     ktm::test::run_test("RingBuffer", test_ring_buffer);
     ktm::test::run_test("CpuPercentFormula", test_cpu_percent_formula);
     ktm::test::run_test("ProcessGrouping", test_process_grouping);
