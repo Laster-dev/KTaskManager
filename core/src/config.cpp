@@ -295,7 +295,8 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.highlight_unsigned_processes = get_bool("highlight_unsigned_processes", cfg.highlight_unsigned_processes);
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
     cfg.gpu_focus_engine = get_str("gpu_focus_engine", cfg.gpu_focus_engine);
-    cfg.perf_time_span_sec = std::clamp(get_int("perf_time_span_sec", cfg.perf_time_span_sec), 15, 3600);
+    cfg.perf_time_span_sec = std::clamp(get_int("perf_time_span_sec", cfg.perf_time_span_sec), 15, 900);
+    cfg.monitor_time_span_sec = std::clamp(get_int("monitor_time_span_sec", cfg.monitor_time_span_sec), 15, 1800);
     if (auto it = kv.find("perf_colors"); it != kv.end() && !it->second.empty()) {
         cfg.perf_colors = parse_colors(it->second);
         if (cfg.perf_colors.size() > 8) cfg.perf_colors.resize(8);
@@ -402,6 +403,7 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
     put("gpu_focus_engine", cfg.gpu_focus_engine);
     put("perf_time_span_sec", std::to_string(cfg.perf_time_span_sec));
+    put("monitor_time_span_sec", std::to_string(cfg.monitor_time_span_sec));
     if (!cfg.perf_colors.empty()) put("perf_colors", serialize_colors(cfg.perf_colors));
     put("perf_selected", cfg.perf_selected);
     if (!cfg.perf_sidebar_order.empty()) {

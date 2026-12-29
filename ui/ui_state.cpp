@@ -1142,15 +1142,23 @@ void toggle_pause_update_speed(UiAppState& state) {
     }
 }
 
-size_t history_window_points(const UiAppState& state) {
+size_t history_window_points_for_span(const UiAppState& state, int span_sec, size_t max_points) {
     const int speed_idx = state.update_speed_idx.get();
     const int effective_speed = (speed_idx == 3) ? state.prev_non_paused_speed_idx : speed_idx;
     const double tick = (effective_speed == 0) ? 0.5 : ((effective_speed == 2) ? 2.0 : 1.0);
-    const double span = static_cast<double>(state.chart_time_span_sec.get());
+    const double span = static_cast<double>(span_sec);
     size_t pts = static_cast<size_t>(std::llround(span / tick));
     if (pts < 2) pts = 2;
-    if (pts > ktm::kPerfHistoryCapacity) pts = ktm::kPerfHistoryCapacity;
+    if (pts > max_points) pts = max_points;
     return pts;
+}
+
+size_t history_window_points(const UiAppState& state) {
+    return history_window_points_for_span(state, state.chart_time_span_sec.get(), ktm::kPerfHistoryCapacity);
+}
+
+size_t monitor_history_window_points(const UiAppState& state) {
+    return history_window_points_for_span(state, state.monitor_time_span_sec.get(), kMonitorHistoryCapacity);
 }
 
 std::vector<float> history_window(const std::vector<float>& src, size_t n) {
@@ -1178,23 +1186,24 @@ std::string time_span_label(int seconds) {
     return std::to_string(seconds) + " s";
 }
 
-ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state) {
-    const int cur = state.chart_time_span_sec.get();
+ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state, ktui::State<int>& target, int max_seconds) {
+    const int cur = target.get();
     std::vector<ktui::MenuFlyoutItem> items;
     items.reserve(kTimeSpanOptionCount);
     for (int i = 0; i < kTimeSpanOptionCount; ++i) {
         const int sec = kTimeSpanOptions[i].seconds;
+        if (sec > max_seconds) continue;
         items.push_back(
             ktui::MenuFlyoutItem(KTMT(kTimeSpanOptions[i].label))
                 .radio(true)
                 .checked(cur == sec)
-                .on_click([&state, sec]() {
-                    if (state.chart_time_span_sec.get() == sec) return;
-                    state.chart_time_span_sec.set(sec);
-                    clear_chart_inspect(state);
+                .on_click([state_ptr = &state, target_ptr = &target, sec]() {
+                    if (target_ptr->get() == sec) return;
+                    target_ptr->set(sec);
+                    clear_chart_inspect(*state_ptr);
                     chart_scroll_tracks_clear();
-                    state.rev.set(state.rev.get() + 1);
-                    save_ui_config(state);
+                    state_ptr->rev.set(state_ptr->rev.get() + 1);
+                    save_ui_config(*state_ptr);
                 }));
     }
     return ktui::MenuFlyoutItem(KTMT("Time span"))
@@ -1498,14 +1507,16 @@ void load_ui_config(UiAppState& state) {
         state.gpu_focus_engine.set(cfg.gpu_focus_engine);
     }
     {
-        int span = 30;
-        for (int i = 0; i < kTimeSpanOptionCount; ++i) {
-            if (kTimeSpanOptions[i].seconds == cfg.perf_time_span_sec) {
-                span = cfg.perf_time_span_sec;
-                break;
+        auto valid_span = [](int value, int max_seconds) {
+            for (int i = 0; i < kTimeSpanOptionCount; ++i) {
+                if (kTimeSpanOptions[i].seconds == value && value <= max_seconds) {
+                    return value;
+                }
             }
-        }
-        state.chart_time_span_sec.set(span);
+            return 30;
+        };
+        state.chart_time_span_sec.set(valid_span(cfg.perf_time_span_sec, 900));
+        state.monitor_time_span_sec.set(valid_span(cfg.monitor_time_span_sec, 1800));
     }
     if (!cfg.perf_selected.empty()) {
         state.perf_selected.set(cfg.perf_selected);
@@ -1608,6 +1619,7 @@ void save_ui_config(UiAppState& state) {
     cfg.gpu_view_mode = state.gpu_view_mode.get();
     cfg.gpu_focus_engine = state.gpu_focus_engine.get();
     cfg.perf_time_span_sec = state.chart_time_span_sec.get();
+    cfg.monitor_time_span_sec = state.monitor_time_span_sec.get();
     cfg.perf_selected = state.perf_selected.get();
     cfg.perf_sidebar_order = state.perf_sidebar_order;
     cfg.perf_sidebar_width = state.perf_sidebar_width.get();

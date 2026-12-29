@@ -119,8 +119,8 @@ struct ProcessGroup {
 
 // ==================== Performance ====================
 
-// 性能历史曲线容量：覆盖 1 小时 @ 最快采样（High 0.5s = 7200 点）
-inline constexpr std::size_t kPerfHistoryCapacity = 7200;
+// 性能历史曲线容量：覆盖 15 分钟 @ 最快采样（High 0.5s = 1800 点）
+inline constexpr std::size_t kPerfHistoryCapacity = 1800;
 using PerfHistory = RingBuffer<float, kPerfHistoryCapacity>;
 
 struct CpuPerformance {

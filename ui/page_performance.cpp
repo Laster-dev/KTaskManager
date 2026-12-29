@@ -318,8 +318,8 @@ void begin_or_update_chart_inspect(
         ChartInspectState next;
         next.active = true;
         next.pinned = pinned;
-        sync_inspect_timing(state, next);
         next.chart_id = chart_id;
+        sync_inspect_timing(state, next);
         next.sub_index = sub_index;
         next.frozen_phase = state.chart_scroll_phase.get();
         if (populate_fn) {
@@ -490,9 +490,11 @@ void draw_chart_inspect_overlay(
 void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect) {
     const int speed_idx = state.update_speed_idx.get();
     inspect.data_paused = (speed_idx == 3);
-    const size_t points = history_window_points(state);
+    const bool is_monitor = inspect.chart_id.rfind("mon:", 0) == 0;
+    const int span_sec = is_monitor ? state.monitor_time_span_sec.get() : state.chart_time_span_sec.get();
+    const size_t points = is_monitor ? monitor_history_window_points(state) : history_window_points(state);
     inspect.sample_interval_sec = (points > 1)
-        ? static_cast<float>(state.chart_time_span_sec.get()) / static_cast<float>(points - 1)
+        ? static_cast<float>(span_sec) / static_cast<float>(points - 1)
         : 1.0f;
 }
 
@@ -1624,7 +1626,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 }
             }
             items.push_back(make_update_speed_submenu(state));
-            items.push_back(make_time_span_submenu(state));
+            items.push_back(make_time_span_submenu(state, state.chart_time_span_sec, 900));
             return items;
         });
     };
@@ -2881,7 +2883,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             items.push_back(ktui::MenuFlyoutItem::separator());
         }
         items.push_back(make_update_speed_submenu(state));
-        items.push_back(make_time_span_submenu(state));
+        items.push_back(make_time_span_submenu(state, state.chart_time_span_sec, 900));
         items.push_back(ktui::MenuFlyoutItem::separator());
         items.push_back(ktui::MenuFlyoutItem(KTMT("Copy summary"))
             .svg(menu_icons::kCopy)

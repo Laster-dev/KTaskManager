@@ -334,7 +334,8 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::vector<std::string> gpu_slot_engines;
     ktui::State<uint64_t> gpu_slots_rev{0};
     ktui::State<float> chart_scroll_phase{0.0f};
-    ktui::State<int> chart_time_span_sec{30}; // 性能曲线显示时间跨度（秒），默认 30s
+    ktui::State<int> chart_time_span_sec{30}; // 性能页曲线时间跨度（秒），默认 30s，最大 15min
+    ktui::State<int> monitor_time_span_sec{30}; // 监控进程页曲线时间跨度（秒），默认 30s，最大 30min
     ChartInspectState chart_inspect;
     ktui::State<uint64_t> chart_inspect_rev{0};
     std::chrono::steady_clock::time_point last_chart_pointer_ts{};
@@ -585,12 +586,17 @@ inline constexpr TimeSpanOption kTimeSpanOptions[] = {
 inline constexpr int kTimeSpanOptionCount =
     static_cast<int>(sizeof(kTimeSpanOptions) / sizeof(kTimeSpanOptions[0]));
 
-// 按当前时间跨度与采样周期计算应显示的采样点数（同一张图所有序列共用）
+// 监控进程页历史容量：覆盖 30 分钟 @ 最快采样（High 0.5s = 3600 点）
+inline constexpr size_t kMonitorHistoryCapacity = 3600;
+
+// 按时间跨度与采样周期计算应显示的采样点数（同一张图所有序列共用）
+size_t history_window_points_for_span(const UiAppState& state, int span_sec, size_t max_points);
 size_t history_window_points(const UiAppState& state);
+size_t monitor_history_window_points(const UiAppState& state);
 // 取最新 n 个采样点并左侧补零到 n 个（数值净化与原 pad_history_60 一致）
 std::vector<float> history_window(const std::vector<float>& src, size_t n);
 std::string time_span_label(int seconds);
-ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state);
+ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state, ktui::State<int>& target, int max_seconds);
 
 void begin_or_update_chart_inspect(
     UiAppState& state,

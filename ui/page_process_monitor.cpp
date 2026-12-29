@@ -12,7 +12,7 @@ namespace ktm::ui {
 
 namespace {
 
-constexpr size_t kMaxHistoryPoints = ktm::kPerfHistoryCapacity;
+constexpr size_t kMaxHistoryPoints = ktm::ui::kMonitorHistoryCapacity;
 
 void push_history(std::vector<float>& hist, float val) {
     if (!std::isfinite(val) || val < 0.0f) val = 0.0f;
@@ -166,7 +166,7 @@ float compute_peak(const std::vector<float>& a, const std::vector<float>& b, flo
 }
 
 std::string chart_top_right_label(const UiAppState& state, const MonitoredProcessState& mp, int tab) {
-    const size_t n = history_window_points(state);
+    const size_t n = monitor_history_window_points(state);
     switch (tab) {
         case 0:
         case 4:
@@ -203,27 +203,27 @@ void populate_monitor_inspect(const UiAppState& state, const MonitoredProcessSta
     switch (tab) {
         case 0:
             out.max_val = 100.0f;
-            out.frozen_series.push_back({KTMT("CPU"), pad_window(mp.cpu_history, history_window_points(state)), perf_metric_color(kPerfColorCpu), 1.5f, true, false, pct_fmt});
+            out.frozen_series.push_back({KTMT("CPU"), pad_window(mp.cpu_history, monitor_history_window_points(state)), perf_metric_color(kPerfColorCpu), 1.5f, true, false, pct_fmt});
             break;
         case 1: {
-            auto priv = pad_window(mp.mem_priv_history, history_window_points(state));
-            auto ws   = pad_window(mp.mem_ws_history, history_window_points(state));
+            auto priv = pad_window(mp.mem_priv_history, monitor_history_window_points(state));
+            auto ws   = pad_window(mp.mem_ws_history, monitor_history_window_points(state));
             out.max_val = compute_peak(priv, ws, 64.0f);
             out.frozen_series.push_back({KTMT("Memory"), std::move(priv), perf_metric_color(kPerfColorMem), 1.5f, true, false, mb_fmt});
             out.frozen_series.push_back({KTMT("Working set (memory)"), std::move(ws), 0xB85DD4, 1.25f, false, true, mb_fmt});
             break;
         }
         case 2: {
-            auto rd = pad_window(mp.io_read_history, history_window_points(state));
-            auto wr = pad_window(mp.io_write_history, history_window_points(state));
+            auto rd = pad_window(mp.io_read_history, monitor_history_window_points(state));
+            auto wr = pad_window(mp.io_write_history, monitor_history_window_points(state));
             out.max_val = compute_peak(rd, wr, 100.0f);
             out.frozen_series.push_back({KTMT("Read speed"), std::move(rd), perf_metric_color(kPerfColorDisk), 1.5f, true, false, io_fmt});
             out.frozen_series.push_back({KTMT("Write speed"), std::move(wr), 0x9BC53D, 1.25f, false, true, io_fmt});
             break;
         }
         case 3: {
-            auto rx = pad_window(mp.net_recv_history, history_window_points(state));
-            auto tx = pad_window(mp.net_send_history, history_window_points(state));
+            auto rx = pad_window(mp.net_recv_history, monitor_history_window_points(state));
+            auto tx = pad_window(mp.net_send_history, monitor_history_window_points(state));
             out.max_val = compute_peak(rx, tx, 100.0f);
             out.frozen_series.push_back({KTMT("Receive"), std::move(rx), perf_metric_color(kPerfColorNet), 1.5f, true, false, net_fmt});
             out.frozen_series.push_back({KTMT("Send"), std::move(tx), 0xE89B3C, 1.25f, false, true, net_fmt});
@@ -231,7 +231,7 @@ void populate_monitor_inspect(const UiAppState& state, const MonitoredProcessSta
         }
         case 4:
             out.max_val = 100.0f;
-            out.frozen_series.push_back({KTMT("GPU"), pad_window(mp.gpu_history, history_window_points(state)), perf_metric_color(kPerfColorGpu), 1.5f, true, false, pct_fmt});
+            out.frozen_series.push_back({KTMT("GPU"), pad_window(mp.gpu_history, monitor_history_window_points(state)), perf_metric_color(kPerfColorGpu), 1.5f, true, false, pct_fmt});
             break;
         default:
             break;
@@ -268,37 +268,37 @@ void paint_monitor_chart(const UiAppState& state, const MonitoredProcessState& m
 
     switch (tab) {
         case 0:
-            series.push_back({pad_window(mp.cpu_history, history_window_points(state)), perf_metric_color(kPerfColorCpu), 1.5f, true, false});
+            series.push_back({pad_window(mp.cpu_history, monitor_history_window_points(state)), perf_metric_color(kPerfColorCpu), 1.5f, true, false});
             break;
         case 1: {
-            auto priv = pad_window(mp.mem_priv_history, history_window_points(state));
-            auto ws   = pad_window(mp.mem_ws_history, history_window_points(state));
+            auto priv = pad_window(mp.mem_priv_history, monitor_history_window_points(state));
+            auto ws   = pad_window(mp.mem_ws_history, monitor_history_window_points(state));
             max_val = compute_peak(priv, ws, 64.0f);
             series.push_back({std::move(priv), perf_metric_color(kPerfColorMem), 1.5f, true, false});
             series.push_back({std::move(ws), 0xB85DD4, 1.25f, false, true});
             break;
         }
         case 2: {
-            auto rd = pad_window(mp.io_read_history, history_window_points(state));
-            auto wr = pad_window(mp.io_write_history, history_window_points(state));
+            auto rd = pad_window(mp.io_read_history, monitor_history_window_points(state));
+            auto wr = pad_window(mp.io_write_history, monitor_history_window_points(state));
             max_val = compute_peak(rd, wr, 100.0f);
             series.push_back({std::move(rd), perf_metric_color(kPerfColorDisk), 1.5f, true, false});
             series.push_back({std::move(wr), 0x9BC53D, 1.25f, false, true});
             break;
         }
         case 3: {
-            auto rx = pad_window(mp.net_recv_history, history_window_points(state));
-            auto tx = pad_window(mp.net_send_history, history_window_points(state));
+            auto rx = pad_window(mp.net_recv_history, monitor_history_window_points(state));
+            auto tx = pad_window(mp.net_send_history, monitor_history_window_points(state));
             max_val = compute_peak(rx, tx, 100.0f);
             series.push_back({std::move(rx), perf_metric_color(kPerfColorNet), 1.5f, true, false});
             series.push_back({std::move(tx), 0xE89B3C, 1.25f, false, true});
             break;
         }
         case 4:
-            series.push_back({pad_window(mp.gpu_history, history_window_points(state)), perf_metric_color(kPerfColorGpu), 1.5f, true, false});
+            series.push_back({pad_window(mp.gpu_history, monitor_history_window_points(state)), perf_metric_color(kPerfColorGpu), 1.5f, true, false});
             break;
         default:
-            series.push_back({pad_window(mp.cpu_history, history_window_points(state)), perf_metric_color(kPerfColorCpu), 1.5f, true, false});
+            series.push_back({pad_window(mp.cpu_history, monitor_history_window_points(state)), perf_metric_color(kPerfColorCpu), 1.5f, true, false});
             break;
     }
 
@@ -1124,11 +1124,11 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
                         })
                         }
                         .items_builder([&state]() -> std::vector<ktui::MenuFlyoutItem> {
-                            return { make_time_span_submenu(state) };
+                            return { make_time_span_submenu(state, state.monitor_time_span_sec, 1800) };
                         }),
                     },
                     ktui::HStack {
-                        ktui::Text(time_span_label(state.chart_time_span_sec.get())).font_size(11.0f).color(muted_lbl),
+                        ktui::Text(time_span_label(state.monitor_time_span_sec.get())).font_size(11.0f).color(muted_lbl),
                         ktui::Spacer(),
                         ktui::Text("0").font_size(11.0f).color(muted_lbl)
                     }.align_items(ktui::AlignItems::Center)
@@ -1281,7 +1281,7 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
                         state.rev.set(state.rev.get() + 1);
                     }),
                 ktui::MenuFlyoutItem::separator(),
-                make_time_span_submenu(state),
+                make_time_span_submenu(state, state.monitor_time_span_sec, 1800),
                 ktui::MenuFlyoutItem::separator(),
                 ktui::MenuFlyoutItem(KTMT("Close monitoring"))
                     .svg(menu_icons::kClose)
