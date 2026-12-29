@@ -512,7 +512,7 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
 
       if (relRes.ok) {
         const rel = await relRes.json();
-        const tag = rel.tag_name || "v0.7.2";
+        const tag = rel.tag_name || "v0.7.3";
         const navVer = document.getElementById("nav-version");
         if (navVer) navVer.textContent = tag;
 
