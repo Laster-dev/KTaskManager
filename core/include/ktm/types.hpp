@@ -51,7 +51,7 @@ struct Result {
     }
 };
 
-// Fixed-capacity zero-heap ring buffer for 60-second performance history
+// Fixed-capacity zero-heap ring buffer for performance history sampling
 template <typename T, std::size_t Capacity = 60>
 class RingBuffer {
 public:
@@ -89,6 +89,17 @@ public:
         std::vector<T> out;
         out.reserve(size_);
         for (std::size_t i = 0; i < size_; ++i) {
+            out.push_back((*this)[i]);
+        }
+        return out;
+    }
+
+    // 返回最新 n 个采样点（不足 n 个时返回全部），调用方按需左侧补零。
+    [[nodiscard]] std::vector<T> last_n(std::size_t n) const {
+        std::vector<T> out;
+        const std::size_t take = (n < size_) ? n : size_;
+        out.reserve(take);
+        for (std::size_t i = size_ - take; i < size_; ++i) {
             out.push_back((*this)[i]);
         }
         return out;

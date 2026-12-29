@@ -11,6 +11,7 @@
 #endif
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -1141,6 +1142,66 @@ void toggle_pause_update_speed(UiAppState& state) {
     }
 }
 
+size_t history_window_points(const UiAppState& state) {
+    const int speed_idx = state.update_speed_idx.get();
+    const int effective_speed = (speed_idx == 3) ? state.prev_non_paused_speed_idx : speed_idx;
+    const double tick = (effective_speed == 0) ? 0.5 : ((effective_speed == 2) ? 2.0 : 1.0);
+    const double span = static_cast<double>(state.chart_time_span_sec.get());
+    size_t pts = static_cast<size_t>(std::llround(span / tick));
+    if (pts < 2) pts = 2;
+    if (pts > ktm::kPerfHistoryCapacity) pts = ktm::kPerfHistoryCapacity;
+    return pts;
+}
+
+std::vector<float> history_window(const std::vector<float>& src, size_t n) {
+    if (n == 0) return {};
+    const size_t take = (n < src.size()) ? n : src.size();
+    std::vector<float> vals(src.end() - static_cast<ptrdiff_t>(take), src.end());
+    for (float& v : vals) {
+        if (!std::isfinite(v) || v < 0.0f) v = 0.0f;
+        else if (v > 1e9f) v = 1e9f;
+    }
+    if (vals.size() < n) {
+        std::vector<float> padded(n - vals.size(), 0.0f);
+        padded.insert(padded.end(), vals.begin(), vals.end());
+        return padded;
+    }
+    return vals;
+}
+
+std::string time_span_label(int seconds) {
+    for (int i = 0; i < kTimeSpanOptionCount; ++i) {
+        if (kTimeSpanOptions[i].seconds == seconds) {
+            return KTMT(kTimeSpanOptions[i].label);
+        }
+    }
+    return std::to_string(seconds) + " s";
+}
+
+ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state) {
+    const int cur = state.chart_time_span_sec.get();
+    std::vector<ktui::MenuFlyoutItem> items;
+    items.reserve(kTimeSpanOptionCount);
+    for (int i = 0; i < kTimeSpanOptionCount; ++i) {
+        const int sec = kTimeSpanOptions[i].seconds;
+        items.push_back(
+            ktui::MenuFlyoutItem(KTMT(kTimeSpanOptions[i].label))
+                .radio(true)
+                .checked(cur == sec)
+                .on_click([&state, sec]() {
+                    if (state.chart_time_span_sec.get() == sec) return;
+                    state.chart_time_span_sec.set(sec);
+                    clear_chart_inspect(state);
+                    chart_scroll_tracks_clear();
+                    state.rev.set(state.rev.get() + 1);
+                    save_ui_config(state);
+                }));
+    }
+    return ktui::MenuFlyoutItem(KTMT("Time span"))
+        .svg(menu_icons::kSpeed)
+        .sub_items(std::move(items));
+}
+
 void ensure_system_fonts(UiAppState& state) {
     if (state.system_fonts_loaded) return;
     state.system_fonts = enumerate_system_font_families();
@@ -1436,6 +1497,16 @@ void load_ui_config(UiAppState& state) {
     if (!cfg.gpu_focus_engine.empty()) {
         state.gpu_focus_engine.set(cfg.gpu_focus_engine);
     }
+    {
+        int span = 30;
+        for (int i = 0; i < kTimeSpanOptionCount; ++i) {
+            if (kTimeSpanOptions[i].seconds == cfg.perf_time_span_sec) {
+                span = cfg.perf_time_span_sec;
+                break;
+            }
+        }
+        state.chart_time_span_sec.set(span);
+    }
     if (!cfg.perf_selected.empty()) {
         state.perf_selected.set(cfg.perf_selected);
     }
@@ -1536,6 +1607,7 @@ void save_ui_config(UiAppState& state) {
     cfg.perf_colors.assign(state.perf_colors.begin(), state.perf_colors.end());
     cfg.gpu_view_mode = state.gpu_view_mode.get();
     cfg.gpu_focus_engine = state.gpu_focus_engine.get();
+    cfg.perf_time_span_sec = state.chart_time_span_sec.get();
     cfg.perf_selected = state.perf_selected.get();
     cfg.perf_sidebar_order = state.perf_sidebar_order;
     cfg.perf_sidebar_width = state.perf_sidebar_width.get();

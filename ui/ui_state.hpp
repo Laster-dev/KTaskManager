@@ -334,6 +334,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::vector<std::string> gpu_slot_engines;
     ktui::State<uint64_t> gpu_slots_rev{0};
     ktui::State<float> chart_scroll_phase{0.0f};
+    ktui::State<int> chart_time_span_sec{30}; // 性能曲线显示时间跨度（秒），默认 30s
     ChartInspectState chart_inspect;
     ktui::State<uint64_t> chart_inspect_rev{0};
     std::chrono::steady_clock::time_point last_chart_pointer_ts{};
@@ -565,6 +566,32 @@ ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname,
 void clear_chart_inspect(UiAppState& state);
 void sync_inspect_sample_index(ChartInspectState& inspect, float lead);
 void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect);
+
+// 性能曲线时间跨度（右键菜单选项）
+struct TimeSpanOption {
+    int seconds;
+    const char* label;
+};
+inline constexpr TimeSpanOption kTimeSpanOptions[] = {
+    {15, "15 seconds"},
+    {30, "30 seconds"},
+    {60, "1 minute"},
+    {180, "3 minutes"},
+    {300, "5 minutes"},
+    {900, "15 minutes"},
+    {1800, "30 minutes"},
+    {3600, "1 hour"},
+};
+inline constexpr int kTimeSpanOptionCount =
+    static_cast<int>(sizeof(kTimeSpanOptions) / sizeof(kTimeSpanOptions[0]));
+
+// 按当前时间跨度与采样周期计算应显示的采样点数（同一张图所有序列共用）
+size_t history_window_points(const UiAppState& state);
+// 取最新 n 个采样点并左侧补零到 n 个（数值净化与原 pad_history_60 一致）
+std::vector<float> history_window(const std::vector<float>& src, size_t n);
+std::string time_span_label(int seconds);
+ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state);
+
 void begin_or_update_chart_inspect(
     UiAppState& state,
     const std::string& chart_id,

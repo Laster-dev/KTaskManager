@@ -119,6 +119,10 @@ struct ProcessGroup {
 
 // ==================== Performance ====================
 
+// 性能历史曲线容量：覆盖 1 小时 @ 最快采样（High 0.5s = 7200 点）
+inline constexpr std::size_t kPerfHistoryCapacity = 7200;
+using PerfHistory = RingBuffer<float, kPerfHistoryCapacity>;
+
 struct CpuPerformance {
     std::string name;
     uint32_t sockets = 1;
@@ -145,10 +149,10 @@ struct CpuPerformance {
     uint32_t handle_count = 0;
     uint64_t uptime_seconds = 0;
 
-    RingBuffer<float, 60> total_history;
-    RingBuffer<float, 60> kernel_history;
-    std::vector<RingBuffer<float, 60>> per_core_history;
-    std::vector<RingBuffer<float, 60>> per_core_kernel_history;
+    PerfHistory total_history;
+    PerfHistory kernel_history;
+    std::vector<PerfHistory> per_core_history;
+    std::vector<PerfHistory> per_core_kernel_history;
 };
 
 struct MemoryPerformance {
@@ -171,7 +175,7 @@ struct MemoryPerformance {
     std::string form_factor;
 
     double utilization_percent = 0.0;
-    RingBuffer<float, 60> history;
+    PerfHistory history;
 };
 
 struct DiskPerformance {
@@ -193,10 +197,10 @@ struct DiskPerformance {
     double temperature_c = -1.0; // < 0 if unavailable
     bool smart_healthy = true;
 
-    RingBuffer<float, 60> active_history;
-    RingBuffer<float, 60> throughput_history; // KB/s or MB/s
-    RingBuffer<float, 60> read_kbps_history;  // KB/s
-    RingBuffer<float, 60> write_kbps_history; // KB/s
+    PerfHistory active_history;
+    PerfHistory throughput_history; // KB/s or MB/s
+    PerfHistory read_kbps_history;  // KB/s
+    PerfHistory write_kbps_history; // KB/s
 };
 
 // 与原生任务管理器一致的 “介质 (总线)” 格式标签，如 HDD (SATA)、SSD (NVMe)、USB (USB)
@@ -269,14 +273,14 @@ struct NetworkAdapterPerformance {
     double send_bps = 0.0;
     double recv_bps = 0.0;
 
-    RingBuffer<float, 60> send_kbps_history;
-    RingBuffer<float, 60> recv_kbps_history;
+    PerfHistory send_kbps_history;
+    PerfHistory recv_kbps_history;
 };
 
 struct GpuEngineUsage {
     std::string name; // "3D", "Copy", "Video Decode", "Video Encode", etc.
     double utilization_percent = 0.0;
-    RingBuffer<float, 60> history;
+    PerfHistory history;
 };
 
 struct GpuPerformance {
@@ -306,9 +310,9 @@ struct GpuPerformance {
     double core_voltage_v = -1.0;
 
     std::vector<GpuEngineUsage> engines;
-    RingBuffer<float, 60> overall_history;
-    RingBuffer<float, 60> dedicated_mem_history;
-    RingBuffer<float, 60> shared_mem_history;
+    PerfHistory overall_history;
+    PerfHistory dedicated_mem_history;
+    PerfHistory shared_mem_history;
 };
 
 struct BatteryPerformance {
@@ -324,7 +328,7 @@ struct BatteryPerformance {
     uint32_t cycle_count = 0;
     uint32_t estimated_remaining_sec = 0;
     double health_percent = 100.0;
-    RingBuffer<float, 60> charge_history;
+    PerfHistory charge_history;
 };
 
 struct BluetoothDeviceInfo {
@@ -349,7 +353,7 @@ struct BluetoothPerformance {
     uint32_t connected_count = 0;
     uint32_t paired_count = 0;
     std::vector<BluetoothDeviceInfo> devices;
-    RingBuffer<float, 60> connected_history;
+    PerfHistory connected_history;
 };
 
 struct PerformanceSnapshot {
