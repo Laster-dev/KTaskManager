@@ -1,10 +1,12 @@
 #include "test_harness.hpp"
 #include "ui_state.hpp"
+#include "context_menu_kit.hpp"
 #include "ktm/config.hpp"
 #include "ktm/win_utils.hpp"
 
 #include <Windows.h>
 #include <memory>
+#include <utility>
 
 using namespace ktm;
 using namespace ktm::ui;
@@ -151,6 +153,44 @@ void test_monitor_menu_identity() {
     stop_monitoring_process(*st, p.pid);
 }
 
+void test_menu_icon_symmetry() {
+    // Supersample the 15 DIP menu slot to distinguish path offsets from pixel rounding.
+    constexpr int size = 90;
+    kernetile::RendererConfig cfg;
+    cfg.width = cfg.height = size;
+    cfg.force_cpu_fallback = true;
+    auto renderer = kernetile::KerneTileRenderer::create(cfg);
+    KTM_EXPECT_TRUE(renderer != nullptr);
+    if (!renderer) return;
+
+    auto symmetric = [&](const char* path, auto transform) {
+        renderer->begin_frame();
+        ktui::PaintContext ctx(renderer.get(), 6.0f, false);
+        const auto slot = ktui::Rect::from_xywh(0, 0, 15, 15);
+        ctx.draw_rect(slot, {0, 0, 0, 1});
+        ktui::SvgEngine::draw_svg_path(ctx, path, 24, 24, slot, {1, 1, 1, 1});
+        renderer->end_frame();
+        std::vector<uint8_t> pixels(size * size * 4);
+        renderer->render_to_rgba8(pixels.data());
+        auto ink = [&](int x, int y) { return pixels[4 * (y * size + x)]; };
+        int total = 0, difference = 0;
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const auto [u, v] = transform(x, y);
+                total += ink(x, y);
+                difference += std::abs(ink(x, y) - ink(u, v));
+            }
+        }
+        // Allow small antialiasing differences along the edges, but reject blank masks.
+        return total > 0 && difference < 0.05 * total;
+    };
+    constexpr int last = size - 1;
+    KTM_EXPECT_TRUE(symmetric(menu_icons::kWaitChain, [](int x, int y) { return std::pair{last - x, y}; }));
+    KTM_EXPECT_TRUE(symmetric(menu_icons::kDisconnect, [](int x, int y) { return std::pair{last - x, last - y}; }));
+    KTM_EXPECT_TRUE(symmetric(menu_icons::kPlay, [](int x, int y) { return std::pair{x, last - y}; }));
+    KTM_EXPECT_TRUE(symmetric(menu_icons::kViewMode, [](int x, int y) { return std::pair{last - y, x}; }));
+}
+
 void test_chart_timing() {
     auto st = std::make_shared<UiAppState>();
     ChartInspectState chart;
@@ -198,6 +238,7 @@ int main() {
     ktm::test::run_test("MonitorInstance", test_monitor_instance);
     ktm::test::run_test("MonitorMissingIdentity", test_monitor_missing_identity);
     ktm::test::run_test("MonitorMenuIdentity", test_monitor_menu_identity);
+    ktm::test::run_test("MenuIconSymmetry", test_menu_icon_symmetry);
     ktm::test::run_test("ChartTiming", test_chart_timing);
     return ktm::test::summarize_tests();
 }

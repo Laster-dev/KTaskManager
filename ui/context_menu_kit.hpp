@@ -71,7 +71,8 @@ inline constexpr const char* kPause =
 
 // Play / Resume / Start / Enable
 inline constexpr const char* kPlay =
-    "M7.5 4.9a1.25 1.25 0 0 1 1.88-1.08l10.2 6.1a1.25 1.25 0 0 1 0 2.16l-10.2 6.1A1.25 1.25 0 0 1 7.5 17.1V4.9Zm1.5.44v11.32L18.47 11 9 5.34Z";
+    "M7.5 5.9a1.25 1.25 0 0 1 1.88-1.08l10.2 6.1a1.25 1.25 0 0 1 0 2.16l-10.2 6.1A1.25 1.25 0 0 1 7.5 18.1Z"
+    "M9 6.34v11.32L18.47 12Z";
 
 // Stop (square)
 inline constexpr const char* kStop =
@@ -87,7 +88,11 @@ inline constexpr const char* kCopy =
 
 // Disconnect / Unlink
 inline constexpr const char* kDisconnect =
-    "M15.78 4.22a4.5 4.5 0 0 1 0 6.36l-2.12 2.12a.75.75 0 1 1-1.06-1.06l2.12-2.12a3 3 0 1 0-4.24-4.24L8.36 7.4a.75.75 0 1 1-1.06-1.06l2.12-2.12a4.5 4.5 0 0 1 6.36 0Zm-4.38 8.42a.75.75 0 0 1 0 1.06l-2.12 2.12a3 3 0 1 0 4.24 4.24l2.12-2.12a.75.75 0 1 1 1.06 1.06l-2.12 2.12a4.5 4.5 0 1 1-6.36-6.36l2.12-2.12a.75.75 0 0 1 1.06 0ZM4.22 4.22a.75.75 0 0 1 1.06 0l14.5 14.5a.75.75 0 1 1-1.06 1.06l-14.5-14.5a.75.75 0 0 1 0-1.06Z";
+    "M13.068 4.568a4.5 4.5 0 0 1 6.364 6.364l-2.121 2.121a.75.75 0 0 1-1.061-1.061l2.121-2.121"
+    "a3 3 0 0 0-4.242-4.242l-2.121 2.121a.75.75 0 0 1-1.061-1.061Z"
+    "M10.932 19.432a4.5 4.5 0 0 1-6.364-6.364l2.121-2.121a.75.75 0 0 1 1.061 1.061l-2.121 2.121"
+    "a3 3 0 0 0 4.242 4.242l2.121-2.121a.75.75 0 0 1 1.061 1.061Z"
+    "M4.22 4.22a.75.75 0 0 1 1.06 0l14.5 14.5a.75.75 0 1 1-1.06 1.06l-14.5-14.5a.75.75 0 0 1 0-1.06Z";
 
 // Sign out / Logoff
 inline constexpr const char* kSignOut =
@@ -111,7 +116,9 @@ inline constexpr const char* kDump =
 
 // Wait chain / Link
 inline constexpr const char* kWaitChain =
-    "M9.75 7.5a4.5 4.5 0 0 0 0 9h2a.75.75 0 0 0 0-1.5h-2a3 3 0 1 1 0-6h2a.75.75 0 0 0 0-1.5h-2Zm4.5 0a.75.75 0 0 0 0 1.5h2a3 3 0 1 1 0 6h-2a.75.75 0 0 0 0 1.5h2a4.5 4.5 0 1 0 0-9h-2Zm-5.5 4.5a.75.75 0 0 1 .75-.75h5a.75.75 0 0 1 0 1.5h-5a.75.75 0 0 1-.75-.75Z";
+    "M8.75 7.5a4.5 4.5 0 0 0 0 9h2a.75.75 0 0 0 0-1.5h-2a3 3 0 1 1 0-6h2a.75.75 0 0 0 0-1.5Z"
+    "M13.25 7.5a.75.75 0 0 0 0 1.5h2a3 3 0 1 1 0 6h-2a.75.75 0 0 0 0 1.5h2a4.5 4.5 0 1 0 0-9Z"
+    "M8.75 12a.75.75 0 0 1 .75-.75h5a.75.75 0 0 1 0 1.5h-5a.75.75 0 0 1-.75-.75Z";
 
 // Priority / Gauge / Sliders
 inline constexpr const char* kPriority =
@@ -146,7 +153,10 @@ inline constexpr const char* kColumns =
 
 // View mode / Layout
 inline constexpr const char* kViewMode =
-    "M4.5 4.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1ZM5 6v5h5V6H5Zm8.5-1.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1ZM14 6v5h5V6h-5ZM4.5 13.5h6a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1ZM5 15v4h5v-4H5Zm8.5-1.5h6a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1ZM14 15v4h5v-4h-5Z";
+    "M4 3h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1ZM4.5 4.5v5h5v-5Z"
+    "M14 3h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1ZM14.5 4.5v5h5v-5Z"
+    "M4 13h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1ZM4.5 14.5v5h5v-5Z"
+    "M14 13h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1ZM14.5 14.5v5h5v-5Z";
 
 // Grouped by app (Apps list / stacked app groups)
 inline constexpr const char* kViewGrouped =
