@@ -529,10 +529,12 @@ int main(int argc, char** argv) {
     auto tray = std::make_shared<ktm::win32_tray::SystemTrayIcon>();
     state->tray_icon = tray.get();
     auto on_perf_page = std::make_shared<std::atomic<bool>>(false);
+    auto skip_next_period_dt = std::make_shared<bool>(false);
     auto pending_snap_mtx = std::make_shared<std::mutex>();
     auto pending_snap_slot = std::make_shared<ktm::SnapshotPtr>();
     auto snap_dispatch_pending = std::make_shared<std::atomic<bool>>(false);
     uint64_t sub_token = state->engine.subscribe([weak_state = state->weak_from_this(), tray,
+                                                  skip_next_period_dt,
                                                   pending_snap_mtx, pending_snap_slot, snap_dispatch_pending](const ktm::SnapshotPtr& snap) {
         auto state = weak_state.lock();
         if (!state) return;
@@ -543,7 +545,7 @@ int main(int argc, char** argv) {
         if (snap_dispatch_pending->exchange(true, std::memory_order_acq_rel)) {
             return;
         }
-        if (!state->post_to_ui([state, tray, pending_snap_mtx, pending_snap_slot, snap_dispatch_pending]() {
+        if (!state->post_to_ui([state, tray, skip_next_period_dt, pending_snap_mtx, pending_snap_slot, snap_dispatch_pending]() {
             ktm::SnapshotPtr snap;
             {
                 std::lock_guard<std::mutex> lk(*pending_snap_mtx);
@@ -554,10 +556,16 @@ int main(int argc, char** argv) {
             if (!state->in_tray_background) {
                 state->snapshot = snap;
                 const auto now = std::chrono::steady_clock::now();
-                // 实测本次间隔，滑入时长就取它：滑到 0 的同时下一帧到达，曲线匀速不停顿。
+                // 实测本次间隔，滑入时长取平滑周期；忽略切页/事件提前唤醒产生的短 dt，
+                // 防止 last_sample_period 被拉低到 0.5*interval 导致滑完后卡半秒等下一次采样。
+                const int sp = state->update_speed_idx.get();
+                const float nominal = (sp == 0) ? 0.5f : ((sp == 2) ? 2.0f : 1.0f);
                 const float dt = std::chrono::duration<float>(now - state->last_sample_time).count();
-                if (dt > 0.05f && dt < 5.0f) {
-                    state->last_sample_period = dt;
+                if (*skip_next_period_dt) {
+                    *skip_next_period_dt = false;
+                    state->last_sample_period = nominal;
+                } else if (dt >= nominal * 0.85f && dt <= nominal * 2.0f) {
+                    state->last_sample_period = state->last_sample_period * 0.7f + dt * 0.3f;
                 }
                 state->last_sample_time = now;
                 // 新样本到达的这一帧就用位移 1（新样本在右边界外），画面与上一帧完全一致，
@@ -717,11 +725,23 @@ int main(int argc, char** argv) {
     });
 
     // Handle tab switches cleanly (action items use NavigationViewItem::selects_on_invoked(false) + on_click)
-    state->nav_selected.subscribe([state, on_perf_page](const std::string& page_id) {
+    state->nav_selected.subscribe([state, on_perf_page, skip_next_period_dt](const std::string& page_id) {
         ktm::ui::clear_chart_inspect(*state);
         // 页面切换会替换 backbuffer 内容，作废所有图表的增量搬移跟踪，
         // 避免切回性能页时误用旧页面像素造成波形断裂/残影。
         ktm::ui::chart_scroll_tracks_clear();
+        if (is_chart_page(page_id)) {
+            if (!ktui::MotionSettings::animations_enabled() || state->update_speed_idx.get() == 3) {
+                state->chart_scroll_phase.set(0.0f);
+            } else {
+                const int sp = state->update_speed_idx.get();
+                const float interval = (sp == 0) ? 0.5f : ((sp == 2) ? 2.0f : 1.0f);
+                const float slide = std::clamp(state->last_sample_period, interval * 0.5f, interval * 2.0f);
+                const float elapsed = std::chrono::duration<float>(
+                    std::chrono::steady_clock::now() - state->last_sample_time).count();
+                state->chart_scroll_phase.set(1.0f - std::clamp(elapsed / slide, 0.0f, 1.0f));
+            }
+        }
         state->last_real_nav_id = page_id;
         on_perf_page->store(!state->in_tray_background && is_chart_page(page_id), std::memory_order_relaxed);
         ktm::ui::release_inactive_page_caches(*state, page_id);

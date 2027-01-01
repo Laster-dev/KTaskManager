@@ -495,8 +495,20 @@ UpdateSpeed TaskManagerEngine::update_speed() const noexcept {
 }
 
 void TaskManagerEngine::set_active_mask(SampleMask mask) noexcept {
-    uint32_t next = static_cast<uint32_t>(mask);
-    if (impl_->active_mask.exchange(next, std::memory_order_relaxed) != next) {
+    const uint32_t next = static_cast<uint32_t>(mask);
+    const uint32_t prev = impl_->active_mask.exchange(next, std::memory_order_relaxed);
+    if (prev == next) return;
+    // Only wake early when leaving tray idle (prev == 0) or activating an on-demand subsystem.
+    // Performance & Processes are already sampled on every periodic tick, so switching between
+    // them must NOT interrupt the steady sampling cadence (which causes chart jump/stall).
+    constexpr uint32_t kOnDemandMask =
+        static_cast<uint32_t>(SampleMask::AppHistory) |
+        static_cast<uint32_t>(SampleMask::Startup) |
+        static_cast<uint32_t>(SampleMask::Users) |
+        static_cast<uint32_t>(SampleMask::Services) |
+        static_cast<uint32_t>(SampleMask::Connections);
+    const uint32_t newly_enabled_on_demand = (next & ~prev) & kOnDemandMask;
+    if (prev == 0 || newly_enabled_on_demand != 0) {
         impl_->notify_wake();
     }
 }
