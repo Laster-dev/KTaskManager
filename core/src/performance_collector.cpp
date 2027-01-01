@@ -717,6 +717,7 @@ void query_smbios_memory_info(MemoryPerformance& mem) {
     uint32_t slots_used = 0;
     uint32_t max_speed = 0;
     uint8_t form_factor_code = 0;
+    uint8_t mem_type_code = 0;
 
     while (pos + 4 <= size) {
         uint8_t type = raw[pos];
@@ -730,6 +731,9 @@ void query_smbios_memory_info(MemoryPerformance& mem) {
                 ++slots_used;
                 if (form_factor_code == 0) {
                     form_factor_code = raw[pos + 0x0E];
+                }
+                if (mem_type_code == 0 && raw[pos + 0x12] > 0x02) {
+                    mem_type_code = raw[pos + 0x12];
                 }
                 uint16_t speed = static_cast<uint16_t>(raw[pos + 0x15] | (raw[pos + 0x16] << 8));
                 if (speed > max_speed && speed < 65535) {
@@ -758,6 +762,21 @@ void query_smbios_memory_info(MemoryPerformance& mem) {
         case 0x0D: mem.form_factor = "SODIMM"; break;
         case 0x0B: mem.form_factor = "RIMM"; break;
         default: mem.form_factor = "Unknown"; break;
+    }
+    switch (mem_type_code) {
+        case 0x12: mem.memory_type = "DDR"; break;
+        case 0x13: mem.memory_type = "DDR2"; break;
+        case 0x14: mem.memory_type = "DDR2 FB-DIMM"; break;
+        case 0x18: mem.memory_type = "DDR3"; break;
+        case 0x1A: mem.memory_type = "DDR4"; break;
+        case 0x1B: mem.memory_type = "LPDDR"; break;
+        case 0x1C: mem.memory_type = "LPDDR2"; break;
+        case 0x1D: mem.memory_type = "LPDDR3"; break;
+        case 0x1E: mem.memory_type = "LPDDR4"; break;
+        case 0x22: mem.memory_type = "DDR5"; break;
+        case 0x23: mem.memory_type = "LPDDR5"; break;
+        case 0x24: mem.memory_type = "LPDDR5X"; break;
+        default:   mem.memory_type.clear(); break;
     }
 }
 
@@ -1455,6 +1474,20 @@ struct PerformanceCollector::Impl {
     bool hw_started = false;
     std::thread hw_init_thread;
 
+    // Dedicated background thread for slow blocking IOCTLs (disk hotplug, disk temp, Bluetooth)
+    // so the main sampling loop never stalls for 1-3s on sleeping HDDs / USB bridges / BT stacks.
+    std::atomic<bool> slow_stop{false};
+    std::mutex slow_wait_mutex;
+    std::condition_variable slow_wait_cv;
+    std::thread slow_thread;
+    std::mutex slow_result_mutex;
+    std::vector<uint32_t> slow_tracked_disks;
+    std::vector<uint32_t> async_present_disks;
+    bool async_present_disks_valid = false;
+    std::unordered_map<uint32_t, double> async_disk_temps;
+    BluetoothPerformance async_bt_state;
+    bool async_bt_valid = false;
+
     Impl() {
         cpu_state.name = query_cpu_brand_string();
         query_cpu_topology(cpu_state);
@@ -1497,12 +1530,63 @@ struct PerformanceCollector::Impl {
             if (t_gpus.joinable()) t_gpus.join();
 
             {
+                std::lock_guard<std::mutex> sm(slow_result_mutex);
+                slow_tracked_disks.clear();
+                for (const auto& [idx, cd] : disk_states) slow_tracked_disks.push_back(idx);
+            }
+            start_slow_sensor_thread();
+
+            {
                 std::lock_guard<std::mutex> done_lk(hw_mutex);
                 hw_ready.store(true, std::memory_order_release);
             }
             hw_cv.notify_all();
             if (cb) {
                 cb();
+            }
+        });
+    }
+
+    void start_slow_sensor_thread() {
+        if (slow_thread.joinable()) return;
+        slow_stop.store(false, std::memory_order_release);
+        slow_thread = std::thread([this]() {
+            while (!slow_stop.load(std::memory_order_acquire)) {
+                // 1. Disk hotplug enumeration (SetupDi + IOCTL)
+                auto present = enumerate_present_disk_indices();
+
+                // 2. Disk temperatures (IOCTL_STORAGE_QUERY_PROPERTY)
+                std::vector<uint32_t> disks_to_poll;
+                {
+                    std::lock_guard<std::mutex> lk(slow_result_mutex);
+                    disks_to_poll = slow_tracked_disks;
+                }
+                std::unordered_map<uint32_t, double> temps;
+                for (uint32_t idx : disks_to_poll) {
+                    if (slow_stop.load(std::memory_order_acquire)) break;
+                    double tc = query_disk_temperature_c(idx);
+                    if (tc >= 0.0) temps[idx] = tc;
+                }
+
+                // 3. Bluetooth radio & device enumeration
+                BluetoothPerformance bt_snap;
+                if (!slow_stop.load(std::memory_order_acquire)) {
+                    probe_bluetooth_snapshot(bt_snap);
+                }
+
+                if (!slow_stop.load(std::memory_order_acquire)) {
+                    std::lock_guard<std::mutex> lk(slow_result_mutex);
+                    async_present_disks = std::move(present);
+                    async_present_disks_valid = true;
+                    async_disk_temps = std::move(temps);
+                    async_bt_state = std::move(bt_snap);
+                    async_bt_valid = true;
+                }
+
+                std::unique_lock<std::mutex> wlk(slow_wait_mutex);
+                slow_wait_cv.wait_for(wlk, std::chrono::seconds(5), [this]() {
+                    return slow_stop.load(std::memory_order_acquire);
+                });
             }
         });
     }
@@ -1517,8 +1601,15 @@ struct PerformanceCollector::Impl {
     }
 
     ~Impl() {
+        slow_stop.store(true, std::memory_order_release);
+        slow_wait_cv.notify_all();
         if (hw_init_thread.joinable()) {
             hw_init_thread.join();
+        }
+        slow_stop.store(true, std::memory_order_release);
+        slow_wait_cv.notify_all();
+        if (slow_thread.joinable()) {
+            slow_thread.join();
         }
         for (auto& g : gpu_adapters) {
             if (g.h_adapter != 0 && d3dkmt.close_adapter) {
@@ -1594,9 +1685,14 @@ struct PerformanceCollector::Impl {
     }
 
     // U 盘等外接存储热插拔：仅在物理磁盘编号集合变化时才重算盘符/友好名并增量增删
-    void refresh_disk_hotplug() {
+    void apply_async_disk_hotplug() {
         if (!hw_ready.load(std::memory_order_acquire)) return;
-        const auto present_vec = enumerate_present_disk_indices();
+        std::vector<uint32_t> present_vec;
+        {
+            std::lock_guard<std::mutex> lk(slow_result_mutex);
+            if (!async_present_disks_valid) return;
+            present_vec = async_present_disks;
+        }
         const std::set<uint32_t> present(present_vec.begin(), present_vec.end());
         std::set<uint32_t> cached;
         for (const auto& [idx, cd] : disk_states) cached.insert(idx);
@@ -1620,6 +1716,11 @@ struct PerformanceCollector::Impl {
             auto cd = probe_disk(disk_idx, h, letters_map, friendly_names);
             ::CloseHandle(h);
             if (cd) disk_states.emplace(disk_idx, std::move(*cd));
+        }
+        {
+            std::lock_guard<std::mutex> lk(slow_result_mutex);
+            slow_tracked_disks.clear();
+            for (const auto& [idx, cd] : disk_states) slow_tracked_disks.push_back(idx);
         }
     }
 
@@ -2016,9 +2117,11 @@ struct PerformanceCollector::Impl {
         std::unordered_map<uint32_t, ProcessGpuUsage>& out_gpu_by_pid,
         const std::vector<uint32_t>* known_pids = nullptr) {
         out_gpu_by_pid.clear();
-        const bool poll_slow = (++slow_sensor_tick % 4 == 0);
-        if (poll_slow) {
-            refresh_disk_hotplug();
+        apply_async_disk_hotplug();
+        std::unordered_map<uint32_t, double> cached_temps;
+        {
+            std::lock_guard<std::mutex> lk(slow_result_mutex);
+            cached_temps = async_disk_temps;
         }
 
         // ---- Disks (Zero-PDH IOCTL_DISK_PERFORMANCE, < 0.3ms!) ----
@@ -2058,9 +2161,8 @@ struct PerformanceCollector::Impl {
             d.throughput_history.push(static_cast<float>((d.read_bytes_per_sec + d.write_bytes_per_sec) / 1024.0));
             d.read_kbps_history.push(static_cast<float>(d.read_bytes_per_sec / 1024.0));
             d.write_kbps_history.push(static_cast<float>(d.write_bytes_per_sec / 1024.0));
-            if (poll_slow) {
-                double tc = query_disk_temperature_c(idx);
-                if (tc >= 0.0) d.temperature_c = tc;
+            if (auto tit = cached_temps.find(idx); tit != cached_temps.end() && tit->second >= 0.0) {
+                d.temperature_c = tit->second;
             }
         }
 
@@ -2555,19 +2657,31 @@ struct PerformanceCollector::Impl {
         ::FreeMibTable(table);
     }
 
-    void sample_bluetooth(bool force_refresh = false) {
-        const uint64_t now_ms = win::now_monotonic_ms();
-        if (!force_refresh && last_bt_sample_ms != 0 && (now_ms - last_bt_sample_ms) < 4000) {
-            if (bt_state.present) {
-                bt_state.connected_history.push(static_cast<float>(bt_state.connected_count));
+    void sample_bluetooth(bool /*force_refresh*/ = false) {
+        {
+            std::lock_guard<std::mutex> lk(slow_result_mutex);
+            if (async_bt_valid) {
+                bt_state.present = async_bt_state.present;
+                bt_state.radio_on = async_bt_state.radio_on;
+                bt_state.connectable = async_bt_state.connectable;
+                bt_state.discoverable = async_bt_state.discoverable;
+                bt_state.radio_name = async_bt_state.radio_name;
+                bt_state.radio_address = async_bt_state.radio_address;
+                bt_state.manufacturer = async_bt_state.manufacturer;
+                bt_state.devices = async_bt_state.devices;
+                bt_state.connected_count = async_bt_state.connected_count;
+                bt_state.paired_count = async_bt_state.paired_count;
             }
-            return;
         }
-        last_bt_sample_ms = now_ms;
+        if (bt_state.present) {
+            bt_state.connected_history.push(static_cast<float>(bt_state.connected_count));
+        }
+    }
 
+    void probe_bluetooth_snapshot(BluetoothPerformance& out_bt) {
         bt_api.init();
         if (!bt_api.ready()) {
-            bt_state.present = false;
+            out_bt.present = false;
             return;
         }
 
@@ -2576,25 +2690,25 @@ struct PerformanceCollector::Impl {
         HANDLE h_radio = nullptr;
         HBLUETOOTH_RADIO_FIND h_find = bt_api.find_first_radio(&rparams, &h_radio);
         if (!h_find || !h_radio) {
-            bt_state.present = false;
-            bt_state.radio_on = false;
-            bt_state.devices.clear();
-            bt_state.connected_count = 0;
-            bt_state.paired_count = 0;
+            out_bt.present = false;
+            out_bt.radio_on = false;
+            out_bt.devices.clear();
+            out_bt.connected_count = 0;
+            out_bt.paired_count = 0;
             return;
         }
 
-        bt_state.present = true;
-        bt_state.radio_on = true;
-        bt_state.connectable = bt_api.is_connectable ? (bt_api.is_connectable(h_radio) != FALSE) : false;
-        bt_state.discoverable = bt_api.is_discoverable ? (bt_api.is_discoverable(h_radio) != FALSE) : false;
+        out_bt.present = true;
+        out_bt.radio_on = true;
+        out_bt.connectable = bt_api.is_connectable ? (bt_api.is_connectable(h_radio) != FALSE) : false;
+        out_bt.discoverable = bt_api.is_discoverable ? (bt_api.is_discoverable(h_radio) != FALSE) : false;
 
         BLUETOOTH_RADIO_INFO rinfo{};
         rinfo.dwSize = sizeof(rinfo);
         if (bt_api.get_radio_info(h_radio, &rinfo) == ERROR_SUCCESS) {
-            bt_state.radio_name = win::wide_to_utf8(rinfo.szName);
-            bt_state.radio_address = format_bt_address(rinfo.address);
-            bt_state.manufacturer = bt_manufacturer_name(rinfo.manufacturer);
+            out_bt.radio_name = win::wide_to_utf8(rinfo.szName);
+            out_bt.radio_address = format_bt_address(rinfo.address);
+            out_bt.manufacturer = bt_manufacturer_name(rinfo.manufacturer);
         }
 
         std::unordered_map<std::string, BtPnpExtra> pnp_map;
@@ -2655,14 +2769,14 @@ struct PerformanceCollector::Impl {
         ::CloseHandle(h_radio);
         bt_api.find_radio_close(h_find);
 
-        bt_state.devices.clear();
-        bt_state.devices.reserve(dev_map.size());
+        out_bt.devices.clear();
+        out_bt.devices.reserve(dev_map.size());
         uint32_t conn_cnt = 0;
         for (auto& [addr, d] : dev_map) {
             if (d.connected) ++conn_cnt;
-            bt_state.devices.push_back(std::move(d));
+            out_bt.devices.push_back(std::move(d));
         }
-        std::sort(bt_state.devices.begin(), bt_state.devices.end(),
+        std::sort(out_bt.devices.begin(), out_bt.devices.end(),
                   [](const BluetoothDeviceInfo& a, const BluetoothDeviceInfo& b) {
                       if (a.connected != b.connected) return a.connected > b.connected;
                       const bool ab = (a.battery_percent >= 0);
@@ -2670,9 +2784,8 @@ struct PerformanceCollector::Impl {
                       if (ab != bb) return ab > bb;
                       return a.name < b.name;
                   });
-        bt_state.connected_count = conn_cnt;
-        bt_state.paired_count = static_cast<uint32_t>(bt_state.devices.size());
-        bt_state.connected_history.push(static_cast<float>(conn_cnt));
+        out_bt.connected_count = conn_cnt;
+        out_bt.paired_count = static_cast<uint32_t>(out_bt.devices.size());
     }
 };
 

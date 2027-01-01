@@ -177,6 +177,7 @@ struct MemoryPerformance {
     uint32_t slots_used = 0;
     uint32_t slots_total = 0;
     std::string form_factor;
+    std::string memory_type; // e.g. "DDR4", "DDR5", "LPDDR5"
 
     double utilization_percent = 0.0;
     PerfHistory history;

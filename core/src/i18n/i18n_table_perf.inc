@@ -57,6 +57,7 @@
 {"Cached", {"已缓存", "已快取", "キャッシュ済み", "캐시됨", "En cache", "Zwischengespeichert", "En caché", "Кэшировано"}},
 {"Speed:", {"速度:", "速度：", "速度:", "속도:", "Vitesse :", "Geschwindigkeit:", "Velocidad:", "Скорость:"}},
 {"Slots used:", {"已使用插槽:", "已使用插槽：", "使用中のスロット:", "사용된 슬롯:", "Emplacements utilisés :", "Verwendete Steckplätze:", "Ranuras usadas:", "Использовано слотов:"}},
+{"Memory type:", {"内存类型:", "記憶體類型：", "メモリ タイプ:", "메모리 유형:", "Type de mémoire :", "Speichertyp:", "Tipo de memoria:", "Тип памяти:"}},
 {"Form factor:", {"外形规格:", "外形規格：", "フォーム ファクター:", "폼 팩터:", "Facteur de forme :", "Formfaktor:", "Factor de forma:", "Форм-фактор:"}},
 {"Hardware reserved:", {"为硬件保留:", "為硬體保留：", "ハードウェア予約済み:", "하드웨어 예약:", "Réservé au matériel :", "Hardware reserviert:", "Reservado para hardware:", "Зарезервировано аппаратно:"}},
 {"Non-paged pool:", {"非分页缓冲池:", "非分頁集區：", "非ページ プール:", "비페이징 풀:", "Pool non paginé :", "Nichtauslagerungspool:", "Grupo no paginado:", "Невыгружаемый пул:"}},
