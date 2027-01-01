@@ -66,6 +66,8 @@ inline constexpr FontWeightOption kFontWeightOptions[] = {
 inline constexpr int kFontWeightOptionCount =
     static_cast<int>(sizeof(kFontWeightOptions) / sizeof(kFontWeightOptions[0]));
 
+
+
 struct FrozenChartSeries {
     std::string label;
     std::vector<float> vals;
@@ -81,7 +83,7 @@ struct ChartInspectState {
     bool pinned = false;              // 点击固定；悬停预览在鼠标移出图表后自动关闭
     bool data_paused = false;         // 全局更新速度处于「已暂停」
     float sample_interval_sec = 1.0f; // Fallback for padded samples without timestamps.
-    RingBuffer<uint64_t, 60> sample_times_ms;
+    RingBuffer<uint64_t, ktm::kSampleTimesCapacity> sample_times_ms;
     std::string chart_id;
     float norm_x = 1.0f;
     float frozen_phase = 0.0f;
@@ -95,7 +97,7 @@ struct ChartInspectState {
 
 struct MonitoredProcessState {
     uint32_t pid = 0;
-    RingBuffer<uint64_t, 60> sample_times_ms;
+    RingBuffer<uint64_t, ktm::kSampleTimesCapacity> sample_times_ms;
     std::string page_id;       // e.g. "mon:1234"
     std::string display_name;  // 程序名称
     std::string image_path;
@@ -337,6 +339,8 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::vector<std::string> gpu_slot_engines;
     ktui::State<uint64_t> gpu_slots_rev{0};
     ktui::State<float> chart_scroll_phase{0.0f};
+    ktui::State<int> chart_time_span_sec{30}; // 性能页曲线时间跨度（秒），默认 30s，最大 15min
+    ktui::State<int> monitor_time_span_sec{30}; // 监控进程页曲线时间跨度（秒），默认 30s，最大 30min
     ChartInspectState chart_inspect;
     ktui::State<uint64_t> chart_inspect_rev{0};
     std::chrono::steady_clock::time_point last_chart_pointer_ts{};
@@ -568,6 +572,36 @@ ktui::MenuFlyoutItem make_proc_dump_item(uint32_t pid, const std::string& pname,
 void clear_chart_inspect(UiAppState& state);
 int chart_seconds_at(const ChartInspectState& inspect, float norm_x);
 void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect);
+
+// 性能曲线时间跨度（右键菜单选项）
+struct TimeSpanOption {
+    int seconds;
+    const char* label;
+};
+inline constexpr TimeSpanOption kTimeSpanOptions[] = {
+    {15, "15 seconds"},
+    {30, "30 seconds"},
+    {60, "1 minute"},
+    {180, "3 minutes"},
+    {300, "5 minutes"},
+    {900, "15 minutes"},
+    {1800, "30 minutes"},
+    {3600, "1 hour"},
+};
+inline constexpr int kTimeSpanOptionCount =
+    static_cast<int>(sizeof(kTimeSpanOptions) / sizeof(kTimeSpanOptions[0]));
+
+// 监控进程页历史容量：覆盖 30 分钟 @ 最快采样（High 0.5s = 3600 点）
+inline constexpr size_t kMonitorHistoryCapacity = 3600;
+
+// 按时间跨度与采样周期计算应显示的采样点数（同一张图所有序列共用）
+size_t history_window_points_for_span(const UiAppState& state, int span_sec, size_t max_points);
+size_t history_window_points(const UiAppState& state);
+size_t monitor_history_window_points(const UiAppState& state);
+// 取最新 n 个采样点并左侧补零到 n 个（数值净化与原 pad_history_60 一致）
+std::vector<float> history_window(const std::vector<float>& src, size_t n);
+std::string time_span_label(int seconds);
+ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state, ktui::State<int>& target, int max_seconds);
 int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago);
 ktui::WidgetPtr make_time_axis_row(UiAppState& state, std::string chart_id,
                                    std::shared_ptr<MonitoredProcessState> monitor = {});

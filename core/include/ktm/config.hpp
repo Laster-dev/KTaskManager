@@ -46,6 +46,8 @@ struct AppConfig {
     bool highlight_unsigned_processes = true;
     int gpu_view_mode = 0;
     std::string gpu_focus_engine = "3D";
+    int perf_time_span_sec = 30; // 性能曲线时间跨度（秒），默认 30s
+    int monitor_time_span_sec = 30; // 监控进程曲线时间跨度（秒），默认 30s
     std::vector<uint32_t> perf_colors; // 性能曲线自定义颜色（RGB，最多 8 项；空表示默认色）
     std::string perf_selected = "cpu";
     std::vector<std::string> perf_sidebar_order;

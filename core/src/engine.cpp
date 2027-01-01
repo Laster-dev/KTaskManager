@@ -43,7 +43,7 @@ struct TaskManagerEngine::Impl {
     bool notifying = false;
     uint64_t sequence_id = 0;
     uint64_t last_sample_ms = 0;
-    RingBuffer<uint64_t, 60> sample_times_ms;
+    RingBuffer<uint64_t, kSampleTimesCapacity> sample_times_ms;
     bool elevated = false;
 
     // Cached slower-changing tabs to minimize per-tick latency
