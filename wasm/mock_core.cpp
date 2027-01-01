@@ -270,13 +270,13 @@ struct MockWorld {
         add_proc(4, 0, "System", "NT Kernel & System", "Microsoft Corporation", "C:\\Windows\\System32\\ntoskrnl.exe", "", ProcessCategory::Windows, true, false, 0.5, 112.0, "", 0.0, false);
 
         services = {
-            {"EventLog", "Windows Event Log", "Windows Event Log", "LocalServiceNetworkRestricted", 784, ServiceState::Running, 0},
-            {"Dhcp", "DHCP Client", "DHCP Client", "LocalServiceNetworkRestricted", 784, ServiceState::Running, 0},
-            {"Dnscache", "DNS Client", "DNS Client", "NetworkService", 784, ServiceState::Running, 0},
-            {"WinDefend", "Microsoft Defender", "Microsoft Defender Antivirus Service", "WinDefend", 3212, ServiceState::Running, 0},
-            {"WslService", "WSL Service", "Windows Subsystem for Linux Service", "", 4420, ServiceState::Running, 0},
-            {"Spooler", "Print Spooler", "Print Spooler", "", 0, ServiceState::Stopped, 0},
-            {"wuauserv", "Windows Update", "Windows Update", "netsvcs", 0, ServiceState::Stopped, 0}
+            {"EventLog", "Windows Event Log", "Windows Event Log", "LocalServiceNetworkRestricted", 784, ServiceState::Running, ServiceStartupType::Automatic, 0},
+            {"Dhcp", "DHCP Client", "DHCP Client", "LocalServiceNetworkRestricted", 784, ServiceState::Running, ServiceStartupType::Automatic, 0},
+            {"Dnscache", "DNS Client", "DNS Client", "NetworkService", 784, ServiceState::Running, ServiceStartupType::Automatic, 0},
+            {"WinDefend", "Microsoft Defender", "Microsoft Defender Antivirus Service", "WinDefend", 3212, ServiceState::Running, ServiceStartupType::Automatic, 0},
+            {"WslService", "WSL Service", "Windows Subsystem for Linux Service", "", 4420, ServiceState::Running, ServiceStartupType::Manual, 0},
+            {"Spooler", "Print Spooler", "Print Spooler", "", 0, ServiceState::Stopped, ServiceStartupType::Manual, 0},
+            {"wuauserv", "Windows Update", "Windows Update", "netsvcs", 0, ServiceState::Stopped, ServiceStartupType::Manual, 0}
         };
 
         startups = {
@@ -342,6 +342,7 @@ struct MockWorld {
         perf.memory.slots_used = 2;
         perf.memory.slots_total = 4;
         perf.memory.form_factor = "DIMM";
+        perf.memory.memory_type = "DDR5";
 
         DiskPerformance d0{};
         d0.index = 0;
@@ -953,6 +954,7 @@ void TaskManagerEngine::reset_app_history() {
 void TaskManagerEngine::set_app_history_reset_time_ft(uint64_t ft) { world().app_history_reset_ft = ft; }
 uint64_t TaskManagerEngine::app_history_reset_time_ft() const noexcept { return world().app_history_reset_ft; }
 void TaskManagerEngine::invalidate_startup_cache() {}
+void TaskManagerEngine::set_affinity_rules(std::unordered_map<std::string, uint64_t>) {}
 
 // ==================== Controllers (Interactive Simulation) ====================
 Status ProcessController::terminate_process(uint32_t pid) {
@@ -1041,7 +1043,10 @@ Status ServiceController::stop_service(const std::string& name, uint32_t) {
     return Status::success();
 }
 Status ServiceController::restart_service(const std::string& name, uint32_t) { return start_service(name, 0); }
-Status ServiceController::set_startup_type(const std::string&, ServiceStartupType) { return Status::success(); }
+Status ServiceController::set_startup_type(const std::string& name, ServiceStartupType type) {
+    for (auto& s : world().services) if (s.name == name) s.startup_type = type;
+    return Status::success();
+}
 
 Status StartupController::set_startup_enabled(const StartupAppInfo& item, bool enable) {
     for (auto& s : world().startups) if (s.id == item.id) s.enabled = enable;

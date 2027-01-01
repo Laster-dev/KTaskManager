@@ -31,6 +31,7 @@ if (EMSCRIPTEN)
 
     add_executable(KTaskManagerWasm
         wasm/mock_core.cpp
+        core/src/proxy_topology.cpp
         core/src/query.cpp
         core/src/i18n.cpp
         ui/ui_state.cpp
