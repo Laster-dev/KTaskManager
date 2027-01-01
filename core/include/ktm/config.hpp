@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ktm {
@@ -40,10 +41,12 @@ struct AppConfig {
     int font_weight_idx = 1;      // 0=Light, 1=Regular, 2=Bold
 
     int proc_view_mode = 0;       // 0=grouped, 1=flat
+    bool hide_system_processes = false; // 隐藏 Windows 系统进程视图
     bool cpu_show_logical_cores = false;
     bool cpu_show_kernel_times = false;
     bool show_virtual_network_adapters = true;
     bool highlight_unsigned_processes = true;
+    std::unordered_map<std::string, uint64_t> affinity_rules; // 持久化 CPU 相关性规则 (lower_proc_name -> mask)
     int gpu_view_mode = 0;
     std::string gpu_focus_engine = "3D";
     int perf_time_span_sec = 60; // 性能曲线时间跨度（秒），默认 60s

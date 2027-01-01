@@ -53,13 +53,6 @@ public:
     static Status show_file_properties(const std::string& path);
 };
 
-enum class ServiceStartupType : uint8_t {
-    Automatic = 0,
-    AutomaticDelayed,
-    Manual,
-    Disabled
-};
-
 class ServiceController {
 public:
     static Status start_service(const std::string& service_name, uint32_t timeout_ms = 10000);

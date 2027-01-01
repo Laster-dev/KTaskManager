@@ -299,6 +299,11 @@ std::vector<const ServiceInfo*> SnapshotQuery::query_services(
                             ? -1
                             : ((static_cast<int>(a->state) > static_cast<int>(b->state)) ? 1 : 0);
                 break;
+            case ServiceSortColumn::StartupType:
+                order = (static_cast<int>(a->startup_type) < static_cast<int>(b->startup_type))
+                            ? -1
+                            : ((static_cast<int>(a->startup_type) > static_cast<int>(b->startup_type)) ? 1 : 0);
+                break;
             case ServiceSortColumn::Group: {
                 order = win::compare_strings_native(a->group, b->group);
                 break;

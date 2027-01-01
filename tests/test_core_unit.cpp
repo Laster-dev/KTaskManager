@@ -7,6 +7,7 @@
 #include "ktm/models.hpp"
 #include "ktm/performance_collector.hpp"
 #include "ktm/process_collector.hpp"
+#include "ktm/proxy_topology.hpp"
 #include "ktm/query.hpp"
 #include "ktm/signature_cache.hpp"
 #include "ktm/types.hpp"
@@ -623,6 +624,9 @@ static void test_app_config_roundtrip() {
     in.update_proxy_url = "http://127.0.0.1:7890";
     in.skipped_update_version = "v0.9.0";
     in.proc_view_mode = 1;
+    in.hide_system_processes = true;
+    in.affinity_rules["game.exe"] = 0x0FULL;
+    in.affinity_rules["encoder.exe"] = 0xF0ULL;
     in.cpu_show_logical_cores = true;
     in.cpu_show_kernel_times = false;
     in.show_virtual_network_adapters = false;
@@ -659,6 +663,10 @@ static void test_app_config_roundtrip() {
     KTM_EXPECT_EQ(out.update_proxy_url, in.update_proxy_url);
     KTM_EXPECT_EQ(out.skipped_update_version, in.skipped_update_version);
     KTM_EXPECT_EQ(out.proc_view_mode, in.proc_view_mode);
+    KTM_EXPECT_EQ(out.hide_system_processes, in.hide_system_processes);
+    KTM_EXPECT_EQ(out.affinity_rules.size(), 2u);
+    KTM_EXPECT_EQ(out.affinity_rules["game.exe"], 0x0FULL);
+    KTM_EXPECT_EQ(out.affinity_rules["encoder.exe"], 0xF0ULL);
     KTM_EXPECT_EQ(out.cpu_show_logical_cores, in.cpu_show_logical_cores);
     KTM_EXPECT_EQ(out.cpu_show_kernel_times, in.cpu_show_kernel_times);
     KTM_EXPECT_EQ(out.show_virtual_network_adapters, in.show_virtual_network_adapters);
@@ -1106,9 +1114,93 @@ static void test_count_validation() {
     KTM_EXPECT_EQ(parsed, 15u);
 }
 
+static void test_service_startup_type_sort() {
+    SystemSnapshot snap;
+    ServiceInfo s1; s1.name = "svc_manual"; s1.startup_type = ServiceStartupType::Manual;
+    ServiceInfo s2; s2.name = "svc_auto"; s2.startup_type = ServiceStartupType::Automatic;
+    ServiceInfo s3; s3.name = "svc_disabled"; s3.startup_type = ServiceStartupType::Disabled;
+    ServiceInfo s4; s4.name = "svc_delayed"; s4.startup_type = ServiceStartupType::AutomaticDelayed;
+    snap.services = {s1, s2, s3, s4};
+
+    auto asc = SnapshotQuery::query_services(snap, ServiceSortColumn::StartupType, {"", false});
+    KTM_EXPECT_EQ(asc.size(), 4u);
+    KTM_EXPECT_EQ(asc[0]->name, std::string("svc_auto"));
+    KTM_EXPECT_EQ(asc[1]->name, std::string("svc_delayed"));
+    KTM_EXPECT_EQ(asc[2]->name, std::string("svc_manual"));
+    KTM_EXPECT_EQ(asc[3]->name, std::string("svc_disabled"));
+
+    auto desc = SnapshotQuery::query_services(snap, ServiceSortColumn::StartupType, {"", true});
+    KTM_EXPECT_EQ(desc[0]->name, std::string("svc_disabled"));
+    KTM_EXPECT_EQ(desc[3]->name, std::string("svc_auto"));
+}
+
+static void test_connection_classify_and_proxy_topology() {
+    auto mk = [](const char* proto, const char* laddr, uint16_t lport,
+                 const char* raddr, uint16_t rport, const char* state,
+                 uint32_t pid, const char* proc) {
+        NetworkConnectionInfo c;
+        c.protocol = proto;
+        c.local_addr = laddr;
+        c.local_port = lport;
+        c.remote_addr = raddr;
+        c.remote_port = rport;
+        c.state = state;
+        c.pid = pid;
+        c.process_name = proc;
+        return c;
+    };
+
+    const auto c_listen = mk("TCP", "127.0.0.1", 7890, "0.0.0.0", 0, "LISTEN", 200, "mihomo.exe");
+    const auto c_udp = mk("UDP", "0.0.0.0", 5353, "*", 0, "-", 100, "svchost.exe");
+    const auto c_loop = mk("TCP", "127.0.0.1", 51000, "127.0.0.1", 7890, "ESTABLISHED", 300, "chrome.exe");
+    const auto c_loop6 = mk("TCPv6", "::1", 51001, "::1", 7890, "ESTABLISHED", 300, "chrome.exe");
+    const auto c_chain_listen = mk("TCP", "127.0.0.1", 10808, "0.0.0.0", 0, "LISTEN", 250, "v2ray.exe");
+    const auto c_chain_hop = mk("TCP", "127.0.0.1", 52000, "127.0.0.1", 10808, "ESTABLISHED", 200, "mihomo.exe");
+    const auto c_out = mk("TCP", "192.168.1.10", 53000, "1.2.3.4", 443, "ESTABLISHED", 250, "v2ray.exe");
+
+    KTM_EXPECT_EQ(static_cast<int>(classify_connection(c_listen)), static_cast<int>(ConnectionDirection::Listening));
+    KTM_EXPECT_EQ(static_cast<int>(classify_connection(c_udp)), static_cast<int>(ConnectionDirection::Listening));
+    KTM_EXPECT_EQ(static_cast<int>(classify_connection(c_loop)), static_cast<int>(ConnectionDirection::Loopback));
+    KTM_EXPECT_EQ(static_cast<int>(classify_connection(c_loop6)), static_cast<int>(ConnectionDirection::Loopback));
+    KTM_EXPECT_EQ(static_cast<int>(classify_connection(c_out)), static_cast<int>(ConnectionDirection::Outbound));
+
+    auto parsed_ports = parse_local_proxy_ports("http=127.0.0.1:7890;https=[::1]:7891;socks=10.0.0.2:1080");
+    KTM_EXPECT_EQ(parsed_ports.size(), 2u);
+    KTM_EXPECT_EQ(parsed_ports[0], static_cast<uint16_t>(7890));
+    KTM_EXPECT_EQ(parsed_ports[1], static_cast<uint16_t>(7891));
+
+    SystemProxyInfo sp;
+    sp.enabled = true;
+    sp.raw_server = "127.0.0.1:7890";
+    sp.local_ports = {7890};
+
+    std::vector<NetworkConnectionInfo> conns{c_listen, c_udp, c_loop, c_loop6, c_chain_listen, c_chain_hop, c_out};
+    auto graph = build_proxy_topology(conns, sp);
+    KTM_EXPECT_EQ(graph.total_listening, 3u);
+    KTM_EXPECT_EQ(graph.total_loopback, 3u);
+    KTM_EXPECT_EQ(graph.total_outbound, 1u);
+    KTM_EXPECT_EQ(graph.clients.size(), 1u);
+    KTM_EXPECT_EQ(graph.clients[0].pid, 300u);
+    KTM_EXPECT_EQ(graph.clients[0].total_connections, 2u);
+    KTM_EXPECT_EQ(graph.proxies.size(), 2u);
+    KTM_EXPECT_TRUE(graph.proxies[0].is_system_proxy);
+    KTM_EXPECT_EQ(graph.proxies[0].pid, 200u);
+    KTM_EXPECT_EQ(graph.upstreams.size(), 1u);
+    KTM_EXPECT_EQ(graph.upstreams[0].endpoint, std::string("1.2.3.4:443"));
+    KTM_EXPECT_EQ(graph.edges.size(), 3u);
+
+    auto mermaid = export_proxy_topology_mermaid(graph);
+    KTM_EXPECT_TRUE(mermaid.find("flowchart LR") != std::string::npos);
+    KTM_EXPECT_TRUE(mermaid.find("chrome.exe") != std::string::npos);
+    KTM_EXPECT_TRUE(mermaid.find("mihomo.exe") != std::string::npos);
+    KTM_EXPECT_TRUE(mermaid.find("1.2.3.4:443") != std::string::npos);
+}
+
 int main() {
     ktm::test::run_test("HistoryPrecisionAndReuse", test_history_precision_and_reuse);
     ktm::test::run_test("CountValidation", test_count_validation);
+    ktm::test::run_test("ServiceStartupTypeSort", test_service_startup_type_sort);
+    ktm::test::run_test("ConnectionClassifyAndProxyTopology", test_connection_classify_and_proxy_topology);
     ktm::test::run_test("DiskBusLabelAndPerfColors", test_disk_bus_label_and_perf_colors);
     ktm::test::run_test("WslAgentArguments", test_wsl_agent_arguments);
     ktm::test::run_test("WslBusyDisconnect", test_wsl_busy_disconnect);

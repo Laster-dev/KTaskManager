@@ -449,6 +449,7 @@ struct ServiceInfo {
     std::string group; // svchost group if applicable
     uint32_t pid = 0;
     ServiceState state = ServiceState::Unknown;
+    ServiceStartupType startup_type = ServiceStartupType::Unknown;
     uint32_t service_type = 0;
 };
 

@@ -290,10 +290,31 @@ AppConfig AppConfig::load(const std::string& path) {
     cfg.font_weight_idx = std::clamp(get_int("font_weight_idx", cfg.font_weight_idx), 0, 2);
 
     cfg.proc_view_mode = std::clamp(get_int("proc_view_mode", cfg.proc_view_mode), 0, 1);
+    cfg.hide_system_processes = get_bool("hide_system_processes", cfg.hide_system_processes);
     cfg.cpu_show_logical_cores = get_bool("cpu_show_logical_cores", cfg.cpu_show_logical_cores);
     cfg.cpu_show_kernel_times = get_bool("cpu_show_kernel_times", cfg.cpu_show_kernel_times);
     cfg.show_virtual_network_adapters = get_bool("show_virtual_network_adapters", cfg.show_virtual_network_adapters);
     cfg.highlight_unsigned_processes = get_bool("highlight_unsigned_processes", cfg.highlight_unsigned_processes);
+    if (auto it = kv.find("affinity_rules"); it != kv.end() && !it->second.empty()) {
+        size_t pos_r = 0;
+        while (pos_r < it->second.size()) {
+            size_t semi = it->second.find(';', pos_r);
+            std::string entry = (semi == std::string::npos)
+                ? it->second.substr(pos_r)
+                : it->second.substr(pos_r, semi - pos_r);
+            size_t colon = entry.rfind(':');
+            if (colon != std::string::npos && colon > 0 && colon + 1 < entry.size()) {
+                std::string name = win::to_lower_ascii(entry.substr(0, colon));
+                char* endp = nullptr;
+                uint64_t mask = std::strtoull(entry.c_str() + colon + 1, &endp, 16);
+                if (!name.empty() && mask != 0 && endp && *endp == '\0') {
+                    cfg.affinity_rules[std::move(name)] = mask;
+                }
+            }
+            if (semi == std::string::npos) break;
+            pos_r = semi + 1;
+        }
+    }
     cfg.gpu_view_mode = std::clamp(get_int("gpu_view_mode", cfg.gpu_view_mode), 0, 2);
     cfg.gpu_focus_engine = get_str("gpu_focus_engine", cfg.gpu_focus_engine);
     cfg.perf_time_span_sec = std::clamp(get_int("perf_time_span_sec", cfg.perf_time_span_sec), 15, 900);
@@ -397,10 +418,24 @@ bool AppConfig::save(const AppConfig& cfg, const std::string& path) {
     put("font_weight_idx", std::to_string(cfg.font_weight_idx));
 
     put("proc_view_mode", std::to_string(cfg.proc_view_mode));
+    put("hide_system_processes", cfg.hide_system_processes ? "1" : "0");
     put("cpu_show_logical_cores", cfg.cpu_show_logical_cores ? "1" : "0");
     put("cpu_show_kernel_times", cfg.cpu_show_kernel_times ? "1" : "0");
     put("show_virtual_network_adapters", cfg.show_virtual_network_adapters ? "1" : "0");
     put("highlight_unsigned_processes", cfg.highlight_unsigned_processes ? "1" : "0");
+    if (!cfg.affinity_rules.empty()) {
+        std::string joined;
+        bool first = true;
+        for (const auto& [name, mask] : cfg.affinity_rules) {
+            if (name.empty() || mask == 0) continue;
+            if (!first) joined += ';';
+            first = false;
+            char mb[32]{};
+            std::snprintf(mb, sizeof(mb), "%llx", static_cast<unsigned long long>(mask));
+            joined += win::to_lower_ascii(name) + ":" + mb;
+        }
+        if (!joined.empty()) put("affinity_rules", joined);
+    }
     put("gpu_view_mode", std::to_string(cfg.gpu_view_mode));
     put("gpu_focus_engine", cfg.gpu_focus_engine);
     put("perf_time_span_sec", std::to_string(cfg.perf_time_span_sec));

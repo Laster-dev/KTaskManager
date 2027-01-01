@@ -17,6 +17,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ktm {
@@ -65,6 +66,10 @@ struct TaskManagerEngine::Impl {
     std::mutex sub_mutex;
     uint64_t next_sub_token = 1;
     std::unordered_map<uint64_t, std::shared_ptr<SnapshotCallback>> subscribers;
+
+    std::mutex affinity_mutex;
+    std::unordered_map<std::string, uint64_t> affinity_rules;
+    std::unordered_map<uint32_t, uint64_t> applied_affinity_by_pid;
 
     std::atomic<bool> running{false};
     std::atomic<bool> wake_now{false};
@@ -193,6 +198,35 @@ struct TaskManagerEngine::Impl {
                 cached_procs, cached_groups, nullptr,
                 net_rates.empty() ? nullptr : &net_rates,
                 fast_initial);
+
+            // Auto-apply persistent CPU affinity rules to newly started / restarted processes
+            std::unordered_map<std::string, uint64_t> rules_copy;
+            {
+                std::lock_guard<std::mutex> lk(affinity_mutex);
+                rules_copy = affinity_rules;
+            }
+            if (!rules_copy.empty()) {
+                std::unordered_set<uint32_t> alive_pids;
+                alive_pids.reserve(cached_procs.size());
+                for (const auto& p : cached_procs) {
+                    if (p.pid > 4) alive_pids.insert(p.pid);
+                }
+                for (auto it = applied_affinity_by_pid.begin(); it != applied_affinity_by_pid.end();) {
+                    if (alive_pids.count(it->first) == 0) it = applied_affinity_by_pid.erase(it);
+                    else ++it;
+                }
+                for (const auto& p : cached_procs) {
+                    if (p.pid <= 4 || p.name.empty()) continue;
+                    auto rit = rules_copy.find(win::to_lower_ascii(p.name));
+                    if (rit == rules_copy.end() || rit->second == 0) continue;
+                    auto ait = applied_affinity_by_pid.find(p.pid);
+                    if (ait != applied_affinity_by_pid.end() && ait->second == rit->second) continue;
+                    (void)ProcessController::set_affinity(p.pid, rit->second);
+                    applied_affinity_by_pid[p.pid] = rit->second;
+                }
+            } else if (!applied_affinity_by_pid.empty()) {
+                applied_affinity_by_pid.clear();
+            }
         }
 
         uint32_t total_threads = 0;
@@ -537,6 +571,14 @@ uint64_t TaskManagerEngine::app_history_reset_time_ft() const noexcept {
 
 void TaskManagerEngine::invalidate_startup_cache() {
     impl_->startup_dirty.store(true, std::memory_order_release);
+    impl_->notify_wake();
+}
+
+void TaskManagerEngine::set_affinity_rules(std::unordered_map<std::string, uint64_t> rules) {
+    {
+        std::lock_guard<std::mutex> lk(impl_->affinity_mutex);
+        impl_->affinity_rules = std::move(rules);
+    }
     impl_->notify_wake();
 }
 

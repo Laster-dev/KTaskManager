@@ -374,6 +374,14 @@ enum class IntegrityLevel : uint8_t {
     System
 };
 
+enum class ServiceStartupType : uint8_t {
+    Automatic = 0,
+    AutomaticDelayed,
+    Manual,
+    Disabled,
+    Unknown
+};
+
 enum class SampleMask : uint32_t {
     Processes   = 1u << 0,
     Performance = 1u << 1,

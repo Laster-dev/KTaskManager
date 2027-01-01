@@ -841,6 +841,21 @@ ktui::WidgetPtr build_users_page(UiAppState& state) {
 
 // ==================== 4. Services ====================
 
+namespace {
+
+std::string service_startup_type_label(ktm::ServiceStartupType type) {
+    switch (type) {
+        case ktm::ServiceStartupType::Automatic:        return KTMT("Automatic");
+        case ktm::ServiceStartupType::AutomaticDelayed: return KTMT("Automatic (delayed)");
+        case ktm::ServiceStartupType::Manual:           return KTMT("Manual");
+        case ktm::ServiceStartupType::Disabled:         return KTMT("Disabled");
+        case ktm::ServiceStartupType::Unknown:
+        default:                                        return "";
+    }
+}
+
+} // namespace
+
 ktui::WidgetPtr build_services_page(UiAppState& state) {
     auto update_rows = [&state](ktui::RenderDataGrid& grid) {
         if (!state.snapshot) return;
@@ -852,7 +867,8 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
             if (scol == 1) col_enum = ktm::ServiceSortColumn::Pid;
             else if (scol == 2) col_enum = ktm::ServiceSortColumn::Description;
             else if (scol == 3) col_enum = ktm::ServiceSortColumn::Status;
-            else if (scol == 4) col_enum = ktm::ServiceSortColumn::Group;
+            else if (scol == 4) col_enum = ktm::ServiceSortColumn::StartupType;
+            else if (scol == 5) col_enum = ktm::ServiceSortColumn::Group;
         }
         const bool desc = has_sort ? (sdir == ktui::DataGridSortDirection::Descending) : false;
 
@@ -880,6 +896,7 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                 s->pid > 0 ? std::to_string(s->pid) : "",
                 s->description,
                 service_state_label(s->state),
+                service_startup_type_label(s->startup_type),
                 s->group
             });
             r.id(std::move(sid));
@@ -908,9 +925,10 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
             .columns({
                 ktui::DataGridColumn(KTMT("Name")).width(180.0f).sortable(true),
                 ktui::DataGridColumn("PID").width(76.0f).sortable(true).numeric(true),
-                ktui::DataGridColumn(KTMT("Description")).width(320.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Description")).width(300.0f).sortable(true),
                 ktui::DataGridColumn(KTMT("Status")).width(96.0f).sortable(true),
-                ktui::DataGridColumn(KTMT("Group")).width(160.0f).sortable(true)
+                ktui::DataGridColumn(KTMT("Startup type")).width(124.0f).sortable(true),
+                ktui::DataGridColumn(KTMT("Group")).width(150.0f).sortable(true)
             })
             .row_height(density_row_height(state))
             .tabular_nums(true)
@@ -961,10 +979,22 @@ ktui::WidgetPtr build_services_page(UiAppState& state) {
                     else if (kind == 1) notify_status(KTMT("Stop service ") + sname, ktm::ServiceController::stop_service(sname));
                     else if (kind == 2) notify_status(KTMT("Restart service ") + sname, ktm::ServiceController::restart_service(sname));
                 };
-                auto startup_type_item = [sname](const char* label, ktm::ServiceStartupType type) {
-                    return ktui::MenuFlyoutItem(label).on_click([sname, type]() {
-                        notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, type));
-                    });
+                ktm::ServiceStartupType cur_startup = ktm::ServiceStartupType::Unknown;
+                if (state.snapshot) {
+                    for (const auto& svc : state.snapshot->services) {
+                        if (svc.name == sname) {
+                            cur_startup = svc.startup_type;
+                            break;
+                        }
+                    }
+                }
+                auto startup_type_item = [sname, cur_startup](const char* label, ktm::ServiceStartupType type) {
+                    return ktui::MenuFlyoutItem(label)
+                        .radio(true)
+                        .checked(cur_startup == type)
+                        .on_click([sname, type]() {
+                            notify_status(KTMT("Set startup type"), ktm::ServiceController::set_startup_type(sname, type));
+                        });
                 };
                 return {
                     ktui::MenuFlyoutItem(KTMT("Start"))

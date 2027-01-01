@@ -737,6 +737,7 @@ int main(int argc, char** argv) {
 
     // Auto-persist view & preference states immediately whenever changed
     state->proc_view_mode.subscribe([state](int) { ktm::ui::save_ui_config(*state); });
+    state->hide_system_processes.subscribe([state](bool) { ktm::ui::save_ui_config(*state); });
     state->cpu_show_logical_cores.subscribe([state](bool) {
         ktm::ui::chart_scroll_tracks_clear();
         ktm::ui::save_ui_config(*state);

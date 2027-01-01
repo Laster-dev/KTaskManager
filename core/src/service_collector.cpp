@@ -47,6 +47,29 @@ std::string query_svchost_group(const std::wstring& service_name) {
     return img.substr(start, end - start);
 }
 
+ServiceStartupType query_service_startup_type(const std::wstring& service_name) noexcept {
+    const std::wstring subkey = L"SYSTEM\\CurrentControlSet\\Services\\" + service_name;
+    DWORD start_val = 0;
+    if (!win::read_reg_dword(HKEY_LOCAL_MACHINE, subkey.c_str(), L"Start", start_val)) {
+        return ServiceStartupType::Unknown;
+    }
+    switch (start_val) {
+        case SERVICE_AUTO_START: {
+            DWORD delayed = 0;
+            if (win::read_reg_dword(HKEY_LOCAL_MACHINE, subkey.c_str(), L"DelayedAutostart", delayed) && delayed != 0) {
+                return ServiceStartupType::AutomaticDelayed;
+            }
+            return ServiceStartupType::Automatic;
+        }
+        case SERVICE_DEMAND_START:
+            return ServiceStartupType::Manual;
+        case SERVICE_DISABLED:
+            return ServiceStartupType::Disabled;
+        default:
+            return ServiceStartupType::Unknown;
+    }
+}
+
 } // namespace
 
 void ServiceCollector::collect(std::vector<ServiceInfo>& out_services) {
@@ -103,6 +126,7 @@ void ServiceCollector::collect(std::vector<ServiceInfo>& out_services) {
         info.description = info.display_name;
         info.pid = entries[i].ServiceStatusProcess.dwProcessId;
         info.state = map_service_state(entries[i].ServiceStatusProcess.dwCurrentState);
+        info.startup_type = query_service_startup_type(wname);
         info.service_type = entries[i].ServiceStatusProcess.dwServiceType;
 
         auto cache_it = meta_cache_.find(info.name);

@@ -853,13 +853,22 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
         );
     }
 
+    const std::string rule_key = ktm::win::to_lower_ascii(proc_name);
+    const bool had_rule = (!rule_key.empty() && state.affinity_rules.count(rule_key) > 0);
+    auto save_rule_state = std::make_shared<ktui::State<bool>>(had_rule);
+
     ktui::WidgetPtr body = ktui::VStack {
         ktui::HStack(std::move(quick_btns)).spacing(8.0f),
         ktui::ScrollView {
             ktui::Wrap(std::move(checks))
                 .spacing(12.0f)
                 .run_spacing(8.0f)
-        }.max_height(240.0f).reserve_scrollbar_space(true)
+        }.max_height(240.0f).reserve_scrollbar_space(true),
+        ktui::Checkbox(KTMT("Save as persistent rule (auto-apply on process restart)"))
+            .checked(had_rule)
+            .on_change([save_rule_state](bool checked) {
+                save_rule_state->set(checked);
+            })
     }
     .align_items(ktui::AlignItems::Stretch)
     .spacing(10.0f);
@@ -869,10 +878,22 @@ void show_set_affinity_dialog(UiAppState& state, uint32_t pid, const std::string
         .primary_button(KTMT("OK"))
         .close_button(KTMT("Cancel"))
         .width(500.0f)
-        .on_result([pid, mask_state](ktui::ContentDialogResult res) {
+        .on_result([&state, pid, mask_state, save_rule_state, rule_key, had_rule](ktui::ContentDialogResult res) {
             if (res == ktui::ContentDialogResult::Primary) {
-                auto st = ktm::ProcessController::set_affinity(pid, mask_state->get());
+                const uint64_t mask = mask_state->get();
+                auto st = ktm::ProcessController::set_affinity(pid, mask);
                 notify_status(KTMT("Set affinity"), st);
+                if (!rule_key.empty()) {
+                    if (save_rule_state->get() && mask != 0) {
+                        state.affinity_rules[rule_key] = mask;
+                        state.engine.set_affinity_rules(state.affinity_rules);
+                        save_ui_config(state);
+                    } else if (had_rule && !save_rule_state->get()) {
+                        state.affinity_rules.erase(rule_key);
+                        state.engine.set_affinity_rules(state.affinity_rules);
+                        save_ui_config(state);
+                    }
+                }
             }
         })
         .show();
@@ -1531,6 +1552,9 @@ void load_ui_config(UiAppState& state) {
     apply_font_weight(state, state.font_weight_idx.get());
 
     state.proc_view_mode.set(cfg.proc_view_mode);
+    state.hide_system_processes.set(cfg.hide_system_processes);
+    state.affinity_rules = cfg.affinity_rules;
+    state.engine.set_affinity_rules(state.affinity_rules);
     state.cpu_show_logical_cores.set(cfg.cpu_show_logical_cores);
     state.cpu_show_kernel_times.set(cfg.cpu_show_kernel_times);
     state.show_virtual_network_adapters.set(cfg.show_virtual_network_adapters);
@@ -1648,6 +1672,8 @@ void save_ui_config(UiAppState& state) {
     cfg.font_weight_idx = std::clamp(state.font_weight_idx.get(), 0, kFontWeightOptionCount - 1);
 
     cfg.proc_view_mode = state.proc_view_mode.get();
+    cfg.hide_system_processes = state.hide_system_processes.get();
+    cfg.affinity_rules = state.affinity_rules;
     cfg.cpu_show_logical_cores = state.cpu_show_logical_cores.get();
     cfg.cpu_show_kernel_times = state.cpu_show_kernel_times.get();
     cfg.show_virtual_network_adapters = state.show_virtual_network_adapters.get();

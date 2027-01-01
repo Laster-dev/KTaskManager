@@ -1113,7 +1113,14 @@ public:
         size_t row_stride_bytes = 0,
         bool replicate_edge_border = false)
     {
-        if (content_w == 0 || content_h == 0) return std::nullopt;
+        if (!pixel_data || content_w == 0 || content_h == 0) {
+            return std::nullopt;
+        }
+        if (m_width < 3 || m_height < 3 ||
+            content_w > m_width - 2 || content_h > m_height - 2) {
+            m_overflowed = true;
+            return std::nullopt;
+        }
 
         // 强制加入 1 像素防渗色安全边距 (四边各 +1px，总宽高各 +2px)
         uint32_t total_w = content_w + 2;
@@ -1130,7 +1137,7 @@ public:
         uint32_t content_y = total_rect.y + 1;
 
         if (row_stride_bytes == 0) {
-            row_stride_bytes = content_w * m_bytes_per_pixel;
+            row_stride_bytes = static_cast<size_t>(content_w) * m_bytes_per_pixel;
         }
 
         // 1 & 2. 写入主体像素与 1px 防渗色边距
@@ -1138,7 +1145,7 @@ public:
                                  pixel_data, row_stride_bytes, replicate_edge_border);
 
         // 3. 记录增量脏矩形以供 GPU 纹理上传
-        m_dirty_rects.push_back(total_rect);
+        if (!fully_dirty()) m_dirty_rects.push_back(total_rect);
 
         // 4. 构建定点化 UV 映射坐标 (严格对齐内缩真实内容矩形)
         AtlasRegion region;
@@ -1183,7 +1190,7 @@ public:
         if (m_dirty_rects.empty() ||
             m_dirty_rects.back().x != total_rect.x || m_dirty_rects.back().y != total_rect.y ||
             m_dirty_rects.back().w != total_rect.w || m_dirty_rects.back().h != total_rect.h) {
-            m_dirty_rects.push_back(total_rect);
+            if (!fully_dirty()) m_dirty_rects.push_back(total_rect);
         }
         return true;
     }
@@ -1249,6 +1256,10 @@ public:
 
     [[nodiscard]] std::span<const RectU32> get_dirty_rects() const noexcept {
         return m_dirty_rects;
+    }
+
+    [[nodiscard]] bool fully_dirty() const noexcept {
+        return !m_dirty_rects.empty() && m_dirty_rects.front().w == m_width && m_dirty_rects.front().h == m_height;
     }
 
     void clear_dirty_rects() noexcept {
@@ -2353,6 +2364,11 @@ public:
     // 获取底层设备
     virtual hal::GraphicsDevice* get_device() const = 0;
     virtual bool is_hardware_accelerated() const = 0;
+
+    // A local paint cannot reproduce a backdrop pass or a shadow outside the saved viewport.
+    [[nodiscard]] virtual bool supports_local_paint(math::Rect, size_t, size_t) const noexcept {
+        return false;
+    }
 };
 
 } // namespace kernetile
@@ -3592,6 +3608,8 @@ public:
     virtual void on_dpi_changed(Fn<void(float new_dpi)> handler) = 0;
     virtual void on_focus_changed(Fn<void(bool focused)> handler) = 0;
     virtual void close() = 0;
+    // A final notification (e.g. Win32 destroying an owned HWND) cannot be vetoed.
+    [[nodiscard]] virtual bool can_cancel_close() const noexcept { return true; }
 };
 
 // 跨平台平台抽象层统一后端接口
@@ -4836,6 +4854,13 @@ public:
     virtual void on_unmounted() {}
     [[nodiscard]] bool is_mounted() const noexcept { return m_parent != nullptr; }
 
+    // A standalone root has no parent but is a valid observation target.
+    // Removing any ancestor invalidates the entire previous mount.
+    [[nodiscard]] uint64_t mount_generation() const noexcept { return m_mount_generation; }
+    [[nodiscard]] bool is_mount_current(uint64_t generation) const noexcept {
+        return !m_destroying && !m_detached && generation == m_mount_generation;
+    }
+
     // 零 RTTI 轻量类型转换钩子 (支持完全关闭 /GR- 与 -fno-rtti)
     [[nodiscard]] virtual RenderBox* as_render_box() noexcept { return nullptr; }
     [[nodiscard]] virtual const RenderBox* as_render_box() const noexcept { return nullptr; }
@@ -4869,6 +4894,7 @@ public:
         child->m_parent = this;
         link_before(child, before);
         m_child_count++;
+        child->set_subtree_detached(m_detached);
         child->on_mounted();
         mark_needs_layout();
     }
@@ -4884,6 +4910,18 @@ public:
     }
 
 private:
+    friend class Window;
+    friend class OverlayManager;
+
+    void set_subtree_detached(bool detached) noexcept {
+        if (m_detached == detached) return;
+        m_detached = detached;
+        ++m_mount_generation;
+        for (auto* c = m_first_child; c; c = c->m_next_sibling) {
+            c->set_subtree_detached(detached);
+        }
+    }
+
     void link_before(RenderNode* child, RenderNode* before) {
         if (!m_first_child) {
             // 原本为空树
@@ -4930,16 +4968,22 @@ private:
     }
 
 public:
+    // Observers must be detached even when an owner keeps the removed subtree alive.
+    inline static void (*s_detach_hook)(RenderNode*, RenderNode*) noexcept = nullptr;
+
     // 移除子节点
     void remove_child(RenderNode* child) {
         assert(child != nullptr && "Cannot remove null child!");
         assert(child->m_parent == this && "Child does not belong to this parent!");
+        if (!child || child->m_parent != this) return;
         unlink_child(child);
         child->m_parent = nullptr;
         child->m_prev_sibling = nullptr;
         child->m_next_sibling = nullptr;
         m_child_count--;
         if (!child->m_destroying) {
+            child->set_subtree_detached(true);
+            if (!m_destroying && s_detach_hook) s_detach_hook(this, child);
             child->on_unmounted();
         }
 
@@ -5038,6 +5082,7 @@ protected:
 
     mutable std::shared_ptr<bool> m_alive;
     uint64_t m_dirty_gen{0};
+    uint64_t m_mount_generation{1};
 
     bool m_needs_layout{true};
     bool m_child_needs_layout{false};
@@ -5047,14 +5092,92 @@ protected:
     bool m_is_repaint_boundary{false};
     bool m_force_relayout_boundary{false};
     bool m_destroying{false};
+    bool m_detached{false};
     bool m_sized_by_parent{false};
 };
 
 } // namespace ktui
 // ===== END KTUI/include/ktui/tree/render_node.hpp =====
 
+// ===== BEGIN KTUI/include/ktui/tree/weak_box_ref.hpp =====
+
+#include <cassert>
+#include <cstdint>
+#include <memory>
+
+namespace ktui {
+
+class RenderBox;
+
+// UI-thread observers only. The token does not own the node or extend a dispatch.
+template<class T = RenderBox>
+class WeakBoxRef {
+public:
+    WeakBoxRef() noexcept = default;
+    explicit WeakBoxRef(T* node)
+        : m_ptr(node), m_alive(node ? node->alive_token() : std::weak_ptr<bool>{}) {}
+
+    WeakBoxRef& operator=(T* node) {
+        *this = WeakBoxRef(node);
+        return *this;
+    }
+    [[nodiscard]] T* get() const noexcept {
+        auto alive = m_alive.lock();
+        return alive && *alive ? m_ptr : nullptr;
+    }
+    [[nodiscard]] explicit operator bool() const noexcept { return get() != nullptr; }
+    [[nodiscard]] bool operator==(const T* node) const noexcept { return get() == node; }
+    // Safe even inside a destructor. Never inspect the object at this address.
+    [[nodiscard]] bool matches(const T* node) const noexcept { return m_ptr == node; }
+    [[nodiscard]] T* operator->() const noexcept {
+        auto* node = get();
+        assert(node && "Access to a destroyed render node");
+        return node;
+    }
+
+private:
+    T* m_ptr{};
+    std::weak_ptr<bool> m_alive;
+};
+
+// Unlike a lifetime token, a mount is invalidated even for a retained subtree
+// subsequently inserted at the same address, in the same window.
+template<class T = RenderBox>
+class MountedBoxRef {
+public:
+    MountedBoxRef() noexcept = default;
+    explicit MountedBoxRef(T* node)
+        : m_box(node), m_generation(node ? node->mount_generation() : 0) {}
+
+    MountedBoxRef& operator=(T* node) {
+        *this = MountedBoxRef(node);
+        return *this;
+    }
+    [[nodiscard]] T* get() const noexcept {
+        T* node = m_box.get();
+        return node && node->is_mount_current(m_generation) ? node : nullptr;
+    }
+    [[nodiscard]] explicit operator bool() const noexcept { return get() != nullptr; }
+    [[nodiscard]] bool operator==(const T* node) const noexcept { return get() == node; }
+    [[nodiscard]] bool matches(const T* node) const noexcept { return m_box.matches(node); }
+    [[nodiscard]] T* operator->() const noexcept {
+        auto* node = get();
+        assert(node && "Access to a detached render node");
+        return node;
+    }
+
+private:
+    WeakBoxRef<T> m_box;
+    uint64_t m_generation{};
+};
+
+} // namespace ktui
+// ===== END KTUI/include/ktui/tree/weak_box_ref.hpp =====
+
 // ===== BEGIN KTUI/include/ktui/tree/deferred_unmount.hpp =====
 
+#include <algorithm>
+#include <cassert>
 #include <memory>
 #include <vector>
 
@@ -5108,14 +5231,21 @@ public:
 
     void defer_raw(RenderNode* node) {
         if (!node) return;
+        assert(!node->parent() && "Detach raw node from parent before defer_raw");
         if (m_dispatch_depth > 0) {
-            m_pending_raw.push_back(node);
+            assert(std::find(m_pending_raw.begin(), m_pending_raw.end(), node) == m_pending_raw.end() &&
+                   "Duplicate defer_raw on the same RenderNode*");
+            if (std::find(m_pending_raw.begin(), m_pending_raw.end(), node) == m_pending_raw.end()) {
+                m_pending_raw.push_back(node);
+            }
         } else {
             delete node;
         }
     }
 
     void flush() noexcept {
+        if (is_dispatching() || m_flushing) return;
+        m_flushing = true;
         while (!m_pending_shared.empty() || !m_pending_raw.empty()) {
             auto shared_batch = std::move(m_pending_shared);
             auto raw_batch = std::move(m_pending_raw);
@@ -5126,6 +5256,7 @@ public:
                 delete n;
             }
         }
+        m_flushing = false;
     }
 
     [[nodiscard]] size_t pending_count() const noexcept {
@@ -5134,6 +5265,7 @@ public:
 
 private:
     uint32_t m_dispatch_depth{0};
+    bool m_flushing{false};
     std::vector<std::shared_ptr<RenderNode>> m_pending_shared;
     std::vector<RenderNode*> m_pending_raw;
 };
@@ -8076,6 +8208,10 @@ public:
         }
     }
 
+    [[nodiscard]] bool is_bound(const GestureRecognizer* r) const noexcept {
+        return std::find(m_bound_recognizers.begin(), m_bound_recognizers.end(), r) != m_bound_recognizers.end();
+    }
+
     void unregister_recognizer(GestureRecognizer* r) noexcept {
         if (!r) return;
         m_bound_recognizers.erase(std::remove(m_bound_recognizers.begin(), m_bound_recognizers.end(), r),
@@ -10081,6 +10217,8 @@ struct WidgetBindingSession;
 // 统一实现自顶向下传递 BoxConstraints，自底向上决定 Size，并推导 Relayout Boundary
 class RenderBox : public RenderNode {
 public:
+    // Address-only notification. Derived members have already been destroyed.
+    // Never invoke callbacks, inspect the tree, or downcast from this hook.
     using DestroyHook = void(*)(RenderBox*) noexcept;
     inline static DestroyHook s_destroy_hook = nullptr;
 
@@ -10328,12 +10466,12 @@ public:
         switch (event.kind_tag) {
             case PointerEventKind::Down: {
                 auto recs = m_recognizers;
-                auto self_alive = alive_token();
+                const MountedBoxRef self(this);
                 for (GestureRecognizer* r : recs) {
                     if (r) {
                         if (binding_ctx) r->bind_context(binding_ctx);
                         r->add_pointer(event);
-                        if (auto g = self_alive.lock(); !g || !*g) return;
+                        if (!self) return;
                     }
                 }
                 if (on_pointer_down) on_pointer_down(event);
@@ -10363,7 +10501,8 @@ public:
                         const auto cb = on_pointer_scroll;
                         const PointF lp = entry.local_position;
                         signal_resolver->register_signal(static_cast<const PointerSignalEvent&>(event),
-                            [cb, lp](const PointerSignalEvent& sig) {
+                            [cb, lp, self = MountedBoxRef(this)](const PointerSignalEvent& sig) {
+                                if (!self) return;
                                 PointerEvent copy = sig;
                                 copy.local_position = lp;
                                 copy.local_delta = sig.delta;
@@ -10377,12 +10516,12 @@ public:
             case PointerEventKind::PanZoomStart: {
                 const auto& pz = static_cast<const PointerPanZoomStartEvent&>(event);
                 auto recs = m_recognizers;
-                auto self_alive = alive_token();
+                const MountedBoxRef self(this);
                 for (GestureRecognizer* r : recs) {
                     if (r) {
                         if (binding_ctx) r->bind_context(binding_ctx);
                         r->add_pointer_pan_zoom(pz);
-                        if (auto g = self_alive.lock(); !g || !*g) return;
+                        if (!self) return;
                     }
                 }
                 if (on_pointer_pan_zoom_start) on_pointer_pan_zoom_start(event);
@@ -11338,6 +11477,7 @@ public:
     };
 
     void reset_chart_scroll_blit() noexcept { m_chart_blit = ChartScrollBlitHint{}; }
+    void block_chart_scroll_blit() noexcept { m_chart_blit.blocked = true; }
 
     // 计算局部矩形对应的设备像素平移区域 (与 push_clip 相同的取整规则，并与当前裁剪栈求交)
     [[nodiscard]] Rect chart_blit_rect_px(Rect local_rect) const noexcept {
@@ -11430,7 +11570,7 @@ public:
     // 路线 1-C: 通用单控件纯 CPU/GDI 局部直通重绘登记 (仅命中本帧唯一脏控件时生效，其余控件 1 周期指针比较零开销)
     void register_local_widget_repaint(void* box_ptr, Rect local_rect,
                                        size_t pre_prim_count, size_t post_prim_count) noexcept {
-        if (!box_ptr || box_ptr != m_local_repaint_watch || m_has_transform || m_opacity < 0.999f ||
+        if (!box_ptr || box_ptr != m_local_repaint_watch || m_complex_clip_depth || m_has_transform || m_opacity < 0.999f ||
             m_direct_repaint.valid || m_direct_repaint.multiple) {
             return;
         }
@@ -11470,7 +11610,7 @@ public:
     void register_direct_repaint_candidate(void* box_ptr, Rect local_rect,
                                            bool is_scroll_view = false,
                                            size_t pre_prim_count = 0) noexcept {
-        if (!box_ptr || m_has_transform || m_opacity < 0.999f || m_direct_repaint.multiple) {
+        if (!box_ptr || m_complex_clip_depth || m_has_transform || m_opacity < 0.999f || m_direct_repaint.multiple) {
             m_direct_repaint.multiple = true;
             m_direct_repaint.valid = false;
             return;
@@ -11494,6 +11634,7 @@ public:
         m_direct_repaint.box_ptr = box_ptr;
         m_direct_repaint.world_origin_logical = m_current_offset;
         m_direct_repaint.pre_prim_count = pre_prim_count;
+        m_direct_repaint.post_prim_count = recorded_primitive_count();
         m_direct_repaint.is_scroll_view = is_scroll_view;
         m_direct_repaint.screen_rect_px = Rect{
             std::floor(world.min_x * m_render_scale + 0.5f),
@@ -12240,6 +12381,7 @@ public:
         }
         Rect eff = m_clip_stack.empty() ? abs_rect : abs_rect.intersection(m_clip_stack.back());
         m_clip_stack.push_back(eff);
+        if (!m_complex_clip_depth && corner_radius > 0.0f) m_complex_clip_depth = m_clip_stack.size();
     }
 
     // 推入带上下/左右边缘渐隐羽化的裁剪矩形 (Scroll Edge Alpha Feathering)
@@ -12265,11 +12407,13 @@ public:
         }
         Rect eff = m_clip_stack.empty() ? abs_rect : abs_rect.intersection(m_clip_stack.back());
         m_clip_stack.push_back(eff);
+        if (!m_complex_clip_depth) m_complex_clip_depth = m_clip_stack.size();
     }
 
     // 弹出裁剪矩形
     KTUI_NOINLINE void pop_clip() {
         if (!m_clip_stack.empty()) {
+            if (m_complex_clip_depth == m_clip_stack.size()) m_complex_clip_depth = 0;
             m_clip_stack.pop_back();
             if (m_renderer) {
                 m_renderer->pop_clip();
@@ -12388,6 +12532,7 @@ private:
     bool m_has_transform{false};
     float m_opacity{1.0f};
     std::vector<Rect> m_clip_stack;
+    size_t m_complex_clip_depth{0};
     size_t m_primitive_count{0};
     ScrollBlitHint m_scroll_blit{};
     ChartScrollBlitHint m_chart_blit{};
@@ -14542,6 +14687,7 @@ private:
 // ===== BEGIN KTUI/include/ktui/animation/motion.hpp =====
 
 
+
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -14770,13 +14916,17 @@ public:
 
     // 统一时钟步进，返回是否仍有动画处于激活状态
     bool tick_all(float dt) {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
         bool any_active = false;
         // 采用副本遍历，防止回调中动态注销导致迭代器失效
         auto current_list = m_tickables;
+        auto registered = [&](IAnimationTickable* item) {
+            return std::find(m_tickables.begin(), m_tickables.end(), item) != m_tickables.end();
+        };
         for (auto* item : current_list) {
-            if (item) {
+            if (item && registered(item)) {
                 item->update_animation(dt);
-                if (!item->is_animation_settled()) {
+                if (registered(item) && !item->is_animation_settled()) {
                     any_active = true;
                 }
             }
@@ -16048,6 +16198,7 @@ public:
         size_t count = tasks_to_run.size();
         for (auto& task : tasks_to_run) {
             if (task) {
+                DeferredUnmountQueue::DispatchScope unmount_guard;
                 task();
             }
         }
@@ -16073,6 +16224,7 @@ public:
     // 如果处于 UI 线程则立即同步调用，否则投递至队列延迟执行
     void run_on_ui_thread(Fn<void()> task) {
         if (is_ui_thread()) {
+            DeferredUnmountQueue::DispatchScope unmount_guard;
             if (task) task();
         } else {
             post_task(std::move(task));
@@ -16144,12 +16296,16 @@ public:
     OverlayManager() = default;
     ~OverlayManager() = default;
 
+    void set_on_detach(Fn<void(RenderNode*)> hook) { m_on_detach = std::move(hook); }
+
     // 显示一个浮层条目，返回其全局唯一 ID
     uint64_t show(OverlayEntry entry) {
         if (entry.id == 0) {
             entry.id = m_next_id++;
         }
         if (entry.content) {
+            assert(!entry.content->parent() && "Detach a child before showing it as an overlay");
+            entry.content->set_subtree_detached(false);
             entry.content->set_offset(entry.global_pos);
         }
         m_entries.push_back(std::move(entry));
@@ -16270,15 +16426,25 @@ public:
         }
 
         // 2. 快照后先布局（确定真实尺寸再算居中偏移），再在最顶层绘制各个浮层
-        std::vector<OverlayEntry> snapshot = m_entries;
-        for (auto& entry : snapshot) {
-            if (!entry.content) continue;
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        struct Snapshot {
+            OverlayEntry entry;
+            uint64_t generation;
+        };
+        std::vector<Snapshot> snapshot;
+        snapshot.reserve(m_entries.size());
+        for (const auto& e : m_entries) {
+            if (e.content) snapshot.push_back({e, e.content->mount_generation()});
+        }
+        for (auto& [entry, generation] : snapshot) {
+            if (!entry.content->is_mount_current(generation)) continue;
 
             // 布局浮层内容
             BoxConstraints constraints = (entry.size.x > 0.0f && entry.size.y > 0.0f)
                 ? BoxConstraints::tight(entry.size)
                 : BoxConstraints::loose(window_size);
             entry.content->layout(constraints);
+            if (!entry.content->is_mount_current(generation)) continue;
             entry.content->clear_dirty_recursive();
 
             if (entry.center_in_viewport) {
@@ -16379,10 +16545,14 @@ public:
         return false;
     }
 
-    void forget_node(RenderBox* node) noexcept { (void)node; }
-
 private:
-    static void finish_dismiss(OverlayEntry& entry) {
+    Fn<void(RenderNode*)> m_on_detach;
+    void finish_dismiss(OverlayEntry& entry) {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        if (entry.content) {
+            entry.content->set_subtree_detached(true);
+            if (m_on_detach) m_on_detach(entry.content.get());
+        }
         DeferredUnmountQueue::global().defer(entry.content);
         if (entry.on_dismiss) entry.on_dismiss();
     }
@@ -16408,19 +16578,29 @@ public:
         m_nodes.clear();
         m_id_to_index.clear();
         m_id_to_box.clear();
+        m_box_to_id.clear();
         m_focused_id = 0u;
     }
 
     void forget_node(RenderBox* box) noexcept {
         if (!box) return;
-        const uint32_t id = box->a11y_id();
-        auto it = m_id_to_box.find(id);
-        if (it != m_id_to_box.end() && it->second == box) {
-            m_id_to_box.erase(it);
-        }
-        if (m_focused_id == id) {
-            m_focused_id = 0u;
-        }
+        auto reverse = m_box_to_id.find(box);
+        if (reverse == m_box_to_id.end()) return;
+        const uint32_t id = reverse->second;
+        m_box_to_id.erase(reverse);
+        m_id_to_box.erase(id);
+        if (m_focused_id == id) m_focused_id = 0u;
+
+        // Keep snapshot indices stable until rebuild, but unlink this node now.
+        auto index = m_id_to_index.find(id);
+        if (index == m_id_to_index.end()) return;
+        auto& node = m_nodes[index->second];
+        if (auto* prev = lookup(node.prev_sibling_id)) prev->next_sibling_id = node.next_sibling_id;
+        else if (auto* parent = lookup(node.parent_id)) parent->first_child_id = node.next_sibling_id;
+        if (auto* next = lookup(node.next_sibling_id)) next->prev_sibling_id = node.prev_sibling_id;
+        node.info.state |= A11yState_Hidden;
+        m_id_to_index.erase(index);
+        ++m_revision;
     }
 
     void rebuild(RenderBox* root_box,
@@ -16429,10 +16609,7 @@ public:
                  float titlebar_h,
                  Vec2 window_size,
                  const std::string& window_title) {
-        m_nodes.clear();
-        m_id_to_index.clear();
-        m_id_to_box.clear();
-        m_focused_id = 0u;
+        clear();
 
         // 根节点 (Window)
         SemanticNode root_node{};
@@ -16472,7 +16649,7 @@ public:
 
     [[nodiscard]] RenderBox* find_box(uint32_t id) const noexcept {
         auto it = m_id_to_box.find(id);
-        return (it != m_id_to_box.end()) ? it->second : nullptr;
+        return (it != m_id_to_box.end()) ? it->second.get() : nullptr;
     }
 
     [[nodiscard]] uint32_t hit_test(PointF win_pt) const noexcept {
@@ -16487,6 +16664,11 @@ public:
     }
 
 private:
+    SemanticNode* lookup(uint32_t id) noexcept {
+        auto it = m_id_to_index.find(id);
+        return it == m_id_to_index.end() ? nullptr : &m_nodes[it->second];
+    }
+
     void link_child(uint32_t parent_id, uint32_t child_id) {
         auto pit = m_id_to_index.find(parent_id);
         auto cit = m_id_to_index.find(child_id);
@@ -16555,6 +16737,7 @@ private:
                 m_nodes.push_back(std::move(sn));
                 m_id_to_index[id] = idx;
                 m_id_to_box[id] = box;
+                m_box_to_id[box] = id;
                 link_child(parent_semantic_id, id);
 
                 if (box == focused_box) {
@@ -16571,7 +16754,8 @@ private:
 
     std::vector<SemanticNode> m_nodes;
     std::unordered_map<uint32_t, size_t> m_id_to_index;
-    std::unordered_map<uint32_t, RenderBox*> m_id_to_box;
+    std::unordered_map<uint32_t, MountedBoxRef<>> m_id_to_box;
+    std::unordered_map<RenderBox*, uint32_t> m_box_to_id;
     uint32_t m_focused_id{0u};
     uint64_t m_revision{0u};
 };
@@ -17226,8 +17410,8 @@ struct UiInspectorState {
     bool pick_mode{false};
 
     // 目标窗口当前高亮节点
-    RenderBox* selected_node{nullptr};
-    RenderBox* hovered_node{nullptr};
+    MountedBoxRef<> selected_node;
+    MountedBoxRef<> hovered_node;
 
     // 上一帧纯业务场景快照（已通过 mark_scene_end 隔离调试层，彻底杜绝自反馈循环）
     kernetile::FrameStats prev_stats{};
@@ -17245,6 +17429,7 @@ struct UiInspectorState {
 
     // 独立 KTUI DevTools 窗口宿主（实现在 KTUI/src/app/devtools_window.cpp）
     std::shared_ptr<DevToolsWindowHost> devtools_host;
+    std::weak_ptr<DevToolsWindowHost> inspected_host;
 };
 
 class UiInspector {
@@ -17255,8 +17440,8 @@ public:
 
     static void forget_node(UiInspectorState& state, const RenderBox* box) noexcept {
         if (!box) return;
-        if (state.selected_node == box) state.selected_node = nullptr;
-        if (state.hovered_node == box) state.hovered_node = nullptr;
+        if (state.selected_node.matches(box)) state.selected_node = nullptr;
+        if (state.hovered_node.matches(box)) state.hovered_node = nullptr;
     }
 
     [[nodiscard]] static bool has_active_animations(const UiInspectorState& state) noexcept {
@@ -17387,7 +17572,7 @@ public:
         }
 
         // 2. 选中/拾取控件高亮框与父容器轮廓
-        RenderBox* highlight = (state.pick_mode && state.hovered_node) ? state.hovered_node : state.selected_node;
+        RenderBox* highlight = (state.pick_mode && state.hovered_node) ? state.hovered_node.get() : state.selected_node.get();
         if (highlight) {
             if (RenderNode* pnode = highlight->parent()) {
                 if (auto* pbox = pnode->as_render_box()) {
@@ -17432,6 +17617,7 @@ public:
 
     // 独立 KTUI DevTools 窗口生命周期管理（实现在 KTUI/src/app/devtools_window.cpp）
     static void toggle_devtools_window(Window* target);
+    static void select_devtools_node(Window* target, const std::string& id);
     static void sync_devtools_window(Window* target, bool force = false);
     static void close_devtools_window(Window* target);
 };
@@ -17490,7 +17676,7 @@ public:
     FocusManager() = default;
 
     [[nodiscard]] RenderBox* focused_node() const noexcept {
-        return m_focused_node;
+        return m_focused_node.get();
     }
 
     [[nodiscard]] bool is_focus_visible() const noexcept {
@@ -17506,33 +17692,44 @@ public:
     }
 
     void push_focus_scope(RenderBox* scope_root, bool trap_focus = true) {
-        if (!scope_root) return;
+        const MountedBoxRef root(scope_root);
+        if (!root) return;
         for (const auto& s : m_focus_scopes) {
             if (s.root == scope_root) return;
         }
-        m_focus_scopes.push_back(ScopeEntry{scope_root, m_focused_node, trap_focus});
+        m_focus_scopes.push_back(ScopeEntry{root, m_focused_node, trap_focus});
     }
 
     void pop_focus_scope(RenderBox* scope_root) {
         if (!scope_root) return;
-        for (size_t i = m_focus_scopes.size(); i > 0; --i) {
-            if (m_focus_scopes[i - 1].root == scope_root) {
-                RenderBox* restore_target = m_focus_scopes[i - 1].saved_focus;
-                m_focus_scopes.erase(m_focus_scopes.begin() + static_cast<ptrdiff_t>(i - 1));
-                if (restore_target && (!m_focused_node || is_descendant_of(m_focused_node, scope_root))) {
-                    request_focus(restore_target, false);
-                } else if (m_focused_node && is_descendant_of(m_focused_node, scope_root)) {
-                    clear_focus();
-                }
-                return;
-            }
+        if (std::none_of(m_focus_scopes.begin(), m_focus_scopes.end(),
+                         [scope_root](const auto& s) { return s.root.matches(scope_root); })) return;
+        const auto restore = take_scope_restore_target(scope_root);
+        if (auto* target = restore.get()) {
+            request_focus(target, false);
+        } else if (auto* focused = focused_node(); focused && is_descendant_of(focused, scope_root)) {
+            clear_focus();
         }
+    }
+
+    // Detaching an overlay must erase the scope before running any user code.
+    // Restoration can then run after all of its observers have been removed.
+    [[nodiscard]] MountedBoxRef<> take_scope_restore_target(RenderBox* root) noexcept {
+        for (size_t i = m_focus_scopes.size(); i > 0; --i) {
+            auto& entry = m_focus_scopes[i - 1];
+            if (!entry.root.matches(root)) continue;
+            const auto saved = entry.saved_focus;
+            m_focus_scopes.erase(m_focus_scopes.begin() + static_cast<ptrdiff_t>(i - 1));
+            if (!focused_node() || is_descendant_of(focused_node(), root)) return saved;
+            break;
+        }
+        return {};
     }
 
     [[nodiscard]] RenderBox* active_scope_root(RenderBox* fallback_root) const noexcept {
         for (size_t i = m_focus_scopes.size(); i > 0; --i) {
             if (m_focus_scopes[i - 1].trap_focus && m_focus_scopes[i - 1].root) {
-                return m_focus_scopes[i - 1].root;
+                return m_focus_scopes[i - 1].root.get();
             }
         }
         return fallback_root;
@@ -17549,6 +17746,9 @@ public:
     }
 
     void request_focus(RenderBox* node, bool keyboard_initiated = false) {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        const MountedBoxRef next(node);
+        if (node && !next) return;
         if (m_focused_node == node) {
             if (keyboard_initiated) {
                 m_focus_visible = true;
@@ -17556,27 +17756,24 @@ public:
             return;
         }
 
-        RenderBox* prev = m_focused_node;
-        std::weak_ptr<bool> prev_alive = prev ? prev->alive_token() : std::weak_ptr<bool>{};
-        m_focused_node = node;
+        const auto previous = m_focused_node;
+        m_focused_node = next;
         m_focus_visible = keyboard_initiated && (node != nullptr);
 
-        if (prev) {
+        if (auto* prev = previous.get()) {
             FocusEvent lost_event(false, keyboard_initiated);
             InputMessage msg = InputMessage::make_focus(&lost_event);
             prev->handle_input_message(msg);
         }
 
-        if (m_focused_node == node && m_focused_node) {
+        if (next && m_focused_node == node) {
             FocusEvent gain_event(true, keyboard_initiated);
             InputMessage msg = InputMessage::make_focus(&gain_event);
             m_focused_node->handle_input_message(msg);
         }
 
         if (m_on_focus_changed) {
-            auto pg = prev ? prev_alive.lock() : std::shared_ptr<bool>{};
-            RenderBox* safe_prev = (pg && *pg) ? prev : nullptr;
-            m_on_focus_changed(safe_prev, m_focused_node);
+            m_on_focus_changed(previous.get(), focused_node());
         }
     }
 
@@ -17584,9 +17781,9 @@ public:
     KeyEventResult dispatch_key_event(RenderBox* scope_root, const KeyEvent& event) {
         DeferredUnmountQueue::DispatchScope unmount_guard;
         RenderBox* effective_scope = active_scope_root(scope_root);
-        RenderBox* current = m_focused_node ? m_focused_node : effective_scope;
+        RenderBox* current = m_focused_node ? focused_node() : effective_scope;
         const InputMessage msg = InputMessage::make_keyboard(&event);
-        m_tree_mutated = false;
+        const auto revision = m_tree_revision;
         while (current) {
             RenderBox* next_parent = (current == effective_scope || current == scope_root)
                 ? nullptr
@@ -17598,7 +17795,7 @@ public:
             if (res == InputMessageResult::ConsumedAndStop) {
                 return KeyEventResult::SkipRemainingHandlers;
             }
-            if (m_tree_mutated) {
+            if (revision != m_tree_revision) {
                 break;
             }
             current = next_parent;
@@ -17672,7 +17869,7 @@ public:
         collect_focusables(effective_scope, list);
         if (list.empty()) return false;
 
-        if (!m_focused_node || !is_descendant_of(m_focused_node, effective_scope)) {
+        if (!m_focused_node || !is_descendant_of(focused_node(), effective_scope)) {
             request_focus(list.front().box, true);
             return true;
         }
@@ -17733,18 +17930,25 @@ public:
     }
 
     void forget_node(RenderBox* node) noexcept {
-        m_tree_mutated = true;
+        ++m_tree_revision;
         for (size_t i = m_focus_scopes.size(); i > 0; --i) {
-            if (m_focus_scopes[i - 1].root == node) {
+            if (m_focus_scopes[i - 1].root.matches(node)) {
                 m_focus_scopes.erase(m_focus_scopes.begin() + static_cast<ptrdiff_t>(i - 1));
-            } else if (m_focus_scopes[i - 1].saved_focus == node) {
+            } else if (m_focus_scopes[i - 1].saved_focus.matches(node)) {
                 m_focus_scopes[i - 1].saved_focus = nullptr;
             }
         }
-        if (m_focused_node == node) {
+        if (m_focused_node.matches(node)) {
             m_focused_node = nullptr;
             m_focus_visible = false;
         }
+    }
+
+    void reset_observers() noexcept {
+        m_focus_scopes.clear();
+        m_focused_node = nullptr;
+        m_focus_visible = false;
+        ++m_tree_revision;
     }
 
     void clear_focus() {
@@ -17754,8 +17958,8 @@ public:
 
 private:
     struct ScopeEntry {
-        RenderBox* root{nullptr};
-        RenderBox* saved_focus{nullptr};
+        MountedBoxRef<> root;
+        MountedBoxRef<> saved_focus;
         bool trap_focus{true};
     };
 
@@ -17791,9 +17995,9 @@ private:
         }
     }
 
-    RenderBox* m_focused_node{nullptr};
+    MountedBoxRef<> m_focused_node;
     bool m_focus_visible{false};
-    bool m_tree_mutated{false};
+    uint64_t m_tree_revision{};
     Fn<void(RenderBox*, RenderBox*)> m_on_focus_changed;
     std::vector<ScopeEntry> m_focus_scopes;
     std::vector<ShortcutEntry> m_shortcuts;
@@ -18015,9 +18219,10 @@ public:
     void handle_pointer_removed(int32_t device_id, const PointerEvent& src_event) {
         auto it = m_devices.find(device_id);
         if (it == m_devices.end()) return;
-        std::vector<RenderBox*> old_chain = std::move(it->second.annotations);
+        const auto revision = ++m_update_revision;
+        auto old_chain = std::move(it->second.annotations);
         m_devices.erase(it);
-        dispatch_exits(old_chain, src_event);
+        dispatch_exits(old_chain, src_event, revision);
         resolve_and_notify_cursor();
     }
 
@@ -18038,6 +18243,8 @@ public:
         state.last_event = event;
         state.connected = true;
 
+        // A nested update owns the scratch buffers from that point on.
+        const auto revision = ++m_update_revision;
         m_next_chain_scratch.clear();
         m_next_locals_scratch.clear();
         m_next_chain_scratch.reserve(hit_result.size());
@@ -18045,46 +18252,49 @@ public:
         for (const auto& entry : hit_result.path()) {
             if (!entry.target) continue;
             if (std::find(m_next_chain_scratch.begin(), m_next_chain_scratch.end(), entry.target) == m_next_chain_scratch.end()) {
-                m_next_chain_scratch.push_back(entry.target);
+                m_next_chain_scratch.emplace_back(entry.target);
                 m_next_locals_scratch.push_back(entry.local_position);
             }
         }
 
         // 计算离开集合（旧有新无，保持内->外顺序）与进入集合（新有旧无，反转为外->内顺序）
         m_exited_scratch.clear();
-        for (RenderBox* old_node : state.annotations) {
+        for (const auto& old : state.annotations) {
+            auto* old_node = old.get();
+            if (!old_node) continue;
             if (std::find(m_next_chain_scratch.begin(), m_next_chain_scratch.end(), old_node) == m_next_chain_scratch.end()) {
-                m_exited_scratch.push_back(old_node);
+                m_exited_scratch.push_back(old);
             }
         }
 
         m_entered_scratch.clear();
         m_entered_locals_scratch.clear();
         for (size_t i = m_next_chain_scratch.size(); i > 0; --i) {
-            RenderBox* node = m_next_chain_scratch[i - 1];
+            RenderBox* node = m_next_chain_scratch[i - 1].get();
             if (std::find(state.annotations.begin(), state.annotations.end(), node) == state.annotations.end()) {
-                m_entered_scratch.push_back(node);
+                m_entered_scratch.push_back(m_next_chain_scratch[i - 1]);
                 m_entered_locals_scratch.push_back(m_next_locals_scratch[i - 1]);
             }
         }
 
         state.annotations.assign(m_next_chain_scratch.begin(), m_next_chain_scratch.end());
 
-        m_destroyed_in_dispatch.clear();
 
         // 1. 先派发 Exit（内 -> 外）
-        dispatch_exits(m_exited_scratch, event);
+        dispatch_exits(m_exited_scratch, event, revision);
+        if (revision != m_update_revision) return;
 
         // 2. 再派发 Enter（外 -> 内）
         for (size_t i = 0; i < m_entered_scratch.size(); ++i) {
-            RenderBox* node = m_entered_scratch[i];
-            if (!node || is_destroyed_in_dispatch(node)) continue;
+            RenderBox* node = m_entered_scratch[i].get();
+            if (!node) continue;
             node->is_hovered = true;
             if (node->on_pointer_enter) {
                 PointerEnterEvent enter_ev;
                 copy_pointer_metadata(enter_ev, event);
                 enter_ev.local_position = m_entered_locals_scratch[i];
                 node->on_pointer_enter(enter_ev);
+                if (revision != m_update_revision) return;
             }
         }
 
@@ -18094,14 +18304,15 @@ public:
         const bool dispatch_hover = event.is_hover() && !event.down() &&
             (!event.synthesized || !m_exited_scratch.empty() || !m_entered_scratch.empty());
         if (dispatch_hover) {
-            for (const auto& entry : hit_result.path()) {
-                RenderBox* target = entry.target;
-                if (!target || is_destroyed_in_dispatch(target)) continue;
+            for (size_t i = 0; i < m_next_chain_scratch.size(); ++i) {
+                RenderBox* target = m_next_chain_scratch[i].get();
+                if (!target) continue;
                 PointerHoverEvent hover_ev;
                 copy_pointer_metadata(hover_ev, event);
-                hover_ev.local_position = entry.local_position;
+                hover_ev.local_position = m_next_locals_scratch[i];
                 if (target->on_pointer_hover) {
                     target->on_pointer_hover(hover_ev);
+                    if (revision != m_update_revision) return;
                 }
                 if (hover_ev.is_propagation_stopped()) {
                     break;
@@ -18109,7 +18320,6 @@ public:
             }
         }
 
-        m_destroyed_in_dispatch.clear();
         resolve_and_notify_cursor();
     }
 
@@ -18151,27 +18361,27 @@ public:
 
     void clear_all_devices(const PointerEvent& cause_event) {
         if (m_devices.empty()) return;
-        std::vector<RenderBox*> all_exits;
+        const auto revision = ++m_update_revision;
+        std::vector<MountedBoxRef<>> all_exits;
         for (auto& kv : m_devices) {
-            for (RenderBox* node : kv.second.annotations) {
-                if (std::find(all_exits.begin(), all_exits.end(), node) == all_exits.end()) {
-                    all_exits.push_back(node);
+            for (const auto& ref : kv.second.annotations) {
+                auto* node = ref.get();
+                if (node && std::find(all_exits.begin(), all_exits.end(), node) == all_exits.end()) {
+                    all_exits.push_back(ref);
                 }
             }
         }
         m_devices.clear();
-        m_destroyed_in_dispatch.clear();
-        dispatch_exits(all_exits, cause_event);
-        m_destroyed_in_dispatch.clear();
+        dispatch_exits(all_exits, cause_event, revision);
+        if (revision != m_update_revision) return;
         set_resolved_cursor(CursorShape::Arrow);
     }
 
     void forget_node(RenderBox* node) noexcept {
         if (!node) return;
-        m_destroyed_in_dispatch.push_back(node);
         for (auto& kv : m_devices) {
             auto& vec = kv.second.annotations;
-            vec.erase(std::remove(vec.begin(), vec.end(), node), vec.end());
+            std::erase_if(vec, [node](const auto& ref) { return ref.matches(node); });
         }
     }
 
@@ -18187,6 +18397,7 @@ public:
     }
 
     void clear() {
+        ++m_update_revision;
         m_devices.clear();
         m_active_cursor = CursorShape::Arrow;
     }
@@ -18196,7 +18407,7 @@ private:
         PointF last_position{0.0f, 0.0f};
         PointerDeviceKind device_kind{PointerDeviceKind::Mouse};
         PointerEvent last_event{};
-        std::vector<RenderBox*> annotations; // 内 -> 外
+        std::vector<MountedBoxRef<>> annotations; // 内 -> 外
         bool connected{false};
     };
 
@@ -18213,9 +18424,11 @@ private:
         dst.timestamp_ms = src.timestamp_ms;
     }
 
-    void dispatch_exits(const std::vector<RenderBox*>& exits, const PointerEvent& src_event) {
-        for (RenderBox* old_node : exits) {
-            if (!old_node || is_destroyed_in_dispatch(old_node)) continue;
+    void dispatch_exits(const std::vector<MountedBoxRef<>>& exits, const PointerEvent& src_event,
+                        uint64_t revision) {
+        for (const auto& ref : exits) {
+            auto* old_node = ref.get();
+            if (!old_node) continue;
             // 若无其他鼠标准备悬停在同一节点上，清除 is_hovered
             if (!is_node_hovered_by_any_device(old_node)) {
                 old_node->is_hovered = false;
@@ -18224,6 +18437,7 @@ private:
                     copy_pointer_metadata(exit_ev, src_event);
                     exit_ev.local_position = src_event.position - old_node->global_offset();
                     old_node->on_pointer_exit(exit_ev);
+                    if (revision != m_update_revision) return;
                 }
             }
         }
@@ -18243,7 +18457,8 @@ private:
         CursorShape next = CursorShape::Arrow;
         for (const auto& kv : m_devices) {
             if (!kv.second.connected) continue;
-            for (RenderBox* node : kv.second.annotations) {
+            for (const auto& ref : kv.second.annotations) {
+                auto* node = ref.get();
                 if (node && node->cursor_shape != CursorShape::Defer) {
                     next = node->cursor_shape;
                     break;
@@ -18264,17 +18479,12 @@ private:
         }
     }
 
-    [[nodiscard]] bool is_destroyed_in_dispatch(RenderBox* node) const noexcept {
-        return std::find(m_destroyed_in_dispatch.begin(), m_destroyed_in_dispatch.end(), node) !=
-               m_destroyed_in_dispatch.end();
-    }
-
+    uint64_t m_update_revision{};
     std::unordered_map<int32_t, DeviceState> m_devices;
-    std::vector<RenderBox*> m_destroyed_in_dispatch;
-    std::vector<RenderBox*> m_next_chain_scratch;
+    std::vector<MountedBoxRef<>> m_next_chain_scratch;
     std::vector<PointF> m_next_locals_scratch;
-    std::vector<RenderBox*> m_exited_scratch;
-    std::vector<RenderBox*> m_entered_scratch;
+    std::vector<MountedBoxRef<>> m_exited_scratch;
+    std::vector<MountedBoxRef<>> m_entered_scratch;
     std::vector<PointF> m_entered_locals_scratch;
     CursorShape m_active_cursor{CursorShape::Arrow};
     Fn<void(CursorShape)> m_on_cursor_changed;
@@ -18344,6 +18554,9 @@ public:
         if (!root && !m_hit_test_override && event.kind_tag != PointerEventKind::Cancel) return;
         DeferredUnmountQueue::DispatchScope unmount_guard;
 
+        if (m_is_dragging && !is_dragging()) end_drag_session();
+        // Nested dispatch must not reset an outer handler's mutation flag.
+        const auto revision = m_tree_revision;
         // 0. 兼容单测中构造 PointerEvent(PointerMove) 且无按键时自动归一化 Hover（桌面鼠标非拖拽态）
         PointerEventKind eff_kind = event.kind_tag;
         if (eff_kind == PointerEventKind::Move && event.device_kind != PointerDeviceKind::Touch &&
@@ -18398,7 +18611,8 @@ public:
                     m_mouse_tracker.update_with_hit_test(event, hit);
                 }
 
-                m_hit_tests[event.pointer] = hit;
+                if (revision != m_tree_revision) break;
+                capture_path(event.pointer, hit);
                 if (RenderBox* first = hit.first_target()) {
                     m_active_targets[event.pointer] = first;
                     first->is_active = true;
@@ -18422,7 +18636,6 @@ public:
 
                 // 沿命中路径从叶子向根调用 handle_event (触发 GestureRecognizer::add_pointer 与原始 listener)
                 // 注意：即使子节点在原始 listener 调用 stop_propagation()，仍需继续将祖先手势识别器加入 Arena 公平竞争
-                m_tree_mutated = false;
                 bool raw_stopped = false;
                 for (const auto& entry : hit.path()) {
                     RenderBox* target = entry.target;
@@ -18443,7 +18656,7 @@ public:
                             }
                         }
                     }
-                    if (m_tree_mutated) {
+                    if (revision != m_tree_revision) {
                         break;
                     }
                 }
@@ -18465,15 +18678,18 @@ public:
                             : 25.0f;
                         if (dx * dx + dy * dy >= slop_sq) {
                             DragPayload payload;
-                            payload.source = m_drag_candidate;
+                            payload.source = m_drag_candidate.get();
                             DragEvent start_ev(DragEventType::DragStart, event.position, std::move(payload), event.modifiers);
                             start_ev.local_position = event.position - m_drag_candidate->global_offset();
+                            const auto candidate = m_drag_candidate;
                             cand_dh->on_drag_start(start_ev);
+                            if (!candidate || candidate.get() != m_drag_candidate.get() ||
+                                m_drag_pointer_id != event.pointer || m_is_dragging) break;
                             if (start_ev.accepted || !start_ev.payload.empty()) {
                                 m_is_dragging = true;
                                 m_drag_source = m_drag_candidate;
                                 m_drag_payload = std::move(start_ev.payload);
-                                m_drag_payload.source = m_drag_source;
+                                m_drag_payload.source = m_drag_source.get();
                                 m_drop_target = nullptr;
                                 PointerEvent cancel_ev = event;
                                 cancel_ev.kind_tag = PointerEventKind::Cancel;
@@ -18489,15 +18705,14 @@ public:
                 if (m_is_dragging && event.pointer == m_drag_pointer_id) {
                     HitTestResult drag_hit = perform_hit_test(root, event.position, event.device_kind);
                     RenderBox* new_drop = find_drop_target(drag_hit);
-                    if (new_drop != m_drop_target) {
-                        m_tree_mutated = false;
+                    if (new_drop != m_drop_target.get()) {
                         if (m_drop_target) {
                             DragEvent leave_ev(DragEventType::DragLeave, event.position, m_drag_payload, event.modifiers);
                             leave_ev.local_position = event.position - m_drop_target->global_offset();
                             InputMessage msg = InputMessage::make_drag_drop(&leave_ev);
                             m_drop_target->handle_input_message(msg);
                         }
-                        if (m_tree_mutated) break;
+                        if (revision != m_tree_revision) break;
                         m_drop_target = new_drop;
                         if (m_drop_target) {
                             DragEvent enter_ev(DragEventType::DragEnter, event.position, m_drag_payload, event.modifiers);
@@ -18505,10 +18720,9 @@ public:
                             InputMessage msg = InputMessage::make_drag_drop(&enter_ev);
                             m_drop_target->handle_input_message(msg);
                         }
-                        if (m_tree_mutated) break;
+                        if (revision != m_tree_revision) break;
                     }
                     if (m_drop_target) {
-                        m_tree_mutated = false;
                         DragEvent over_ev(DragEventType::DragOver, event.position, m_drag_payload, event.modifiers);
                         over_ev.local_position = event.position - m_drop_target->global_offset();
                         InputMessage msg = InputMessage::make_drag_drop(&over_ev);
@@ -18518,21 +18732,20 @@ public:
                 }
 
                 // 2. 通过 PointerRouter 直接通知竞争中的 GestureRecognizer（零 HitTest）
-                m_tree_mutated = false;
                 m_binding_ctx.pointer_router.route(event);
 
                 // 3. 沿 PointerDown 缓存路径派发 raw Move（若路由期间触发了节点销毁则跳过悬空路径）
-                if (!m_tree_mutated) {
+                if (revision == m_tree_revision) {
                     if (auto hit_it = m_hit_tests.find(event.pointer); hit_it != m_hit_tests.end()) {
-                        const HitTestResult cached = hit_it->second;
-                        for (const auto& entry : cached.path()) {
-                            RenderBox* target = entry.target;
+                        const CapturedPath cached = hit_it->second;
+                        for (const auto& entry : cached) {
+                            RenderBox* target = entry.target.get();
                             if (!target) continue;
                             PointerEvent local_ev = event.transformed(event.position + entry.viewport_offset - target->global_offset());
                             HitTestEntry dyn_entry{target, local_ev.local_position, entry.viewport_offset};
                             InputMessage ptr_msg = InputMessage::make_pointer(&local_ev, &dyn_entry, &m_binding_ctx, &m_signal_resolver);
                             const InputMessageResult ptr_res = target->handle_input_message(ptr_msg);
-                            if (m_tree_mutated || local_ev.is_propagation_stopped() || ptr_res == InputMessageResult::ConsumedAndStop) {
+                            if (revision != m_tree_revision || local_ev.is_propagation_stopped() || ptr_res == InputMessageResult::ConsumedAndStop) {
                                 break;
                             }
                         }
@@ -18544,7 +18757,8 @@ public:
                 if (m_is_dragging && event.pointer == m_drag_pointer_id) {
                     HitTestResult drop_hit = perform_hit_test(root, event.position, event.device_kind);
                     RenderBox* drop_node = find_drop_target(drop_hit);
-                    if (!drop_node) drop_node = m_drop_target;
+                    if (!drop_node) drop_node = m_drop_target.get();
+                    m_drop_target = drop_node;
                     bool dropped = false;
                     if (drop_node) {
                         DragEvent drop_ev(DragEventType::Drop, event.position, m_drag_payload, event.modifiers);
@@ -18553,7 +18767,7 @@ public:
                         const InputMessageResult res = drop_node->handle_input_message(msg);
                         dropped = drop_ev.accepted || (res != InputMessageResult::Ignored);
                     }
-                    if (m_drag_source) {
+                    if (is_dragging()) {
                         DragEvent end_ev(DragEventType::DragEnd, event.position, m_drag_payload, event.modifiers);
                         end_ev.local_position = event.position - m_drag_source->global_offset();
                         end_ev.accepted = dropped;
@@ -18575,26 +18789,25 @@ public:
                 }
 
                 // 取出并移除该 pointer 的缓存 HitTest 路径
-                HitTestResult cached;
+                CapturedPath cached;
                 if (auto hit_it = m_hit_tests.find(event.pointer); hit_it != m_hit_tests.end()) {
                     cached = std::move(hit_it->second);
                     m_hit_tests.erase(hit_it);
                 }
 
                 // 先路由给 PointerRouter（使 Tap/Drag 在 sweep 前拿到 Up 事件）
-                m_tree_mutated = false;
                 m_binding_ctx.pointer_router.route(event);
 
                 // 沿缓存路径派发 raw Up（若路由回调已销毁子树则禁止访问栈上旧 cached 路径）
-                if (!m_tree_mutated) {
-                    for (const auto& entry : cached.path()) {
-                        RenderBox* target = entry.target;
+                if (revision == m_tree_revision) {
+                    for (const auto& entry : cached) {
+                        RenderBox* target = entry.target.get();
                         if (!target) continue;
                         PointerEvent local_ev = event.transformed(event.position + entry.viewport_offset - target->global_offset());
                         HitTestEntry dyn_entry{target, local_ev.local_position, entry.viewport_offset};
                         InputMessage ptr_msg = InputMessage::make_pointer(&local_ev, &dyn_entry, &m_binding_ctx, &m_signal_resolver);
                         const InputMessageResult ptr_res = target->handle_input_message(ptr_msg);
-                        if (m_tree_mutated || local_ev.is_propagation_stopped() || ptr_res == InputMessageResult::ConsumedAndStop) {
+                        if (revision != m_tree_revision || local_ev.is_propagation_stopped() || ptr_res == InputMessageResult::ConsumedAndStop) {
                             break;
                         }
                     }
@@ -18617,22 +18830,21 @@ public:
                 break;
             }
             case PointerEventKind::Cancel: {
-                HitTestResult cached;
+                CapturedPath cached;
                 if (auto hit_it = m_hit_tests.find(event.pointer); hit_it != m_hit_tests.end()) {
                     cached = std::move(hit_it->second);
                     m_hit_tests.erase(hit_it);
                 }
-                m_tree_mutated = false;
                 m_binding_ctx.pointer_router.route(event);
-                if (!m_tree_mutated) {
-                    for (const auto& entry : cached.path()) {
-                        RenderBox* target = entry.target;
+                if (revision == m_tree_revision) {
+                    for (const auto& entry : cached) {
+                        RenderBox* target = entry.target.get();
                         if (!target) continue;
                         PointerEvent local_ev = event.transformed(Vec2{-10000.0f, -10000.0f});
                         HitTestEntry dyn_entry{target, local_ev.local_position};
                         InputMessage ptr_msg = InputMessage::make_pointer(&local_ev, &dyn_entry, &m_binding_ctx, &m_signal_resolver);
                         target->handle_input_message(ptr_msg);
-                        if (m_tree_mutated) break;
+                        if (revision != m_tree_revision) break;
                     }
                 }
                 clear_active_for_pointer(event.pointer);
@@ -18651,22 +18863,21 @@ public:
             case PointerEventKind::Scroll: {
                 HitTestResult hit = perform_hit_test(root, event.position, event.device_kind);
                 m_signal_resolver.reset();
-                m_tree_mutated = false;
                 for (const auto& entry : hit.path()) {
                     RenderBox* target = entry.target;
                     if (!target) continue;
                     PointerEvent local_ev = event.transformed(entry.local_position);
                     InputMessage ptr_msg = InputMessage::make_pointer(&local_ev, &entry, &m_binding_ctx, &m_signal_resolver);
                     target->handle_input_message(ptr_msg);
-                    if (m_tree_mutated) break;
+                    if (revision != m_tree_revision) break;
                 }
                 m_signal_resolver.resolve(static_cast<const PointerSignalEvent&>(event));
                 break;
             }
             case PointerEventKind::PanZoomStart: {
                 HitTestResult hit = perform_hit_test(root, event.position, PointerDeviceKind::Trackpad);
-                m_hit_tests[event.pointer] = hit;
-                m_tree_mutated = false;
+                if (revision != m_tree_revision) break;
+                capture_path(event.pointer, hit);
                 bool raw_stopped = false;
                 for (const auto& entry : hit.path()) {
                     RenderBox* target = entry.target;
@@ -18687,45 +18898,43 @@ public:
                             }
                         }
                     }
-                    if (m_tree_mutated) break;
+                    if (revision != m_tree_revision) break;
                 }
                 m_binding_ctx.gesture_arena.close(event.pointer);
                 break;
             }
             case PointerEventKind::PanZoomUpdate: {
-                m_tree_mutated = false;
                 m_binding_ctx.pointer_router.route(event);
-                if (!m_tree_mutated) {
+                if (revision == m_tree_revision) {
                     if (auto hit_it = m_hit_tests.find(event.pointer); hit_it != m_hit_tests.end()) {
-                        const HitTestResult cached = hit_it->second;
-                        for (const auto& entry : cached.path()) {
+                        const CapturedPath cached = hit_it->second;
+                        for (const auto& entry : cached) {
                             if (!entry.target) continue;
                             PointerEvent local_ev = event.transformed(event.position + entry.viewport_offset - entry.target->global_offset());
-                            HitTestEntry dyn_entry{entry.target, local_ev.local_position, entry.viewport_offset};
+                            HitTestEntry dyn_entry{entry.target.get(), local_ev.local_position, entry.viewport_offset};
                             InputMessage ptr_msg = InputMessage::make_pointer(&local_ev, &dyn_entry, &m_binding_ctx, &m_signal_resolver);
                             const InputMessageResult ptr_res = entry.target->handle_input_message(ptr_msg);
-                            if (m_tree_mutated || local_ev.is_propagation_stopped() || ptr_res == InputMessageResult::ConsumedAndStop) break;
+                            if (revision != m_tree_revision || local_ev.is_propagation_stopped() || ptr_res == InputMessageResult::ConsumedAndStop) break;
                         }
                     }
                 }
                 break;
             }
             case PointerEventKind::PanZoomEnd: {
-                HitTestResult cached;
+                CapturedPath cached;
                 if (auto hit_it = m_hit_tests.find(event.pointer); hit_it != m_hit_tests.end()) {
                     cached = std::move(hit_it->second);
                     m_hit_tests.erase(hit_it);
                 }
-                m_tree_mutated = false;
                 m_binding_ctx.pointer_router.route(event);
-                if (!m_tree_mutated) {
-                    for (const auto& entry : cached.path()) {
+                if (revision == m_tree_revision) {
+                    for (const auto& entry : cached) {
                         if (!entry.target) continue;
                         PointerEvent local_ev = event.transformed(event.position + entry.viewport_offset - entry.target->global_offset());
-                        HitTestEntry dyn_entry{entry.target, local_ev.local_position, entry.viewport_offset};
+                        HitTestEntry dyn_entry{entry.target.get(), local_ev.local_position, entry.viewport_offset};
                         InputMessage ptr_msg = InputMessage::make_pointer(&local_ev, &dyn_entry, &m_binding_ctx, &m_signal_resolver);
                         const InputMessageResult ptr_res = entry.target->handle_input_message(ptr_msg);
-                        if (m_tree_mutated || local_ev.is_propagation_stopped() || ptr_res == InputMessageResult::ConsumedAndStop) break;
+                        if (revision != m_tree_revision || local_ev.is_propagation_stopped() || ptr_res == InputMessageResult::ConsumedAndStop) break;
                     }
                 }
                 m_binding_ctx.gesture_arena.sweep(event.pointer);
@@ -18739,12 +18948,14 @@ public:
     // 帧布局 / 滚动变动后刷新所有悬停设备与光标
     void refresh_hover_after_frame(RenderBox* root) {
         if (!root && !m_hit_test_override) return;
+        DeferredUnmountQueue::DispatchScope unmount_guard;
         m_mouse_tracker.update_all_devices([this, root](PointF pos) {
             return perform_hit_test(root, pos, PointerDeviceKind::Mouse);
         });
     }
 
     void tick_gestures(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
         m_binding_ctx.tick(now);
     }
 
@@ -18756,6 +18967,8 @@ public:
                             const std::vector<std::string>& files,
                             KeyModifiers mods = {}) {
         if ((!root && !m_hit_test_override) || files.empty()) return false;
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        const auto revision = m_tree_revision;
         HitTestResult result = perform_hit_test(root, position, PointerDeviceKind::Mouse);
 
         DragPayload payload;
@@ -18764,28 +18977,35 @@ public:
         payload.source = nullptr;
 
         DragEvent ev(DragEventType::Drop, position, std::move(payload), mods);
-        m_tree_mutated = false;
         for (const auto& entry : result.path()) {
             RenderBox* target = entry.target;
             if (!target) continue;
             ev.local_position = entry.local_position;
             InputMessage msg = InputMessage::make_drag_drop(&ev);
             const InputMessageResult res = target->handle_input_message(msg);
-            if (res != InputMessageResult::Ignored || ev.accepted || ev.is_propagation_stopped() || m_tree_mutated) {
+            if (res != InputMessageResult::Ignored || ev.accepted || ev.is_propagation_stopped() || revision != m_tree_revision) {
                 return true;
             }
         }
         return false;
     }
 
-    [[nodiscard]] bool is_dragging() const noexcept { return m_is_dragging; }
-    [[nodiscard]] const DragPayload& active_drag_payload() const noexcept { return m_drag_payload; }
+    [[nodiscard]] bool is_dragging() const noexcept {
+        return m_is_dragging && m_drag_source && (m_drop_target.matches(nullptr) || m_drop_target);
+    }
+    [[nodiscard]] const DragPayload& active_drag_payload() const noexcept {
+        static const DragPayload empty{};
+        return is_dragging() ? m_drag_payload : empty;
+    }
 
     // 通过 HardwareKeyboard 状态机 + FocusManager 冒泡派发物理按键事件
     KeyEventResult dispatch_platform_key_event(FocusManager& focus_mgr, RenderBox* key_root, const PlatformEvent& pe) {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        const MountedBoxRef scope(key_root);
         const auto events = m_hardware_keyboard.process_platform_key(pe);
         KeyEventResult final_result = KeyEventResult::Ignored;
         for (const auto& ev : events) {
+            if (key_root && !scope) break;
             const KeyEventResult r = dispatch_key_event_direct(focus_mgr, key_root, ev);
             if (r != KeyEventResult::Ignored) {
                 final_result = r;
@@ -18796,16 +19016,21 @@ public:
 
     KeyEventResult dispatch_key_event_direct(FocusManager& focus_mgr, RenderBox* key_root, const KeyEvent& ev) {
         DeferredUnmountQueue::DispatchScope unmount_guard;
+        const MountedBoxRef scope(key_root);
         KeyEventResult res = m_hardware_keyboard.dispatch_global_handlers(ev);
         if (res != KeyEventResult::Ignored) {
             return res;
         }
+        if (key_root && !scope) return KeyEventResult::Ignored;
         return focus_mgr.dispatch_key_event(key_root, ev);
     }
 
     void on_window_focus_lost(FocusManager& focus_mgr, RenderBox* key_root, uint64_t timestamp_ms = 0) {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        const MountedBoxRef scope(key_root);
         const auto releases = m_hardware_keyboard.clear_pressed_keys(timestamp_ms);
         for (const auto& ev : releases) {
+            if (key_root && !scope) break;
             dispatch_key_event_direct(focus_mgr, key_root, ev);
         }
         cancel_active_interaction();
@@ -18813,9 +19038,9 @@ public:
 
     [[nodiscard]] RenderBox* active_target(uint32_t pointer_id = 0) const noexcept {
         if (auto it = m_active_targets.find(pointer_id); it != m_active_targets.end()) {
-            return it->second;
+            return it->second.get();
         }
-        return m_active_targets.empty() ? nullptr : m_active_targets.begin()->second;
+        return m_active_targets.empty() ? nullptr : m_active_targets.begin()->second.get();
     }
 
     [[nodiscard]] bool has_active_pointer(uint32_t pointer_id) const noexcept {
@@ -18825,24 +19050,22 @@ public:
 
     void forget_node(RenderBox* node) noexcept {
         if (!node) return;
-        m_tree_mutated = true;
+        ++m_tree_revision;
         m_mouse_tracker.forget_node(node);
         for (auto it = m_active_targets.begin(); it != m_active_targets.end(); ) {
-            if (it->second == node) {
+            if (it->second.matches(node)) {
                 it = m_active_targets.erase(it);
             } else {
                 ++it;
             }
         }
-        for (auto& kv : m_hit_tests) {
-            auto& path = kv.second.path();
-            path.erase(std::remove_if(path.begin(), path.end(), [node](const HitTestEntry& e) {
-                return e.target == node;
-            }), path.end());
+        for (auto it = m_hit_tests.begin(); it != m_hit_tests.end();) {
+            std::erase_if(it->second, [node](const auto& e) { return e.target.matches(node); });
+            if (it->second.empty()) it = m_hit_tests.erase(it);
+            else ++it;
         }
-        if (m_drag_candidate == node) m_drag_candidate = nullptr;
-        if (m_drag_source == node) m_drag_source = nullptr;
-        if (m_drop_target == node) m_drop_target = nullptr;
+        if (m_drag_candidate.matches(node) || m_drag_source.matches(node) ||
+            m_drag_payload.source == node || m_drop_target.matches(node)) end_drag_session();
     }
 
     void cancel_active_interaction() {
@@ -18862,6 +19085,7 @@ public:
     }
 
     void clear() {
+        ++m_tree_revision;
         m_mouse_tracker.clear();
         m_hardware_keyboard.reset();
         m_binding_ctx.pointer_router.clear();
@@ -18908,16 +19132,30 @@ private:
     HardwareKeyboard m_hardware_keyboard;
     HitTestOverrideFn m_hit_test_override;
 
-    std::unordered_map<uint32_t, HitTestResult> m_hit_tests;
-    std::unordered_map<uint32_t, RenderBox*> m_active_targets;
-    bool m_tree_mutated{false};
+    // Only retained paths pay for mount checks. Ordinary hit testing stays raw.
+    struct Capture {
+        MountedBoxRef<> target;
+        Vec2 viewport_offset;
+    };
+    using CapturedPath = std::vector<Capture>;
+    void capture_path(uint32_t pointer, const HitTestResult& hit) {
+        auto& path = m_hit_tests[pointer];
+        path.clear();
+        path.reserve(hit.size());
+        for (const auto& entry : hit.path()) {
+            if (entry.target) path.push_back({MountedBoxRef(entry.target), entry.viewport_offset});
+        }
+    }
+    std::unordered_map<uint32_t, CapturedPath> m_hit_tests;
+    std::unordered_map<uint32_t, MountedBoxRef<>> m_active_targets;
+    uint64_t m_tree_revision{};
 
     bool m_is_dragging{false};
     PointF m_drag_start_pos{0.0f, 0.0f};
     uint32_t m_drag_pointer_id{0};
-    RenderBox* m_drag_candidate{nullptr};
-    RenderBox* m_drag_source{nullptr};
-    RenderBox* m_drop_target{nullptr};
+    MountedBoxRef<> m_drag_candidate;
+    MountedBoxRef<> m_drag_source;
+    MountedBoxRef<> m_drop_target;
     DragPayload m_drag_payload{};
 };
 
@@ -18939,108 +19177,115 @@ public:
     DragDropManager() = default;
 
     void begin_drag(RenderBox* source, DragPayload payload, PointF start_pos) {
-        cancel_drag();
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        const MountedBoxRef next(source);
+        if (m_finishing) reset_for_tree_change();
+        else cancel_drag();
+        if (m_active || (source && !next)) return;
+        ++m_session;
         m_active = true;
-        m_source = source;
+        m_source = next;
         m_payload = std::move(payload);
         m_payload.source = source;
         m_last_pos = start_pos;
-        if (m_source) {
-            DragEvent start_ev(DragEventType::DragStart, start_pos, m_payload);
-            start_ev.local_position = start_pos - m_source->global_offset();
-            InputMessage msg = InputMessage::make_drag_drop(&start_ev);
-            m_source->handle_input_message(msg);
-        }
+        if (source) send(source, DragEventType::DragStart, start_pos);
     }
 
     void update_drag(RenderBox* root, PointF global_pos, KeyModifiers mods = {}) {
-        if (!m_active || !root) return;
+        if (!is_dragging() || m_finishing || !root) return;
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        const auto session = m_session;
         m_last_pos = global_pos;
         HitTestResult hit;
         root->hit_test(hit, global_pos);
-
+        if (!current(session)) return;
         RenderBox* next_target = find_drop_target(hit);
-        if (next_target != m_current_target) {
-            if (m_current_target) {
-                DragEvent leave_ev(DragEventType::DragLeave, global_pos, m_payload, mods);
-                leave_ev.local_position = global_pos - m_current_target->global_offset();
-                InputMessage msg = InputMessage::make_drag_drop(&leave_ev);
-                m_current_target->handle_input_message(msg);
+        if (next_target != m_current_target.get()) {
+            const MountedBoxRef next(next_target);
+            if (auto* previous = m_current_target.get()) {
+                send(previous, DragEventType::DragLeave, global_pos, mods);
             }
-            m_current_target = next_target;
-            if (m_current_target) {
-                DragEvent enter_ev(DragEventType::DragEnter, global_pos, m_payload, mods);
-                enter_ev.local_position = global_pos - m_current_target->global_offset();
-                InputMessage msg = InputMessage::make_drag_drop(&enter_ev);
-                m_current_target->handle_input_message(msg);
-            }
+            if (!current(session) || (next_target && !next)) return;
+            m_current_target = next;
+            if (next_target) send(next_target, DragEventType::DragEnter, global_pos, mods);
         }
-        if (m_current_target) {
-            DragEvent over_ev(DragEventType::DragOver, global_pos, m_payload, mods);
-            over_ev.local_position = global_pos - m_current_target->global_offset();
-            InputMessage msg = InputMessage::make_drag_drop(&over_ev);
-            m_current_target->handle_input_message(msg);
+        if (current(session) && m_current_target) {
+            send(m_current_target.get(), DragEventType::DragOver, global_pos, mods);
         }
     }
 
     bool end_drag(RenderBox* root, PointF global_pos, KeyModifiers mods = {}) {
-        if (!m_active) return false;
-        m_last_pos = global_pos;
-        bool dropped = false;
-
-        RenderBox* target = m_current_target;
+        if (!is_dragging() || m_finishing) return false;
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        const auto session = m_session;
+        m_finishing = true;
         if (root) {
             HitTestResult hit;
             root->hit_test(hit, global_pos);
-            if (RenderBox* hit_target = find_drop_target(hit)) {
-                target = hit_target;
-            }
+            if (!current(session)) return false;
+            if (auto* target = find_drop_target(hit)) m_current_target = target;
         }
-        if (target) {
-            DragEvent drop_ev(DragEventType::Drop, global_pos, m_payload, mods);
-            drop_ev.local_position = global_pos - target->global_offset();
-            InputMessage msg = InputMessage::make_drag_drop(&drop_ev);
-            const InputMessageResult res = target->handle_input_message(msg);
-            dropped = drop_ev.accepted || (res != InputMessageResult::Ignored);
+        const bool dropped = m_current_target &&
+            send(m_current_target.get(), DragEventType::Drop, global_pos, mods);
+        if (current(session) && m_source) {
+            send(m_source.get(), DragEventType::DragEnd, global_pos, mods, dropped);
         }
-        if (m_source) {
-            DragEvent end_ev(DragEventType::DragEnd, global_pos, m_payload, mods);
-            end_ev.local_position = global_pos - m_source->global_offset();
-            end_ev.accepted = dropped;
-            InputMessage msg = InputMessage::make_drag_drop(&end_ev);
-            m_source->handle_input_message(msg);
-        }
-        reset();
+        if (m_session == session) reset_for_tree_change();
         return dropped;
     }
 
     void cancel_drag() {
-        if (!m_active) return;
-        if (m_current_target) {
-            DragEvent leave_ev(DragEventType::DragLeave, m_last_pos, m_payload);
-            leave_ev.local_position = m_last_pos - m_current_target->global_offset();
-            InputMessage msg = InputMessage::make_drag_drop(&leave_ev);
-            m_current_target->handle_input_message(msg);
+        if (!m_active || m_finishing) return;
+        DeferredUnmountQueue::DispatchScope unmount_guard;
+        const auto session = m_session;
+        m_finishing = true;
+        if (is_dragging() && m_current_target) {
+            send(m_current_target.get(), DragEventType::DragLeave, m_last_pos);
         }
-        if (m_source) {
-            DragEvent end_ev(DragEventType::DragEnd, m_last_pos, m_payload);
-            end_ev.local_position = m_last_pos - m_source->global_offset();
-            InputMessage msg = InputMessage::make_drag_drop(&end_ev);
-            m_source->handle_input_message(msg);
-        }
-        reset();
+        if (current(session) && m_source) send(m_source.get(), DragEventType::DragEnd, m_last_pos);
+        if (m_session == session) reset_for_tree_change();
     }
 
     void on_node_destroyed(RenderBox* node) noexcept {
-        if (m_source == node) m_source = nullptr;
-        if (m_current_target == node) m_current_target = nullptr;
+        if (node && (m_source.matches(node) || m_current_target.matches(node) || m_payload.source == node)) {
+            reset_for_tree_change();
+        }
     }
 
-    [[nodiscard]] bool is_dragging() const noexcept { return m_active; }
-    [[nodiscard]] RenderBox* current_target() const noexcept { return m_current_target; }
-    [[nodiscard]] const DragPayload& payload() const noexcept { return m_payload; }
+    void reset_for_tree_change() noexcept {
+        ++m_session;
+        m_active = m_finishing = false;
+        m_source = nullptr;
+        m_current_target = nullptr;
+        m_payload = {};
+        m_last_pos = {};
+    }
+
+    [[nodiscard]] bool is_dragging() const noexcept {
+        return m_active && (!m_payload.source || m_source) &&
+               (m_current_target.matches(nullptr) || m_current_target);
+    }
+    [[nodiscard]] RenderBox* current_target() const noexcept {
+        return is_dragging() ? m_current_target.get() : nullptr;
+    }
+    [[nodiscard]] const DragPayload& payload() const noexcept {
+        static const DragPayload empty{};
+        return is_dragging() ? m_payload : empty;
+    }
 
 private:
+    bool current(uint64_t session) const noexcept {
+        return session == m_session && is_dragging();
+    }
+
+    bool send(RenderBox* target, DragEventType kind, PointF pos, KeyModifiers mods = {}, bool accepted = false) {
+        DragEvent event(kind, pos, m_payload, mods);
+        event.local_position = pos - target->global_offset();
+        event.accepted = accepted;
+        auto result = target->handle_input_message(InputMessage::make_drag_drop(&event));
+        return event.accepted || result != InputMessageResult::Ignored;
+    }
+
     [[nodiscard]] static RenderBox* find_drop_target(const HitTestResult& hit) noexcept {
         for (const auto& entry : hit.path()) {
             if (!entry.target) continue;
@@ -19053,17 +19298,11 @@ private:
         return nullptr;
     }
 
-    void reset() noexcept {
-        m_active = false;
-        m_source = nullptr;
-        m_current_target = nullptr;
-        m_payload = DragPayload{};
-        m_last_pos = PointF{0.0f, 0.0f};
-    }
-
-    bool m_active{false};
-    RenderBox* m_source{nullptr};
-    RenderBox* m_current_target{nullptr};
+    uint64_t m_session{};
+    bool m_active{};
+    bool m_finishing{};
+    MountedBoxRef<> m_source;
+    MountedBoxRef<> m_current_target;
     DragPayload m_payload{};
     PointF m_last_pos{0.0f, 0.0f};
 };
@@ -19297,6 +19536,29 @@ namespace ktui {
 
 class Application;
 class PaintContext;
+class Window;
+
+// UI-thread reference to this particular open window, including stack-owned
+// windows. Neither a reused address nor a reused public id revives a callback.
+class WindowRef {
+public:
+    WindowRef() noexcept = default;
+    explicit WindowRef(Window* window) noexcept;
+    [[nodiscard]] Window* get() const noexcept {
+        auto token = m_token.lock();
+        return token ? *token : nullptr;
+    }
+    [[nodiscard]] explicit operator bool() const noexcept { return get() != nullptr; }
+    [[nodiscard]] bool operator==(const Window* window) const noexcept { return get() == window; }
+    [[nodiscard]] Window* operator->() const noexcept {
+        auto* win = get();
+        assert(win && "Access to a closed window");
+        return win;
+    }
+
+private:
+    std::weak_ptr<Window*> m_token;
+};
 
 // 逻辑应用窗口抽象 (Logical Application Window)
 // 声明与实现分离至 KTUI/src/app/window.cpp，按子模块划分输入路由、标题栏、浮层与帧渲染职责
@@ -19319,6 +19581,9 @@ public:
 
     // 公开扩展 API：供外部多窗口控件（如 KTUI-Extras DockPanel）在子树迁移前安全清理输入/焦点/无障碍引用
     void forget_subtree(RenderNode* root) noexcept;
+
+    [[nodiscard]] WindowRef ref() noexcept { return WindowRef(this); }
+    [[nodiscard]] static Window* for_node(const RenderNode* node) noexcept;
 
     [[nodiscard]] static bool is_live_window(const Window* w) noexcept {
         return w && std::find(s_live_windows.begin(), s_live_windows.end(), w) != s_live_windows.end();
@@ -19400,12 +19665,13 @@ public:
     [[nodiscard]] bool show_titlebar() const noexcept { return m_show_titlebar; }
     [[nodiscard]] bool has_custom_titlebar() const { return m_show_titlebar && !is_decorated(); }
     [[nodiscard]] float titlebar_height() const { return has_custom_titlebar() ? m_titlebar.height() : 0.0f; }
-    void set_titlebar_center_widget(WidgetPtr widget) {
-        DeferredUnmountQueue::global().defer(m_titlebar_center_box);
-        m_titlebar_center_widget = std::move(widget);
-        m_titlebar_center_box = m_titlebar_center_widget ? m_titlebar_center_widget->create_render_node() : nullptr;
-        request_redraw();
+    [[nodiscard]] float window_origin_y_for_node(const RenderNode* node) const {
+        if (!node) return titlebar_height();
+        const RenderNode* root = node;
+        while (root->parent()) root = root->parent();
+        return (root == m_root_render_box.get()) ? titlebar_height() : 0.0f;
     }
+    void set_titlebar_center_widget(WidgetPtr widget);
     [[nodiscard]] const std::shared_ptr<RenderBox>& titlebar_center_box() const noexcept { return m_titlebar_center_box; }
     // 允许自定义无边框浮窗（如 DockPanel 浮动工具窗）注册自定义非客户区命中测试（例如返回 MaximizeBtn 以对接 Win11 分屏布局 Snap Layouts）
     void set_custom_hit_test(Fn<TitlebarHitTest(PointF)> cb) { m_custom_hit_test = std::move(cb); }
@@ -19422,6 +19688,7 @@ public:
         return m_event_dispatcher.has_active_gestures() || (m_touch_lp_active && !m_touch_lp_fired);
     }
     bool tick_gestures() {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
         const auto before = m_needs_redraw;
         const auto now = std::chrono::steady_clock::now();
         m_event_dispatcher.tick_gestures(now);
@@ -19429,6 +19696,7 @@ public:
         return m_needs_redraw != before;
     }
     bool trigger_active_gesture_timers_for_test() {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
         const bool had = has_pending_gesture_timers();
         const auto future = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         m_event_dispatcher.tick_gestures(future);
@@ -19530,7 +19798,7 @@ public:
     [[nodiscard]] Window* find_os_popup_by_native_handle(void* native_handle) noexcept;
     void request_redraw_os_popups();
     [[nodiscard]] Window* owner_window() const noexcept { return m_owner_window; }
-    [[nodiscard]] bool is_os_popup() const noexcept { return m_owner_window != nullptr; }
+    [[nodiscard]] bool is_os_popup() const noexcept { return m_is_popup; }
 
     // 显式在屏幕绝对坐标弹出独立 OS 无边框顶层浮窗 (不抢占主窗口焦点，突破主窗口裁切边界)
     std::unique_ptr<Window> open_os_popup(Rect local_rect, std::shared_ptr<RenderBox> content, bool transparent = false);
@@ -19542,6 +19810,7 @@ public:
         return false;
     }
     bool tick_blinking_cursor() {
+        DeferredUnmountQueue::DispatchScope unmount_guard;
         if (auto* client = (m_focus_manager.focused_node() ? m_focus_manager.focused_node()->as_text_input_client() : nullptr)) {
             if (client->accepts_text_input()) return client->tick_cursor_blink();
         }
@@ -19630,7 +19899,10 @@ public:
 #endif
 
     // ==================== 重绘调度与生命周期 ====================
-    void request_redraw() noexcept { m_needs_redraw = true; }
+    void request_redraw() noexcept {
+        m_needs_redraw = true;
+        m_direct_repaint_box = nullptr;
+    }
     [[nodiscard]] bool needs_redraw() const noexcept {
         return m_needs_redraw || m_overlay_manager.needs_redraw() ||
                m_transition_ctrl.is_ripple_active() || m_transition_ctrl.is_crossfade_active() ||
@@ -19661,6 +19933,13 @@ private:
     SceneTransitionController m_transition_ctrl;
 
     void ensure_renderer();
+    enum class CloseRequest { None, Native, Event };
+    bool request_close(CloseRequest source);
+    void finish_close();
+    void clear_titlebar_center();
+    void unbind_ime();
+    void forget_box(RenderBox* box) noexcept;
+    static void on_subtree_detached(RenderNode* parent, RenderNode* child) noexcept;
     [[nodiscard]] Rect offset_ime_rect(Rect r) const;
     void init_internal_hooks();
     bool prepare_external_frame();
@@ -19670,7 +19949,10 @@ private:
 
     static void on_render_box_destroyed(RenderBox* box) noexcept;
 
+    friend class WindowRef;
+    std::shared_ptr<Window*> m_window_token{std::make_shared<Window*>(this)};
     uint32_t m_id{0};
+    uint64_t m_content_revision{};
     void tick_touch_long_press(std::chrono::steady_clock::time_point now);
 
     // 框架级触控长按 -> 统一右键菜单派发状态
@@ -19684,6 +19966,9 @@ private:
 
     std::unique_ptr<IPlatformWindow> m_platform_window;
     bool m_is_closed{false};
+    CloseRequest m_close_request{CloseRequest::None};
+    bool m_close_after_render{false};
+    bool m_is_popup{false};
     bool m_pending_close{false};
     bool m_needs_redraw{true};
     bool m_in_render_frame{false};
@@ -19696,6 +19981,7 @@ private:
     bool m_ripple_need_clean_old_fb{false};
     PaintContext::ScrollBlitHint m_last_scroll_blit{};
     PaintContext::ChartScrollBlitHint m_last_chart_blit{};
+    bool m_prev_chart_blit_blocked{false};
     bool m_last_scroll_blit_safe_bg{false};
     RenderBox* m_direct_repaint_box{nullptr};
     Rect m_direct_repaint_rect_px{};
@@ -19790,6 +20076,10 @@ private:
     std::vector<Fn<void(const std::vector<std::string>&, PointF)>> m_file_drop_callbacks;
     Fn<TitlebarHitTest(PointF)> m_custom_hit_test;
 };
+
+inline WindowRef::WindowRef(Window* window) noexcept {
+    if (Window::is_live_window(window)) m_token = window->m_window_token;
+}
 
 } // namespace ktui
 // ===== END KTUI/include/ktui/app/window.hpp =====
@@ -19938,6 +20228,8 @@ public:
     // ==================== 核心子系统访问 ====================
     [[nodiscard]] Dispatcher& dispatcher() noexcept { return m_dispatcher; }
     [[nodiscard]] IPlatformBackend& backend() noexcept { return *m_backend; }
+    // 从任意后台线程安全投递 UI 任务；若 Application 未创建或已进入析构则静默丢弃。
+    static bool post_task_if_alive(Fn<void()> task);
 
     // 驱动单帧渲染与事件派发 (供 WebAssembly 主循环与宿主调度使用)
     void step_frame();
@@ -20295,7 +20587,10 @@ private:
 class RenderRouterView : public RenderBox {
 public:
     RenderRouterView() = default;
-    ~RenderRouterView() override { detach_router(); }
+    ~RenderRouterView() override {
+        invalidate_alive_token();
+        detach_router();
+    }
 
     void set_router(std::shared_ptr<Router> router);
     void set_transition_override(RouteTransition t) noexcept { m_transition_override = t; m_has_transition_override = true; }
@@ -20989,79 +21284,79 @@ public:
     PopupHandle(const PopupHandle&) = delete;
     PopupHandle& operator=(const PopupHandle&) = delete;
 
-    PopupHandle(PopupHandle&& other) noexcept
-        : m_id(other.m_id), m_window(other.m_window), m_alive(std::move(other.m_alive)) {
-        other.m_id = 0;
-        other.m_window = nullptr;
-    }
-
+    PopupHandle(PopupHandle&&) noexcept = default;
     PopupHandle& operator=(PopupHandle&& other) noexcept {
         if (this != &other) {
             close();
-            m_id = other.m_id;
-            m_window = other.m_window;
-            m_alive = std::move(other.m_alive);
-            other.m_id = 0;
-            other.m_window = nullptr;
+            m_state = std::move(other.m_state);
         }
         return *this;
     }
 
-    [[nodiscard]] bool is_open() const noexcept { return m_id != 0; }
-    [[nodiscard]] uint64_t id() const noexcept { return m_id; }
-
-    // 获取生命周期令牌，供浮层内部回调安全判断宿主是否存活
-    [[nodiscard]] std::shared_ptr<bool> lifetime_token() const noexcept { return m_alive; }
+    [[nodiscard]] Window* host_window() const noexcept {
+        return m_state ? m_state->window.get() : nullptr;
+    }
+    [[nodiscard]] bool is_open() const noexcept { return id() != 0; }
+    [[nodiscard]] uint64_t id() const noexcept { return host_window() ? m_state->id : 0; }
+    [[nodiscard]] std::shared_ptr<bool> lifetime_token() const noexcept {
+        return m_state ? m_state->alive : nullptr;
+    }
 
     bool open(Window& win, OverlayEntry entry, Fn<void()> on_closed = nullptr) {
+        const auto host = win.ref();
         close();
-        m_alive = std::make_shared<bool>(true);
-        m_window = &win;
-        auto alive = m_alive;
+        if (!host) return false;
+        auto state = std::make_shared<State>();
+        m_state = state;
+        state->window = host;
         auto prev_dismiss = std::move(entry.on_dismiss);
-        entry.on_dismiss = [this, alive, prev = std::move(prev_dismiss), on_closed = std::move(on_closed)]() mutable {
-            if (!alive || !*alive) return;
-            m_id = 0;
-            m_window = nullptr;
+        // A handle may move while open. Never capture the handle's address.
+        entry.on_dismiss = [weak = std::weak_ptr<State>(state), prev = std::move(prev_dismiss),
+                            on_closed = std::move(on_closed)]() mutable {
+            auto current = weak.lock();
+            if (!current || !*current->alive) return;
+            current->id = 0;
+            current->window = {};
             if (prev) prev();
-            if (on_closed) on_closed();
+            if (*current->alive && on_closed) on_closed();
+            *current->alive = false;
         };
-        m_id = win.show_overlay(std::move(entry));
-        if (m_id == 0) m_window = nullptr;
-        return m_id != 0;
+        state->id = win.show_overlay(std::move(entry));
+        if (!state->id) {
+            state->window = {};
+            *state->alive = false;
+        }
+        return state->id && state->window;
     }
 
-    void attach_external(Window* win, uint64_t id) noexcept {
-        if (m_alive) *m_alive = false;
-        m_window = win;
-        m_id = id;
-    }
-
-    void reset_tracking() noexcept {
-        if (m_alive) *m_alive = false;
-        m_id = 0;
-        m_window = nullptr;
-    }
-
-    void close() {
-        if (m_alive) *m_alive = false;
-        if (m_id != 0) {
-            uint64_t id = m_id;
-            Window* host_win = m_window;
-            m_id = 0;
-            m_window = nullptr;
-            if (host_win && Window::is_live_window(host_win)) {
-                host_win->hide_overlay(id);
-            } else if (Window* win = Window::active_window()) {
-                win->hide_overlay(id);
-            }
+    void attach_external(Window* win, uint64_t id) {
+        reset_tracking();
+        if (id && win) {
+            m_state = std::make_shared<State>();
+            m_state->window = WindowRef(win);
+            m_state->id = id;
         }
     }
 
+    void reset_tracking() noexcept {
+        if (m_state) *m_state->alive = false;
+        m_state.reset();
+    }
+
+    void close() {
+        const auto overlay_id = id();
+        auto* host = host_window();
+        reset_tracking();
+        if (host && overlay_id) host->hide_overlay(overlay_id);
+    }
+
 private:
-    uint64_t m_id{0};
-    Window* m_window{nullptr};
-    std::shared_ptr<bool> m_alive;
+    struct State {
+        uint64_t id{};
+        WindowRef window;
+        std::shared_ptr<bool> alive{std::make_shared<bool>(true)};
+    };
+    std::shared_ptr<State> m_state;
 };
 
 } // namespace ktui
@@ -31114,8 +31409,10 @@ public:
         setup_behavior();
     }
 
+    void set_host(WindowRef host) noexcept { m_host = host; }
+
     ~RenderMenuFlyout() override {
-        *m_alive = false;
+        invalidate_alive_token();
         close_submenu();
         for (auto& b : m_custom_boxes) {
             if (b && b->parent() == this) remove_child(b.get());
@@ -31201,13 +31498,13 @@ private:
     Fn<void()> m_on_pointer_activity;
     Fn<void(Vec2)> m_on_size_changed;
     Vec2 m_last_reported_size{0.0f, 0.0f};
-    std::shared_ptr<bool> m_alive{std::make_shared<bool>(true)};
+    WindowRef m_host{Window::active_window()};
     bool m_has_leading_col{false};
     int m_hovered_index{-1};
     int m_pressed_index{-1};
     int m_open_sub_index{-1};
     uint64_t m_sub_overlay_id{0};
-    Window* m_sub_overlay_win{nullptr};
+
     Rect m_sub_client_rect{};
     PointF m_prev_mouse_pos{0.0f, 0.0f};
     bool m_has_prev_mouse{false};
@@ -31228,24 +31525,20 @@ struct MenuFlyout {
                             Fn<void()> on_dismiss = nullptr,
                             Fn<void()> on_pointer_activity = nullptr,
                             Rect* out_client_rect = nullptr,
-                            PopupPresentationMode popup_mode = PopupPresentationMode::Auto) {
-        Window* win = Window::active_window();
-        if (!win || items.empty()) return 0;
+                            PopupPresentationMode popup_mode = PopupPresentationMode::Auto,
+                            Window* host_window = nullptr) {
+        Window* win = host_window ? host_window : Window::active_window();
+        const auto host = WindowRef(win);
+        if (!host || items.empty()) return 0;
 
         auto overlay_id = std::make_shared<uint64_t>(0);
-        auto close_fn = [win, overlay_id]() {
-            if (*overlay_id != 0) {
-                uint64_t id = *overlay_id;
-                *overlay_id = 0;
-                if (win && Window::is_live_window(win) && !win->is_closed()) {
-                    win->hide_overlay(id);
-                } else if (Window* w = Window::active_window()) {
-                    w->hide_overlay(id);
-                }
-            }
+        auto close_fn = [host, overlay_id]() {
+            const auto id = std::exchange(*overlay_id, 0);
+            if (auto* owner = host.get(); id && owner) owner->hide_overlay(id);
         };
         auto menu = make_render_node<RenderMenuFlyout>(
             std::move(items), close_fn, close_fn, std::move(on_pointer_activity));
+        menu->set_host(host);
         menu->set_popup_mode(popup_mode);
 
         Vec2 sz = menu->compute_ideal_size();
@@ -31276,12 +31569,15 @@ struct MenuFlyout {
         entry.is_modal = false;
         entry.allow_os_popup = true;
         entry.presentation_mode = popup_mode;
-        entry.on_dismiss = std::move(on_dismiss);
+        entry.on_dismiss = [overlay_id, cb = std::move(on_dismiss)]() {
+            *overlay_id = 0;
+            if (cb) cb();
+        };
 
         *overlay_id = win->show_overlay(std::move(entry));
-        menu->set_on_size_changed([win, overlay_id](Vec2 new_sz) {
-            if (*overlay_id != 0 && win && Window::is_live_window(win) && !win->is_closed()) {
-                win->set_overlay_size(*overlay_id, new_sz);
+        menu->set_on_size_changed([host, overlay_id](Vec2 new_sz) {
+            if (auto* owner = host.get(); *overlay_id && owner) {
+                owner->set_overlay_size(*overlay_id, new_sz);
             }
         });
         return *overlay_id;
@@ -31296,19 +31592,19 @@ public:
             if (e.button == PointerButton::Secondary) {
                 std::vector<MenuFlyoutItem> resolved = m_items_builder ? m_items_builder() : m_items;
                 if (!resolved.empty()) {
-                    Window* win = Window::active_window();
+                    Window* win = Window::for_node(this);
+                    if (!win) return;
                     Vec2 win_pos = e.position;
-                    if (win) win_pos.y += win->titlebar_height();
+                    win_pos.y += win->titlebar_height();
                     m_popup.close();
-                    auto alive = alive_token();
+                    const MountedBoxRef<RenderContextMenuArea> self(this);
                     uint64_t id = MenuFlyout::show_at(
                         std::move(resolved), win_pos,
-                        [this, alive]() {
-                            if (alive.expired()) return;
-                            m_popup.reset_tracking();
+                        [self]() {
+                            if (auto* area = self.get()) area->m_popup.reset_tracking();
                         },
-                        nullptr, nullptr, m_popup_mode);
-                    if (id != 0 && win) {
+                        nullptr, nullptr, m_popup_mode, win);
+                    if (id != 0) {
                         m_popup.attach_external(win, id);
                     }
                     e.stop_propagation();
@@ -31476,23 +31772,34 @@ struct TextContextMenuActions {
     Fn<void()> on_delete{nullptr};
     Fn<void()> on_select_all{nullptr};
     std::weak_ptr<bool> owner_alive;
+    MountedBoxRef<> owner_mount;
 };
 
 // 弹出对标 WinUI 3 TextCommandBarFlyout / 文本右键菜单的 MenuFlyout
 inline uint64_t show_winui_text_context_menu(Vec2 client_pos,
                                              const TextContextMenuActions& actions,
-                                             Fn<void()> on_dismiss = nullptr) {
-    Window* win = Window::active_window();
-    if (!win) return 0;
+                                             Fn<void()> on_dismiss = nullptr,
+                                             Window* host_window = nullptr) {
+    Window* win = host_window ? host_window : Window::active_window();
+    if (!WindowRef(win)) return 0;
 
+    const bool has_mount = !actions.owner_mount.matches(nullptr);
+    if (has_mount && !actions.owner_mount) return 0;
     const bool has_owner = actions.owner_alive.owner_before(std::weak_ptr<bool>{}) ||
                            std::weak_ptr<bool>{}.owner_before(actions.owner_alive);
-    if (has_owner && actions.owner_alive.expired()) return 0;
-    auto guard_cb = [has_owner, alive = actions.owner_alive](Fn<void()> fn) -> Fn<void()> {
+    if (has_owner) {
+        auto g = actions.owner_alive.lock();
+        if (!g || !*g) return 0;
+    }
+    auto guard_cb = [has_owner, has_mount, alive = actions.owner_alive, mount = actions.owner_mount](Fn<void()> fn) -> Fn<void()> {
         if (!fn) return nullptr;
-        if (!has_owner) return fn;
-        return [alive, fn = std::move(fn)]() mutable {
-            if (alive.expired()) return;
+        if (!has_owner && !has_mount) return fn;
+        return [has_owner, has_mount, alive, mount, fn = std::move(fn)]() mutable {
+            if (has_mount && !mount) return;
+            if (has_owner) {
+                auto g = alive.lock();
+                if (!g || !*g) return;
+            }
             fn();
         };
     };
@@ -31570,7 +31877,8 @@ inline uint64_t show_winui_text_context_menu(Vec2 client_pos,
 
     Vec2 win_pos = client_pos;
     win_pos.y += win->titlebar_height();
-    return MenuFlyout::show_at(std::move(items), win_pos, std::move(on_dismiss));
+    return MenuFlyout::show_at(std::move(items), win_pos, std::move(on_dismiss),
+                               nullptr, nullptr, PopupPresentationMode::Auto, win);
 }
 
 } // namespace ktui
@@ -32277,12 +32585,17 @@ public:
     void ensure_shown(Fn<TouchSelectionHandlesState()> query,
                       Fn<void(TouchHandleKind, PointF)> on_drag_begin,
                       Fn<void(TouchHandleKind, PointF)> on_drag_update,
-                      Fn<void(TouchHandleKind)> on_drag_end) {
-        Window* win = Window::active_window();
-        if (!win) return;
+                      Fn<void(TouchHandleKind)> on_drag_end,
+                      Window* host_win = nullptr) {
+        Window* win = host_win ? host_win : Window::active_window();
+        const auto host = WindowRef(win);
+        if (!host) return;
         if (m_overlay_id != 0) {
-            if (m_node) m_node->mark_needs_paint();
-            return;
+            if (m_host == win) {
+                if (m_node) m_node->mark_needs_paint();
+                return;
+            }
+            hide();
         }
         m_alive = std::make_shared<bool>(true);
         m_node = make_render_node<RenderTouchSelectionHandles>(
@@ -32304,6 +32617,7 @@ public:
                 m_node.reset();
             }
         };
+        m_host = host;
         m_overlay_id = win->show_overlay(std::move(entry));
     }
 
@@ -32316,7 +32630,7 @@ public:
         m_overlay_id = 0;
         m_node.reset();
         if (id != 0) {
-            if (Window* win = Window::active_window()) {
+            if (Window* win = m_host.get()) {
                 win->hide_overlay(id);
             }
         }
@@ -32330,6 +32644,7 @@ public:
     [[nodiscard]] bool is_dragging() const noexcept { return m_node && m_node->is_dragging(); }
 
 private:
+    WindowRef m_host;
     uint64_t m_overlay_id{0};
     std::shared_ptr<bool> m_alive;
     std::shared_ptr<RenderTouchSelectionHandles> m_node;
@@ -37016,20 +37331,21 @@ public:
     ScrollableController& operator=(const ScrollableController&) = delete;
 
     void detach() noexcept {
-        if (m_host && m_touch_attached) {
-            m_host->remove_recognizer(&m_touch_drag);
-            m_host->remove_recognizer(&m_scrollbar_claim);
+        if (auto* host = m_host.get(); host && m_touch_attached) {
+            host->remove_recognizer(&m_touch_drag);
+            host->remove_recognizer(&m_scrollbar_claim);
         }
         m_touch_attached = false;
-        m_host = nullptr;
+        m_host = {};
         m_cfg = {};
     }
 
     void attach(RenderBox& host, Config cfg) {
-        if (m_host && m_host != &host) {
+        if (m_host.get() != &host || (!cfg.enable_touch_drag && m_touch_attached)) {
             detach();
         }
-        m_host = &host;
+        m_host = WeakBoxRef(&host);
+        assert(m_host && "Cannot attach a scroll controller to a destroyed host");
         m_cfg = std::move(cfg);
 
         if (m_cfg.enable_touch_drag && !m_touch_attached) {
@@ -37391,12 +37707,12 @@ private:
     }
 
     void mark_host_paint() {
-        if (m_host) {
-            m_host->mark_needs_paint();
+        if (auto* host = m_host.get()) {
+            host->mark_needs_paint();
         }
     }
 
-    RenderBox* m_host{nullptr};
+    WeakBoxRef<> m_host;
     Config m_cfg;
     SmoothScrollPhysics m_physics;
     WinUIScrollBar m_scrollbar;
@@ -38385,7 +38701,7 @@ private:
     Fn<void(const std::string&)> m_on_submit{nullptr};
 
     uint64_t m_overlay_id{0};
-    Window* m_overlay_win{nullptr};
+    WindowRef m_overlay_win;
     bool m_closing_popup{false};
     std::weak_ptr<RenderComboBoxPopup> m_popup_weak;
     std::chrono::steady_clock::time_point m_last_dismiss_time{};
@@ -39951,7 +40267,7 @@ public:
     }
 
     void set_os_popup_mode(bool is_os) noexcept { m_is_os_popup = is_os; }
-    void set_host_window(Window* win) noexcept { m_host_window = win; }
+    void set_host_window(Window* win) noexcept { m_host_window = WindowRef(win); }
 
     void perform_layout() override {
         Vec2 sz = compute_size();
@@ -39978,7 +40294,7 @@ private:
     float m_touch_dy{0.0f};
     Fn<void()> m_on_finish_close;
     Fn<void()> m_on_begin_dismiss;
-    Window* m_host_window{nullptr};
+    WindowRef m_host_window;
     uint64_t m_overlay_id{0};
     float m_current_x{0.0f};
     float m_current_y{0.0f};
@@ -40063,7 +40379,7 @@ struct Toast {
         if (id == 0) return;
         std::shared_ptr<RenderToast> target;
         for (const auto& s : live_slots()) {
-            if (s.overlay_id == id) {
+            if (s.overlay_id == id && s.host_win) {
                 target = s.node.lock();
                 break;
             }
@@ -40076,7 +40392,7 @@ struct Toast {
     static void dismiss_all() {
         std::vector<std::shared_ptr<RenderToast>> targets;
         for (const auto& s : live_slots()) {
-            if (auto n = s.node.lock()) targets.push_back(std::move(n));
+            if (auto n = s.node.lock(); n && s.host_win) targets.push_back(std::move(n));
         }
         for (auto& n : targets) {
             n->begin_dismiss();
@@ -40084,20 +40400,18 @@ struct Toast {
     }
 
     static void reflow_placement(ToastPlacement placement, bool is_os_popup = false, Window* preferred_win = nullptr) {
-        Window* win = (preferred_win && Window::is_live_window(preferred_win) && !preferred_win->is_closed())
-            ? preferred_win
-            : Window::active_window();
-        if (!win) return;
+        Window* win = preferred_win ? preferred_win : Window::active_window();
+        if (!WindowRef(win)) return;
         const float margin = 16.0f;
         const Rect bounds = is_os_popup
             ? win->monitor_work_area_in_window_coords()
             : Rect::from_xywh(0.0f, win->titlebar_height(), win->size().x, std::max(0.0f, win->size().y - win->titlebar_height()));
         auto& slots = live_slots();
-        std::erase_if(slots, [](const Slot& s) { return s.node.expired(); });
+        std::erase_if(slots, [](const Slot& s) { return !s.host_win || s.node.expired(); });
         float accumulated_h = 0.0f;
         for (const auto& s : slots) {
             if (s.placement != placement || s.is_os_popup != is_os_popup || s.closing) continue;
-            if (!is_os_popup && s.host_win != nullptr && s.host_win != win) continue;
+            if (s.host_win.get() != win) continue;
             if (auto node = s.node.lock()) {
                 float target_y = (placement == ToastPlacement::TopRight)
                     ? (bounds.min_y + margin + accumulated_h)
@@ -40112,19 +40426,20 @@ struct Toast {
         Window* win = Window::active_window();
         if (!win) return 0;
 
+        const auto host = win->ref();
         auto overlay_id = std::make_shared<uint64_t>(0);
         auto on_close = desc.on_close;
         const ToastPlacement placement = desc.placement;
         const bool use_os = win->should_use_os_popup(desc.popup_mode);
         auto& active_slots = live_slots();
-        std::erase_if(active_slots, [](const Slot& s) { return s.node.expired(); });
+        std::erase_if(active_slots, [](const Slot& s) { return !s.host_win || s.node.expired(); });
 
         // 按同方位且同呈现模式未关闭 Toast 的实际高度逐条累加偏移，彻底避免不同高度堆叠重叠
         float accumulated_h = 0.0f;
         int same_place_cnt = 0;
         for (const auto& s : active_slots) {
             if (s.placement == placement && s.is_os_popup == use_os && !s.closing &&
-                (use_os || s.host_win == nullptr || s.host_win == win)) {
+                s.host_win.get() == win) {
                 accumulated_h += s.height + 10.0f;
                 ++same_place_cnt;
             }
@@ -40135,21 +40450,12 @@ struct Toast {
 
         auto toast = make_render_node<RenderToast>(
             desc,
-            [win, overlay_id, on_close, placement, use_os]() {
-                uint64_t id = *overlay_id;
-                *overlay_id = 0;
-                auto user_cb = on_close; // 先拷贝至栈上，防止 hide_overlay 销毁 RenderToast 与当前 lambda 后悬空
-                auto& slots = live_slots();
-                slots.erase(std::remove_if(slots.begin(), slots.end(),
-                    [id](const Slot& s) { return s.overlay_id == id; }), slots.end());
-                if (id != 0) {
-                    if (win && Window::is_live_window(win) && !win->is_closed()) {
-                        win->hide_overlay(id);
-                    } else if (Window* w = Window::active_window()) {
-                        w->hide_overlay(id);
-                    }
-                }
-                reflow_placement(placement, use_os, win);
+            [host, overlay_id, on_close]() {
+                const auto id = *overlay_id;
+                auto* owner = host.get();
+                if (!owner || !id) return;
+                auto user_cb = on_close;
+                owner->hide_overlay(id);
                 if (user_cb) user_cb();
             });
         if (custom_style) {
@@ -40202,10 +40508,22 @@ struct Toast {
         entry.allow_os_popup = true;
         entry.presentation_mode = desc.popup_mode;
 
+        // dismiss(id) spans windows, while ordinary overlay ids are window-local.
+        static uint64_t next_toast_id = uint64_t{1} << 63;
+        entry.id = next_toast_id++;
+        entry.on_dismiss = [host, overlay_id, placement, use_os]() {
+            const auto id = std::exchange(*overlay_id, 0);
+            std::erase_if(live_slots(), [id](const Slot& s) { return s.overlay_id == id; });
+            if (auto* owner = host.get()) reflow_placement(placement, use_os, owner);
+        };
+        if (!host) return 0;
         uint64_t id = win->show_overlay(std::move(entry));
+        if (!id) return 0;
         *overlay_id = id;
-        active_slots.push_back(Slot{id, placement, sz.y, toast, false, use_os, win});
-        toast->set_overlay_tracking(id, init_pos, [overlay_id, placement, use_os, win]() {
+        active_slots.push_back(Slot{id, placement, sz.y, toast, false, use_os, host});
+        toast->set_overlay_tracking(id, init_pos, [overlay_id, placement, use_os, host]() {
+            auto* owner = host.get();
+            if (!owner || !*overlay_id) return;
             uint64_t id_now = *overlay_id;
             for (auto& s : live_slots()) {
                 if (s.overlay_id == id_now) {
@@ -40213,7 +40531,7 @@ struct Toast {
                     break;
                 }
             }
-            reflow_placement(placement, use_os, win);
+            reflow_placement(placement, use_os, owner);
         });
         return id;
     }
@@ -40226,7 +40544,7 @@ private:
         std::weak_ptr<RenderToast> node;
         bool closing{false};
         bool is_os_popup{false};
-        Window* host_win{nullptr};
+        WindowRef host_win;
     };
     static std::vector<Slot>& live_slots() {
         static std::vector<Slot> s;
@@ -40863,13 +41181,13 @@ public:
     }
 
     ~RenderContentDialog() override {
+        invalidate_alive_token();
         if (m_content_box && m_content_box->parent() == this) {
             remove_child(m_content_box.get());
         }
-        if (Window* win = Window::active_window()) {
-            win->focus_manager().pop_focus_scope(this);
-        }
     }
+
+    void set_host(WindowRef host) noexcept { m_host = host; }
 
     void request_paint() override { mark_needs_paint(); }
     void request_layout() override { mark_needs_layout(); }
@@ -40922,6 +41240,7 @@ private:
     ContentDialogInteractiveState m_state;
     ContentDialogStyleConfig m_style_config;
     std::unique_ptr<IContentDialogStyle> m_style;
+    WindowRef m_host{Window::active_window()};
     WidgetPtr m_content_widget;
     std::shared_ptr<RenderBox> m_content_box;
 
@@ -40983,26 +41302,24 @@ struct ContentDialog {
                  std::copy_constructible<std::decay_t<ConcreteStyle>>
     ContentDialog&& style(ConcreteStyle&& prototype) && { style(std::forward<ConcreteStyle>(prototype)); return std::move(*this); }
 
-    uint64_t show() const { return show(desc, style_factory ? style_factory() : nullptr); }
+    uint64_t show(Window* host_win = nullptr) const {
+        return show(desc, style_factory ? style_factory() : nullptr, host_win);
+    }
 
     static uint64_t show(const ContentDialogDesc& desc,
-                         std::unique_ptr<IContentDialogStyle> custom_style = nullptr) {
-        Window* win = Window::active_window();
-        if (!win || !Window::is_live_window(win) || win->is_closed()) return 0;
+                         std::unique_ptr<IContentDialogStyle> custom_style = nullptr,
+                         Window* host_win = nullptr) {
+        Window* win = host_win ? host_win : Window::active_window();
+        const auto host = WindowRef(win);
+        if (!host) return 0;
 
         auto overlay_id = std::make_shared<uint64_t>(0);
         auto on_result = desc.on_result;
         auto result_fired = std::make_shared<bool>(false);
         auto dialog_weak = std::make_shared<std::weak_ptr<RenderContentDialog>>();
-        auto hide_overlay_safe = [win, overlay_id]() {
-            if (*overlay_id == 0) return;
-            const uint64_t id = *overlay_id;
-            *overlay_id = 0;
-            if (win && Window::is_live_window(win) && !win->is_closed()) {
-                win->hide_overlay(id);
-            } else if (Window* w = Window::active_window()) {
-                w->hide_overlay(id);
-            }
+        auto hide_overlay_safe = [host, overlay_id]() {
+            const auto id = std::exchange(*overlay_id, 0);
+            if (auto* owner = host.get(); id && owner) owner->hide_overlay(id);
         };
 
         const Vec2 win_sz = win->size();
@@ -41025,6 +41342,7 @@ struct ContentDialog {
             },
             std::move(custom_style));
         *dialog_weak = dialog;
+        dialog->set_host(host);
 
         const Vec2 dlg_sz = dialog->compute_size();
         const float gx = std::max(12.0f, std::round((win_sz.x - dlg_sz.x) * 0.5f));
@@ -41037,21 +41355,16 @@ struct ContentDialog {
         entry.size = dlg_sz;
         entry.dismiss_on_outside_click = desc.dismiss_on_outside_click;
         if (desc.dismiss_on_outside_click) {
-            entry.on_request_dismiss = [dialog]() {
-                dialog->request_dismiss();
+            entry.on_request_dismiss = [weak_dlg = WeakBoxRef<RenderContentDialog>(dialog.get())]() {
+                if (auto* dlg = weak_dlg.get()) dlg->request_dismiss();
                 return true;
             };
         }
         entry.is_modal = true;
         entry.center_in_viewport = true;
         entry.barrier_color = Color::transparent();
-        auto raw_dlg = dialog.get();
-        entry.on_dismiss = [win, on_result, result_fired, raw_dlg]() {
-            if (win && Window::is_live_window(win) && !win->is_closed()) {
-                win->focus_manager().pop_focus_scope(raw_dlg);
-            } else if (Window* w = Window::active_window()) {
-                w->focus_manager().pop_focus_scope(raw_dlg);
-            }
+        entry.on_dismiss = [on_result, result_fired, overlay_id]() {
+            *overlay_id = 0;
             if (!*result_fired && on_result) {
                 *result_fired = true;
                 on_result(ContentDialogResult::None);
@@ -41060,7 +41373,7 @@ struct ContentDialog {
 
         *overlay_id = win->show_overlay(std::move(entry));
         if (*overlay_id == 0) return 0;
-        win->focus_manager().push_focus_scope(raw_dlg, true);
+        win->focus_manager().push_focus_scope(dialog.get(), true);
         return *overlay_id;
     }
 };
@@ -41247,7 +41560,7 @@ public:
     }
 
     ~RenderMenuBar() override {
-        *m_alive = false;
+        invalidate_alive_token();
         close_active_menu();
     }
 
@@ -41331,6 +41644,7 @@ private:
     std::vector<Rect> m_item_rects;
     int m_hovered_index{-1};
     int m_open_index{-1};
+    WindowRef m_overlay_host;
     uint64_t m_overlay_id{0};
     Rect m_popup_client_rect{};
     PointF m_prev_mouse_pos{0.0f, 0.0f};
@@ -41342,7 +41656,6 @@ private:
     bool m_switching{false};
     int m_last_dismiss_idx{-1};
     std::chrono::steady_clock::time_point m_last_dismiss{};
-    std::shared_ptr<bool> m_alive{std::make_shared<bool>(true)};
 };
 
 struct MenuBarProps {
@@ -50297,6 +50610,19 @@ public:
         mark_needs_layout();
     }
 
+    /// Index in the flattened main or footer rows, or -1 outside a selectable sidebar row.
+    [[nodiscard]] int hit_test_sidebar_row(PointF local_pos, bool* out_is_footer = nullptr) const noexcept {
+        const NavigationPaneDisplayMode eff = compute_effective_mode(size().x);
+        int row_idx = -1;
+        bool is_footer = false;
+        if (eff != NavigationPaneDisplayMode::Top && bounds().contains(local_pos)) {
+            hit_test_left_row(local_pos, eff, row_idx, is_footer);
+        }
+        if (out_is_footer) *out_is_footer = (row_idx >= 0) && is_footer;
+        return row_idx;
+    }
+
+    // A miss can also be outside the pane, on the search field or on a chrome button.
     [[nodiscard]] bool is_sidebar_blank_point(PointF local_pos) const noexcept {
         const NavigationPaneDisplayMode eff = compute_effective_mode(size().x);
         if (eff == NavigationPaneDisplayMode::Top) return false;
@@ -50309,10 +50635,7 @@ public:
                 return false;
             }
         }
-        int r_idx = -1;
-        bool r_footer = false;
-        hit_test_left_row(local_pos, eff, r_idx, r_footer);
-        return r_idx < 0;
+        return hit_test_sidebar_row(local_pos) < 0;
     }
 
     void set_selected_id(const std::string& id, bool notify = true, bool record_history = true);

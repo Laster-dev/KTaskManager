@@ -101,6 +101,70 @@ std::vector<size_t> active_proc_col_indices(const UiAppState& state) {
     return out;
 }
 
+bool is_windows_system_path(const std::string& image_path) {
+    if (image_path.empty()) return false;
+    std::string p = lower_copy(image_path);
+    for (char& c : p) {
+        if (c == '/') c = '\\';
+    }
+    static const std::string kWinDir = []() {
+#if defined(_WIN32)
+        wchar_t buf[MAX_PATH]{};
+        UINT n = ::GetWindowsDirectoryW(buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            std::string s = lower_copy(ktm::win::wide_to_utf8(std::wstring(buf, n)));
+            for (char& c : s) if (c == '/') c = '\\';
+            if (!s.empty() && s.back() != '\\') s.push_back('\\');
+            return s;
+        }
+#endif
+        return std::string("c:\\windows\\");
+    }();
+    if (p.rfind(kWinDir, 0) == 0) return true;
+    if (p.find("\\windows defender\\") != std::string::npos ||
+        p.find("\\windows defender advanced threat protection\\") != std::string::npos ||
+        p.find("\\windows security\\") != std::string::npos ||
+        p.find("\\windows nt\\") != std::string::npos ||
+        p.find("\\windowsapps\\microsoft.") != std::string::npos ||
+        p.find("\\windowsapps\\microsoftwindows.") != std::string::npos ||
+        p.find("\\windowsapps\\windows.") != std::string::npos) {
+        return true;
+    }
+    return false;
+}
+
+bool is_windows_system_process(const ktm::ProcessInfo& p) {
+    if (p.pid <= 4 || p.pid == 0xFFFFFFFEu) return true;
+    if (p.category == ktm::ProcessCategory::Windows ||
+        p.is_critical_system ||
+        p.is_windows_os_binary) {
+        return true;
+    }
+    if (is_windows_system_path(p.image_path)) return true;
+    if (!p.package_full_name.empty()) {
+        std::string pkg = lower_copy(p.package_full_name);
+        if (pkg.rfind("microsoft.", 0) == 0 ||
+            pkg.rfind("microsoftwindows.", 0) == 0 ||
+            pkg.rfind("windows.", 0) == 0) {
+            return true;
+        }
+    }
+    if (p.image_path.empty()) {
+        std::string usr = lower_copy(p.user_name);
+        if (usr == "system" || usr == "local service" || usr == "network service" ||
+            usr.find("\\system") != std::string::npos) {
+            return true;
+        }
+        std::string nm = lower_copy(p.name);
+        if (nm == "registry" || nm == "memory compression" || nm == "secure system" ||
+            nm == "system" || nm == "system idle process" || nm == "vmmem" ||
+            nm == "vmmemwsl" || nm == "system interrupts") {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::vector<ktui::DataGridColumn> build_proc_grid_columns(const UiAppState& state) {
     std::vector<ktui::DataGridColumn> cols;
     const auto active = active_proc_col_indices(state);
@@ -583,8 +647,20 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
         });
     }
 
+    const bool hide_sys = state.hide_system_processes.get();
     std::vector<const ktm::ProcessGroup*> apps, bg, win_procs;
     for (const auto* g : groups) {
+        if (hide_sys) {
+            if (g->category == ktm::ProcessCategory::Windows ||
+                g->primary_pid <= 4 || g->primary_pid == 0xFFFFFFFEu ||
+                is_windows_system_path(g->primary_image_path)) {
+                continue;
+            }
+            auto pit = pid_map.find(g->primary_pid);
+            if (pit != pid_map.end() && is_windows_system_process(*pit->second)) {
+                continue;
+            }
+        }
         if (g->category == ktm::ProcessCategory::App) apps.push_back(g);
         else if (g->category == ktm::ProcessCategory::Background) bg.push_back(g);
         else win_procs.push_back(g);
@@ -938,7 +1014,9 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
 
     add_category("cat:apps", KTMT("Apps"), ktui::Color{0, 0, 0, 0}, apps);
     add_category("cat:bg", KTMT("Background processes"), ktui::Color{0.58f, 0.64f, 0.72f, 1.0f}, bg);
-    add_category("cat:win", KTMT("Windows processes"), ktui::Color{0.96f, 0.62f, 0.04f, 1.0f}, win_procs);
+    if (!state.hide_system_processes.get()) {
+        add_category("cat:win", KTMT("Windows processes"), ktui::Color{0.96f, 0.62f, 0.04f, 1.0f}, win_procs);
+    }
 
     return roots;
 }
@@ -961,6 +1039,14 @@ std::vector<ktui::DataGridRow> build_process_hierarchy_rows(
 
     auto filtered = ktm::SnapshotQuery::query_processes(
         snap, sort_enum, {state.search_query.get(), descending});
+
+    if (state.hide_system_processes.get()) {
+        filtered.erase(
+            std::remove_if(filtered.begin(), filtered.end(), [](const ktm::ProcessInfo* p) {
+                return is_windows_system_process(*p);
+            }),
+            filtered.end());
+    }
 
     if (has_sort && needs_custom_group_sort(sort_id)) {
         std::stable_sort(filtered.begin(), filtered.end(), [&](const ktm::ProcessInfo* a, const ktm::ProcessInfo* b) {
@@ -1775,6 +1861,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
         bool initialized = false;
         uint64_t rev = 0;
         int view_mode = -1;
+        bool hide_sys = false;
         std::string query;
         uint64_t cols_rev = 0;
     };
@@ -1783,12 +1870,14 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
         *grid_ptr = &n;
         const uint64_t cur_rev = state.rev.get();
         const int cur_vm = state.proc_view_mode.get();
+        const bool cur_hs = state.hide_system_processes.get();
         const std::string& cur_q = state.search_query.get();
         const uint64_t cur_cols = state.proc_cols_rev;
         if (bind_guard->initialized &&
             state.pending_select_proc_pid == 0 &&
             bind_guard->rev == cur_rev &&
             bind_guard->view_mode == cur_vm &&
+            bind_guard->hide_sys == cur_hs &&
             bind_guard->query == cur_q &&
             bind_guard->cols_rev == cur_cols) {
             return;
@@ -1796,6 +1885,7 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
         bind_guard->initialized = true;
         bind_guard->rev = cur_rev;
         bind_guard->view_mode = cur_vm;
+        bind_guard->hide_sys = cur_hs;
         bind_guard->query = cur_q;
         bind_guard->cols_rev = cur_cols;
         update_processes_grid(state, n, allow_freeze);
@@ -1805,6 +1895,9 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             refresh_if_needed(n, true);
         })
         .bind(state.proc_view_mode, [refresh_if_needed](ktui::RenderDataGrid& n, int) {
+            refresh_if_needed(n, false);
+        })
+        .bind(state.hide_system_processes, [refresh_if_needed](ktui::RenderDataGrid& n, bool) {
             refresh_if_needed(n, false);
         })
         .bind(state.search_query, [refresh_if_needed](ktui::RenderDataGrid& n, const std::string&) {
@@ -1841,11 +1934,29 @@ ktui::WidgetPtr build_processes_page(UiAppState& state) {
             })
     );
 
+    auto hide_sys_btn = ktui::Tooltip(
+        KTMT("Hide Windows system processes"),
+        ktui::Button("")
+            .svg_path(menu_icons::kHideSystem)
+            .variant(state.hide_system_processes.get() ? ktui::ButtonVariant::Accent : ktui::ButtonVariant::Subtle)
+            .size(ktui::ButtonSize::Compact)
+            .height(32.0f)
+            .padding(ktui::EdgeInsets(0.0f, 8.0f))
+            .corner_radius(6.0f)
+            .on_click([&state]() {
+                state.hide_system_processes.set(!state.hide_system_processes.get());
+            })
+            .bind(state.hide_system_processes, [](ktui::RenderButton& b, bool on) {
+                b.set_variant(on ? ktui::ButtonVariant::Accent : ktui::ButtonVariant::Subtle);
+            })
+    );
+
     auto cmd_bar = ktui::Box {
         ktui::HStack {
             ktui::Spacer(),
             std::move(pick_win_btn),
-            std::move(view_mode_seg)
+            std::move(view_mode_seg),
+            std::move(hide_sys_btn)
         }
         .align_items(ktui::AlignItems::Center)
         .spacing(6.0f)

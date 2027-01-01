@@ -278,6 +278,8 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     uint32_t pending_select_proc_pid = 0;
     std::atomic<bool> window_picker_active{false};
     ktui::State<int> proc_view_mode{0}; // 0=应用分组, 1=进程树
+    ktui::State<bool> hide_system_processes{false}; // 隐藏 Windows 系统进程视图
+    std::unordered_map<std::string, uint64_t> affinity_rules; // 持久化 CPU 相关性规则 (lower_proc_name -> mask)
     std::unordered_set<std::string> collapsed_categories;
     std::unordered_set<std::string> expanded_groups;
     std::unordered_set<uint32_t> collapsed_tree_pids;
@@ -319,6 +321,7 @@ struct UiAppState : public std::enable_shared_from_this<UiAppState> {
     std::vector<uint32_t> user_row_pids;
     std::shared_ptr<RowIconMap> conn_row_icons = std::make_shared<RowIconMap>();
     std::vector<ktm::NetworkConnectionInfo> conn_sorted_items;
+    ktui::State<int> conn_pivot_idx{0}; // 0=All, 1=Listening, 2=Outbound, 3=Loopback, 4=Proxy topology
     ktui::State<int> selected_conn_idx{-1};
 
     // Performance curve custom colors (8 metric slots)

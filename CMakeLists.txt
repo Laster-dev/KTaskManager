@@ -186,6 +186,7 @@ set(KTM_CORE_SOURCES
     core/src/user_collector.cpp
     core/src/service_collector.cpp
     core/src/connection_collector.cpp
+    core/src/proxy_topology.cpp
     core/src/controllers.cpp
     core/src/elevated_privilege_launcher.cpp
     core/src/query.cpp

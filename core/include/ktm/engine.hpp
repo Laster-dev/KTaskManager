@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
+#include <unordered_map>
 
 namespace ktm {
 
@@ -70,6 +72,9 @@ public:
 
     // Force immediate refresh of startup entries on the next tick
     void invalidate_startup_cache();
+
+    // Persistent CPU affinity rules (lower-case process name -> affinity mask)
+    void set_affinity_rules(std::unordered_map<std::string, uint64_t> rules);
 
 private:
     struct Impl;

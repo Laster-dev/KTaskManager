@@ -26,6 +26,7 @@ enum class ServiceSortColumn : uint8_t {
     Pid,
     Description,
     Status,
+    StartupType,
     Group
 };
 
