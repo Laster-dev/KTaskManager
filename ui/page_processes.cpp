@@ -422,6 +422,15 @@ void build_group_cells(
     std::vector<std::string>& out_cells,
     std::vector<ktui::DataGridCellMeta>& out_meta) {
     std::string title = !title_override.empty() ? title_override : g->name;
+    {
+        bool all_ws = true;
+        for (unsigned char ch : title) {
+            if (ch > 0x20u) { all_ws = false; break; }
+        }
+        if (all_ws && primary && !primary->name.empty()) {
+            title = primary->name;
+        }
+    }
     if (g->child_pids.size() > 1) {
         title += " (" + std::to_string(g->child_pids.size()) + ")";
     } else if (g->category == ktm::ProcessCategory::App && primary && primary->windows.size() > 1) {
@@ -667,31 +676,63 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
     }
 
     // Compute final display title for Windows processes (including "Service Host: <name>")
-    // and re-sort win_procs when sorting by Name so "服务主机: ..." entries sort alphabetically like Win11 TaskMgr!
-    std::unordered_map<const ktm::ProcessGroup*, std::string> win_title_overrides;
-    win_title_overrides.reserve(win_procs.size());
-    for (const auto* g : win_procs) {
-        auto pit = pid_map.find(g->primary_pid);
-        const ktm::ProcessInfo* primary = (pit != pid_map.end()) ? pit->second : nullptr;
-        if (!primary) continue;
-        auto sit = services_by_pid.find(primary->pid);
-        if (sit == services_by_pid.end() || sit->second.empty()) continue;
-        if (lower_copy(primary->name) == "svchost.exe") {
-            win_title_overrides.emplace(g, format_svchost_group_title(primary, sit->second));
-        } else if (g->child_pids.size() == 1 && sit->second.size() > 1) {
-            win_title_overrides.emplace(g, g->name + " (" + std::to_string(sit->second.size()) + ")");
+    // and third-party service wrappers (e.g., svc.exe / nssm.exe wrapping a named Windows service).
+    auto trim_ws_str = [](const std::string& s) {
+        size_t b = 0;
+        while (b < s.size() && static_cast<unsigned char>(s[b]) <= 0x20u) ++b;
+        size_t e = s.size();
+        while (e > b && static_cast<unsigned char>(s[e - 1]) <= 0x20u) --e;
+        return s.substr(b, e - b);
+    };
+    auto is_blank_or_exe_name = [&](const std::string& title, const std::string& exe_name) {
+        const std::string t = lower_copy(trim_ws_str(title));
+        if (t.empty()) return true;
+        const std::string e = lower_copy(exe_name);
+        if (t == e) return true;
+        if (e.size() > 4 && e.rfind(".exe") == e.size() - 4 && t == e.substr(0, e.size() - 4)) return true;
+        return false;
+    };
+
+    std::unordered_map<const ktm::ProcessGroup*, std::string> group_title_overrides;
+    group_title_overrides.reserve(win_procs.size() + bg.size());
+    auto populate_service_title_override = [&](const std::vector<const ktm::ProcessGroup*>& list) {
+        for (const auto* g : list) {
+            auto pit = pid_map.find(g->primary_pid);
+            const ktm::ProcessInfo* primary = (pit != pid_map.end()) ? pit->second : nullptr;
+            if (!primary) continue;
+            auto sit = services_by_pid.find(primary->pid);
+            if (sit == services_by_pid.end() || sit->second.empty()) continue;
+            if (lower_copy(primary->name) == "svchost.exe") {
+                group_title_overrides.emplace(g, format_svchost_group_title(primary, sit->second));
+            } else if (sit->second.size() == 1 && is_blank_or_exe_name(g->name, primary->name)) {
+                const auto* svc = sit->second[0];
+                std::string svc_title = trim_ws_str(svc->display_name);
+                if (svc_title.empty()) svc_title = trim_ws_str(svc->name);
+                if (!svc_title.empty()) {
+                    group_title_overrides.emplace(g, std::move(svc_title));
+                }
+            } else if (g->child_pids.size() == 1 && sit->second.size() > 1) {
+                group_title_overrides.emplace(g, g->name + " (" + std::to_string(sit->second.size()) + ")");
+            }
         }
-    }
+    };
+    populate_service_title_override(win_procs);
+    populate_service_title_override(bg);
+
     if (!has_sort || sort_id == ProcColId::Name) {
-        auto win_sort_title = [&](const ktm::ProcessGroup* g) -> const std::string& {
-            auto it = win_title_overrides.find(g);
-            return (it != win_title_overrides.end()) ? it->second : g->name;
+        auto group_sort_title = [&](const ktm::ProcessGroup* g) -> const std::string& {
+            auto it = group_title_overrides.find(g);
+            return (it != group_title_overrides.end()) ? it->second : g->name;
         };
-        std::stable_sort(win_procs.begin(), win_procs.end(), [&](const ktm::ProcessGroup* a, const ktm::ProcessGroup* b) {
-            const int ord = ktm::win::compare_strings_native(win_sort_title(a), win_sort_title(b));
-            if (ord == 0) return false; // Preserve stable insertion order (TmListSorter::CompareWorker)
-            return descending ? (ord > 0) : (ord < 0);
-        });
+        auto sort_by_title = [&](std::vector<const ktm::ProcessGroup*>& list) {
+            std::stable_sort(list.begin(), list.end(), [&](const ktm::ProcessGroup* a, const ktm::ProcessGroup* b) {
+                const int ord = ktm::win::compare_strings_native(group_sort_title(a), group_sort_title(b));
+                if (ord == 0) return false; // Preserve stable insertion order (TmListSorter::CompareWorker)
+                return descending ? (ord > 0) : (ord < 0);
+            });
+        };
+        sort_by_title(win_procs);
+        sort_by_title(bg);
     }
 
     auto make_group_row = [&](const ktm::ProcessGroup* g, bool parent_expanded) -> ktui::DataGridRow {
@@ -700,7 +741,7 @@ std::vector<ktui::DataGridRow> build_process_tree_rows(
             primary = pit->second;
         }
         std::string title_override;
-        if (auto tit = win_title_overrides.find(g); tit != win_title_overrides.end()) {
+        if (auto tit = group_title_overrides.find(g); tit != group_title_overrides.end()) {
             title_override = tit->second;
         }
         std::vector<std::string> cells;

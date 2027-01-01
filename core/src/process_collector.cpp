@@ -1929,11 +1929,19 @@ void ProcessCollector::collect(
                             if (vit == version_cache_.end()) {
                                 auto ver = win::query_file_version_strings(wpath);
                                 CachedVersionInfo cvi;
-                                cvi.display_name = !ver.file_description.empty() ? ver.file_description : info.name;
+                                auto trim_ws = [](const std::string& s) {
+                                    size_t b = 0;
+                                    while (b < s.size() && static_cast<unsigned char>(s[b]) <= 0x20u) ++b;
+                                    size_t e = s.size();
+                                    while (e > b && static_cast<unsigned char>(s[e - 1]) <= 0x20u) --e;
+                                    return s.substr(b, e - b);
+                                };
+                                const std::string clean_desc = trim_ws(ver.file_description);
+                                cvi.display_name = !clean_desc.empty() ? clean_desc : info.name;
                                 // Exact Win11 TaskManagerDataLayer ShellAPIs::GetShortcutDisplayName @ 0x180073D10:
                                 // Tries GetShortcutForProcess(pid) first, then GetBestShortcutAndAppIDForAppPath(path).
                                 {
-                                    const std::string sm = resolve_start_menu_app_name(info.pid, sc.image_path);
+                                    const std::string sm = trim_ws(resolve_start_menu_app_name(info.pid, sc.image_path));
                                     if (!sm.empty()) {
                                         cvi.display_name = sm;
                                     }
