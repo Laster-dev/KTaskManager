@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -108,6 +109,89 @@ public:
 private:
     std::array<T, Capacity> data_{};
     std::size_t head_ = 0;
+    std::size_t size_ = 0;
+};
+
+// Lazy-growing, chunked copy-on-write ring buffer for large performance histories.
+// Snapshots share immutable older chunks via shared_ptr, and push() only COWs the active tail chunk.
+template <typename T, std::size_t MaxCapacity, std::size_t ChunkSize = 64>
+class SharedRingBuffer {
+    static_assert(MaxCapacity > 0, "MaxCapacity must be > 0");
+    static_assert(ChunkSize > 0, "ChunkSize must be > 0");
+    using Chunk = std::array<T, ChunkSize>;
+
+public:
+    static constexpr std::size_t kCapacity = MaxCapacity;
+    static constexpr std::size_t kChunkSize = ChunkSize;
+
+    void clear() noexcept {
+        chunks_.clear();
+        head_offset_ = 0;
+        size_ = 0;
+    }
+
+    void push(const T& v) {
+        const std::size_t logical_end = head_offset_ + size_;
+        const std::size_t chunk_idx = logical_end / ChunkSize;
+        const std::size_t elem_idx = logical_end % ChunkSize;
+        if (chunk_idx >= chunks_.size()) {
+            chunks_.push_back(std::make_shared<Chunk>());
+        } else if (chunks_[chunk_idx].use_count() > 1) {
+            chunks_[chunk_idx] = std::make_shared<Chunk>(*chunks_[chunk_idx]);
+        }
+        (*chunks_[chunk_idx])[elem_idx] = v;
+        if (size_ < MaxCapacity) {
+            ++size_;
+        } else {
+            ++head_offset_;
+            if (head_offset_ == ChunkSize) {
+                chunks_.erase(chunks_.begin());
+                head_offset_ = 0;
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept { return size_; }
+    [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
+    [[nodiscard]] static constexpr std::size_t capacity() noexcept { return MaxCapacity; }
+
+    // Index 0 = oldest, size()-1 = newest
+    [[nodiscard]] const T& operator[](std::size_t idx) const noexcept {
+        const std::size_t pos = head_offset_ + idx;
+        return (*chunks_[pos / ChunkSize])[pos % ChunkSize];
+    }
+
+    [[nodiscard]] const T& latest() const noexcept {
+        if (size_ == 0) {
+            static const T kZero{};
+            return kZero;
+        }
+        return (*this)[size_ - 1];
+    }
+
+    [[nodiscard]] std::vector<T> to_vector() const {
+        std::vector<T> out;
+        out.reserve(size_);
+        for (std::size_t i = 0; i < size_; ++i) {
+            out.push_back((*this)[i]);
+        }
+        return out;
+    }
+
+    // 返回最新 n 个采样点（不足 n 个时返回全部），调用方按需左侧补零。
+    [[nodiscard]] std::vector<T> last_n(std::size_t n) const {
+        std::vector<T> out;
+        const std::size_t take = (n < size_) ? n : size_;
+        out.reserve(take);
+        for (std::size_t i = size_ - take; i < size_; ++i) {
+            out.push_back((*this)[i]);
+        }
+        return out;
+    }
+
+private:
+    std::vector<std::shared_ptr<Chunk>> chunks_;
+    std::size_t head_offset_ = 0;
     std::size_t size_ = 0;
 };
 

@@ -1105,7 +1105,14 @@ ktui::WidgetPtr build_process_monitor_page(UiAppState& state, uint32_t pid) {
                         .border_width(0.0f)
                         .background_color(ktui::Color::transparent())
                         .border_color(ktui::Color::transparent())
-                        .bind(state.chart_scroll_phase, [](ktui::RenderCanvas& c, float) { c.mark_needs_paint(); })
+                        .bind(state.chart_scroll_phase, [&state, last_bucket = std::make_shared<int>(-1)](ktui::RenderCanvas& c, float phase) {
+                            const float w = std::max(1.0f, c.size().x - 2.0f);
+                            const float denom = std::max(1.0f, static_cast<float>(monitor_history_window_points(state) - 2));
+                            const int bucket = static_cast<int>(std::lround(phase * (w / denom) * 2.0f));
+                            if (*last_bucket == bucket) return;
+                            *last_bucket = bucket;
+                            c.mark_needs_paint();
+                        })
                         .bind(state.rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })
                         .bind(mp->active_tab, [](ktui::RenderCanvas& c, int) { c.mark_needs_paint(); })
                         .bind(state.chart_inspect_rev, [](ktui::RenderCanvas& c, uint64_t) { c.mark_needs_paint(); })

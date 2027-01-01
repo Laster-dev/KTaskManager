@@ -213,7 +213,17 @@ void draw_win11_waveform(
             content_hash = blit_hash_step(content_hash, s.rgb);
             content_hash = blit_hash_f32(content_hash, s.stroke_w);
             content_hash = blit_hash_step(content_hash, (s.fill_area ? 1u : 0u) | (s.dashed ? 2u : 0u));
-            for (float v : s.vals) content_hash = blit_hash_f32(content_hash, v);
+            const size_t vn = s.vals.size();
+            if (vn <= 256) {
+                for (float v : s.vals) content_hash = blit_hash_f32(content_hash, v);
+            } else {
+                const size_t step = vn / 128;
+                for (size_t i = 0; i < vn; i += step) {
+                    content_hash = blit_hash_f32(content_hash, s.vals[i]);
+                }
+                content_hash = blit_hash_f32(content_hash, s.vals[vn - 2]);
+                content_hash = blit_hash_f32(content_hash, s.vals[vn - 1]);
+            }
         }
         blit_rect_px = ctx.chart_blit_rect_px(plot);
         content_hash = blit_hash_rect(content_hash, blit_rect_px);
@@ -265,15 +275,49 @@ void draw_win11_waveform(
 
         // 与原折线几何严格同源：n >= 3 时用 n - 2 作可视区间分母，左右各留 1 格缓冲
         const float denom = (n >= 3) ? static_cast<float>(n - 2) : 1.0f;
-        const float dx = plot.width() / denom;
+        const float dx_orig = plot.width() / denom;
+        const float total_span = static_cast<float>(n - 1) * dx_orig;
 
         // 采样点 i 位于 (x0 + i*dx, y_base + h[i]*y_scale)，h[i] = clamp(vals[i]/max_val, 0, 1)
-        const float x0 = plot.max_x - static_cast<float>(n - 1) * dx + shift;
+        const float x0 = plot.max_x - total_span + shift;
         const float y_base = plot.max_y - 0.5f;
         const float y_scale = -usable_h;
-        heights.resize(n);
-        for (size_t i = 0; i < n; ++i) {
-            heights[i] = std::clamp(s.vals[i] / max_val, 0.0f, 1.0f);
+
+        // 长跨度点数远超画布像素宽时，执行保峰值 Min-Max 降采样，防止每帧绘制数万顶点
+        const size_t max_draw_pts = std::max<size_t>(128, static_cast<size_t>(std::ceil(plot.width())) * 2);
+        float dx = dx_orig;
+        if (n > max_draw_pts && plot.width() >= 16.0f) {
+            const size_t buckets = max_draw_pts / 2;
+            heights.clear();
+            heights.reserve(buckets * 2);
+            for (size_t b = 0; b < buckets; ++b) {
+                const size_t i_start = (b * n) / buckets;
+                const size_t i_end = ((b + 1) * n) / buckets;
+                float min_v = s.vals[i_start];
+                float max_v = min_v;
+                size_t min_i = i_start;
+                size_t max_i = i_start;
+                for (size_t i = i_start + 1; i < i_end; ++i) {
+                    const float v = s.vals[i];
+                    if (v < min_v) { min_v = v; min_i = i; }
+                    if (v > max_v) { max_v = v; max_i = i; }
+                }
+                const float h_min = std::clamp(min_v / max_val, 0.0f, 1.0f);
+                const float h_max = std::clamp(max_v / max_val, 0.0f, 1.0f);
+                if (min_i <= max_i) {
+                    heights.push_back(h_min);
+                    heights.push_back(h_max);
+                } else {
+                    heights.push_back(h_max);
+                    heights.push_back(h_min);
+                }
+            }
+            dx = (heights.size() >= 2) ? (total_span / static_cast<float>(heights.size() - 1)) : dx_orig;
+        } else {
+            heights.resize(n);
+            for (size_t i = 0; i < n; ++i) {
+                heights[i] = std::clamp(s.vals[i] / max_val, 0.0f, 1.0f);
+            }
         }
 
         const ktui::Color line_c = color_hex(s.rgb, 0.95f);
@@ -417,13 +461,7 @@ void draw_chart_inspect_overlay(
 
     // 悬浮层文字与尺寸计算
     const int sec_ago = chart_seconds_at(inspect, inspect.norm_x);
-    char hdr_buf[96]{};
-    if (sec_ago <= 0) {
-        std::snprintf(hdr_buf, sizeof(hdr_buf), "%s", KTMT("Now"));
-    } else {
-        std::snprintf(hdr_buf, sizeof(hdr_buf), KTMT("%d s ago"), sec_ago);
-    }
-    std::string header(hdr_buf);
+    std::string header = format_duration_ago(sec_ago);
     if (inspect.data_paused) {
         header += std::string(" · ") + KTMT("Paused");
     }
@@ -497,12 +535,11 @@ void sync_inspect_timing(const UiAppState& state, ChartInspectState& inspect) {
     inspect.sample_interval_sec = (effective_speed == 0) ? 0.5f : ((effective_speed == 2) ? 2.0f : 1.0f);
 }
 
-int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago) {
-    // Values are right-aligned in a 60-point chart. Only the blank leading
+int chart_seconds_ago_from(const ktm::SampleTimes& times, float sample_interval_sec, int samples_ago) {
+    // Values are right-aligned in the current chart window. Only the blank leading
     // slots have no timestamps and need the nominal sampling interval.
-    const auto& times = inspect.sample_times_ms;
     const int measured = std::min(samples_ago, std::max(0, static_cast<int>(times.size()) - 1));
-    double seconds = (samples_ago - measured) * inspect.sample_interval_sec;
+    double seconds = (samples_ago - measured) * sample_interval_sec;
     if (measured > 0) {
         const auto then = times[times.size() - 1 - measured];
         if (times.latest() >= then) seconds += (times.latest() - then) / 1000.0;
@@ -510,15 +547,26 @@ int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago) {
     return static_cast<int>(std::lround(seconds));
 }
 
+int chart_seconds_at_params(const ktm::SampleTimes& times, float sample_interval_sec,
+                            int n, float frozen_phase, float norm_x) {
+    if (n < 2) n = 60;
+    const float phase = std::clamp(frozen_phase, 0.0f, 1.0f);
+    const float pos = (n - 1) - ((1.0f - std::clamp(norm_x, 0.0f, 1.0f)) * std::max(1, n - 2) + phase);
+    const int index = std::clamp(static_cast<int>(std::lround(pos)), 0, n - 1);
+    return chart_seconds_ago_from(times, sample_interval_sec, n - 1 - index);
+}
+
+int chart_seconds_ago(const ChartInspectState& inspect, int samples_ago) {
+    return chart_seconds_ago_from(inspect.sample_times_ms, inspect.sample_interval_sec, samples_ago);
+}
+
 int chart_seconds_at(const ChartInspectState& inspect, float norm_x) {
     // Match the waveform's horizontal transform, including the scrolling point
     // just beyond the right edge. Timestamps are relative to the latest sample.
     const int n = inspect.frozen_series.empty() || inspect.frozen_series.front().vals.empty()
         ? 60 : static_cast<int>(inspect.frozen_series.front().vals.size());
-    const float phase = std::clamp(inspect.frozen_phase, 0.0f, 1.0f);
-    const float pos = (n - 1) - ((1.0f - std::clamp(norm_x, 0.0f, 1.0f)) * std::max(1, n - 2) + phase);
-    const int index = std::clamp(static_cast<int>(std::lround(pos)), 0, n - 1);
-    return chart_seconds_ago(inspect, n - 1 - index);
+    return chart_seconds_at_params(inspect.sample_times_ms, inspect.sample_interval_sec,
+                                   n, inspect.frozen_phase, norm_x);
 }
 
 ktui::WidgetPtr make_time_axis_row(UiAppState& state, std::string chart_id,
@@ -530,21 +578,24 @@ ktui::WidgetPtr make_time_axis_row(UiAppState& state, std::string chart_id,
             const bool pinned = frozen.active && frozen.pinned &&
                 (monitor ? frozen.chart_id == chart_id + ":" + std::to_string(monitor->active_tab.get())
                          : frozen.chart_id == chart_id);
-            ChartInspectState live;
-            if (!pinned) {
-                sync_inspect_timing(state, live);
-                live.frozen_phase = state.chart_scroll_phase.get();
-                if (monitor) live.sample_times_ms = monitor->sample_times_ms;
-                const size_t window_points = monitor ? monitor_history_window_points(state)
-                                                     : history_window_points(state);
-                live.frozen_series.resize(1);
-                live.frozen_series[0].vals.assign(window_points, 0.0f);
+            int seconds = 0;
+            if (pinned) {
+                seconds = chart_seconds_at(frozen, left ? 0.0f : 1.0f);
+            } else {
+                const int speed_idx = state.update_speed_idx.get();
+                const int effective_speed = (speed_idx == 3) ? state.prev_non_paused_speed_idx : speed_idx;
+                const float interval_sec = (effective_speed == 0) ? 0.5f : ((effective_speed == 2) ? 2.0f : 1.0f);
+                static const ktm::SampleTimes kEmptyTimes;
+                const ktm::SampleTimes& times = monitor
+                    ? monitor->sample_times_ms
+                    : (state.snapshot ? state.snapshot->sample_times_ms : kEmptyTimes);
+                const int window_points = static_cast<int>(
+                    monitor ? monitor_history_window_points(state) : history_window_points(state));
+                seconds = chart_seconds_at_params(times, interval_sec, window_points,
+                                                  state.chart_scroll_phase.get(), left ? 0.0f : 1.0f);
             }
-            const int seconds = chart_seconds_at(pinned ? frozen : live, left ? 0.0f : 1.0f);
             if (!left) return std::to_string(seconds);
-            char buf[80]{};
-            std::snprintf(buf, sizeof(buf), KTMT("%d seconds"), seconds);
-            return std::string(buf);
+            return format_duration_short(seconds);
         };
         auto refresh = [label](ktui::RenderText& t, uint64_t) { t.set_text(label()); };
         return ktui::Text(label()).font_size(11.0f).color(muted).tabular_nums(true)
@@ -579,7 +630,23 @@ ktui::MenuFlyoutItem make_update_speed_submenu(UiAppState& state) {
 }
 
 std::vector<float> pad_history(const ktm::PerfHistory& rb, size_t window) {
-    return history_window(rb.last_n(window), window);
+    if (window == 0) return {};
+    std::vector<float> out(window, 0.0f);
+    const size_t sz = rb.size();
+    const size_t take = (window < sz) ? window : sz;
+    const size_t src_off = sz - take;
+    const size_t dst_off = window - take;
+    for (size_t i = 0; i < take; ++i) {
+        float v = rb[src_off + i];
+        if (!std::isfinite(v) || v < 0.0f) v = 0.0f;
+        else if (v > 1e9f) v = 1e9f;
+        out[dst_off + i] = v;
+    }
+    return out;
+}
+
+inline size_t sidebar_history_window_points(const UiAppState& state) {
+    return std::min<size_t>(history_window_points(state), 60);
 }
 
 std::string single_chart_top_left(const UiAppState& state) {
@@ -1563,7 +1630,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             ktui::Box {
                 ktui::HStack {
                     ktui::Canvas([&state, accent_rgb, hist_fn, is_net_card, is_bt_card](ktui::PaintContext& ctx, ktui::Vec2 sz) {
-                        std::vector<float> vals(history_window_points(state), 0.0f);
+                        std::vector<float> vals(sidebar_history_window_points(state), 0.0f);
                         float max_v = is_bt_card ? 4.0f : (is_net_card ? 10.0f : 100.0f);
                         if (state.snapshot) {
                             vals = hist_fn(state.snapshot->performance);
@@ -1723,7 +1790,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
         };
         push_card(
             "cpu", "CPU", perf_metric_color(kPerfColorCpu),
-            [&state](const ktm::PerformanceSnapshot& p) { return pad_history(p.cpu.total_history, history_window_points(state)); },
+            [&state](const ktm::PerformanceSnapshot& p) { return pad_history(p.cpu.total_history, sidebar_history_window_points(state)); },
             [](const ktm::PerformanceSnapshot& p) {
                 char b[64]{};
                 if (p.cpu.power_watts >= 0.0) {
@@ -1738,7 +1805,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
 
         push_card(
             "mem", KTMT("Memory"), perf_metric_color(kPerfColorMem),
-            [&state](const ktm::PerformanceSnapshot& p) { return pad_history(p.memory.history, history_window_points(state)); },
+            [&state](const ktm::PerformanceSnapshot& p) { return pad_history(p.memory.history, sidebar_history_window_points(state)); },
             [](const ktm::PerformanceSnapshot& p) {
                 char b[64]{};
                 std::snprintf(b, sizeof(b), "%s/%s (%.0f%%)",
@@ -1755,7 +1822,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 push_card(
                     "disk:" + std::to_string(i), format_disk_title(perf.disks[i]), perf_metric_color(kPerfColorDisk),
                     [i, &state](const ktm::PerformanceSnapshot& p) {
-                        return (i < p.disks.size()) ? pad_history(p.disks[i].active_history, history_window_points(state)) : std::vector<float>(history_window_points(state), 0.0f);
+                        const size_t n = sidebar_history_window_points(state);
+                        return (i < p.disks.size()) ? pad_history(p.disks[i].active_history, n) : std::vector<float>(n, 0.0f);
                     },
                     [i](const ktm::PerformanceSnapshot& p) -> std::string {
                         if (i >= p.disks.size()) return "";
@@ -1777,7 +1845,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 push_card(
                     "net:" + std::to_string(i), perf.networks[i].name, perf_metric_color(kPerfColorNet),
                     [i, &state](const ktm::PerformanceSnapshot& p) {
-                        return (i < p.networks.size()) ? pad_history(p.networks[i].recv_kbps_history, history_window_points(state)) : std::vector<float>(history_window_points(state), 0.0f);
+                        const size_t n = sidebar_history_window_points(state);
+                        return (i < p.networks.size()) ? pad_history(p.networks[i].recv_kbps_history, n) : std::vector<float>(n, 0.0f);
                     },
                     [i](const ktm::PerformanceSnapshot& p) -> std::string {
                         if (i >= p.networks.size()) return "";
@@ -1794,7 +1863,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                     push_card(
                         "net:" + std::to_string(i), perf.networks[i].name, perf_metric_color(kPerfColorNet),
                         [i, &state](const ktm::PerformanceSnapshot& p) {
-                            return (i < p.networks.size()) ? pad_history(p.networks[i].recv_kbps_history, history_window_points(state)) : std::vector<float>(history_window_points(state), 0.0f);
+                            const size_t n = sidebar_history_window_points(state);
+                            return (i < p.networks.size()) ? pad_history(p.networks[i].recv_kbps_history, n) : std::vector<float>(n, 0.0f);
                         },
                         [i](const ktm::PerformanceSnapshot& p) -> std::string {
                             return (i < p.networks.size()) ? p.networks[i].description : "";
@@ -1806,7 +1876,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 push_card(
                     "gpu:" + std::to_string(i), "GPU " + std::to_string(perf.gpus[i].index), perf_metric_color(kPerfColorGpu),
                     [i, &state](const ktm::PerformanceSnapshot& p) {
-                        return (i < p.gpus.size()) ? pad_history(p.gpus[i].overall_history, history_window_points(state)) : std::vector<float>(history_window_points(state), 0.0f);
+                        const size_t n = sidebar_history_window_points(state);
+                        return (i < p.gpus.size()) ? pad_history(p.gpus[i].overall_history, n) : std::vector<float>(n, 0.0f);
                     },
                     [i](const ktm::PerformanceSnapshot& p) -> std::string {
                         return (i < p.gpus.size()) ? p.gpus[i].name : "";
@@ -1835,7 +1906,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 push_card(
                     "npu:" + std::to_string(i), "NPU " + std::to_string(perf.npus[i].index), perf_metric_color(kPerfColorNpu),
                     [i, &state](const ktm::PerformanceSnapshot& p) {
-                        return (i < p.npus.size()) ? pad_history(p.npus[i].overall_history, history_window_points(state)) : std::vector<float>(history_window_points(state), 0.0f);
+                        const size_t n = sidebar_history_window_points(state);
+                        return (i < p.npus.size()) ? pad_history(p.npus[i].overall_history, n) : std::vector<float>(n, 0.0f);
                     },
                     [i](const ktm::PerformanceSnapshot& p) -> std::string {
                         return (i < p.npus.size()) ? p.npus[i].name : "";
@@ -1850,7 +1922,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             if (perf.battery.present) {
                 push_card(
                     "battery", KTMT("Battery"), perf_metric_color(kPerfColorBattery),
-                    [&state](const ktm::PerformanceSnapshot& p) { return pad_history(p.battery.charge_history, history_window_points(state)); },
+                    [&state](const ktm::PerformanceSnapshot& p) { return pad_history(p.battery.charge_history, sidebar_history_window_points(state)); },
                     [](const ktm::PerformanceSnapshot& p) {
                         std::string s = std::to_string(p.battery.charge_percent) + "% ";
                         s += p.battery.is_charging ? KTMT("Charging") : (p.battery.ac_online ? KTMT("Full") : KTMT("Discharging"));
@@ -1861,7 +1933,7 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
             if (perf.bluetooth.present) {
                 push_card(
                     "bluetooth", KTMT("Bluetooth"), perf_metric_color(kPerfColorBluetooth),
-                    [&state](const ktm::PerformanceSnapshot& p) { return pad_history(p.bluetooth.connected_history, history_window_points(state)); },
+                    [&state](const ktm::PerformanceSnapshot& p) { return pad_history(p.bluetooth.connected_history, sidebar_history_window_points(state)); },
                     [](const ktm::PerformanceSnapshot& p) {
                         return p.bluetooth.radio_name.empty() ? p.bluetooth.manufacturer : p.bluetooth.radio_name;
                     },
@@ -2244,7 +2316,12 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
     auto layer_cpu_cores = ktui::Visibility {
         ktui::VStack {
             ktui::HStack {
-                ktui::Text(std::string(KTMT("Utilization")) + " · " + time_span_label(state.chart_time_span_sec.get())).font_size(11.5f).color(muted_lbl),
+                ktui::Text(std::string(KTMT("Utilization")) + " · " + time_span_label(state.chart_time_span_sec.get()))
+                    .font_size(11.5f)
+                    .color(muted_lbl)
+                    .bind(state.chart_time_span_sec, [](ktui::RenderText& t, int sec) {
+                        t.set_text(std::string(KTMT("Utilization")) + " · " + time_span_label(sec));
+                    }),
                 ktui::Spacer(),
                 ktui::Text("100%").font_size(11.5f).color(muted_lbl).tabular_nums(true)
             }.align_items(ktui::AlignItems::Center),
@@ -2260,7 +2337,8 @@ ktui::WidgetPtr build_performance_page(UiAppState& state) {
                 .bind(state.chart_scroll_phase, [&state, last_bucket = std::make_shared<int>(-1)](ktui::RenderCanvas& c, float phase) {
                     if (state.perf_selected.get() == "cpu" && state.cpu_show_logical_cores.get()) {
                         const float cell_w = std::max(1.0f, c.size().x * 0.25f);
-                        const int bucket = static_cast<int>(std::lround(phase * (cell_w / 58.0f) * 4.0f));
+                        const float denom = std::max(1.0f, static_cast<float>(history_window_points(state) - 2));
+                        const int bucket = static_cast<int>(std::lround(phase * (cell_w / denom) * 4.0f));
                         if (*last_bucket == bucket) return;
                         *last_bucket = bucket;
                         c.mark_needs_paint();

@@ -231,6 +231,31 @@ void test_chart_timing() {
     KTM_EXPECT_EQ(chart_seconds_at(frozen, 0.0f), 89);
     KTM_EXPECT_EQ(chart_seconds_at(frozen, 1.0f), 1);
 }
+
+void test_time_span_and_duration_format() {
+    auto st = std::make_shared<UiAppState>();
+    KTM_EXPECT_EQ(st->chart_time_span_sec.get(), 60);
+    KTM_EXPECT_EQ(st->monitor_time_span_sec.get(), 60);
+
+    st->update_speed_idx.set(1); // Normal = 1s
+    KTM_EXPECT_EQ(history_window_points(*st), 60u);
+    st->chart_time_span_sec.set(900);
+    st->update_speed_idx.set(0); // High = 0.5s
+    KTM_EXPECT_EQ(history_window_points(*st), 1800u);
+    st->monitor_time_span_sec.set(1800);
+    KTM_EXPECT_EQ(monitor_history_window_points(*st), 3600u);
+
+    // Verify duration formatting in English
+    ktm::i18n::set_language(ktm::i18n::Language::English);
+    KTM_EXPECT_EQ(format_duration_short(45), std::string("45 seconds"));
+    KTM_EXPECT_EQ(format_duration_short(60), std::string("1 minute"));
+    KTM_EXPECT_EQ(format_duration_short(900), std::string("15 minutes"));
+    KTM_EXPECT_EQ(format_duration_short(125), std::string("2 m 5 s"));
+    KTM_EXPECT_EQ(format_duration_ago(0), std::string("Now"));
+    KTM_EXPECT_EQ(format_duration_ago(30), std::string("30 s ago"));
+    KTM_EXPECT_EQ(format_duration_ago(300), std::string("5 min ago"));
+    KTM_EXPECT_EQ(format_duration_ago(125), std::string("2 m 5 s ago"));
+}
 } // namespace
 
 int main() {
@@ -240,5 +265,6 @@ int main() {
     ktm::test::run_test("MonitorMenuIdentity", test_monitor_menu_identity);
     ktm::test::run_test("MenuIconSymmetry", test_menu_icon_symmetry);
     ktm::test::run_test("ChartTiming", test_chart_timing);
+    ktm::test::run_test("TimeSpanAndDurationFormat", test_time_span_and_duration_format);
     return ktm::test::summarize_tests();
 }

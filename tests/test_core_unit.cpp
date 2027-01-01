@@ -90,6 +90,40 @@ static void test_ring_buffer() {
 
     rb.clear();
     KTM_EXPECT_TRUE(rb.empty());
+
+    // SharedRingBuffer: lazy growth, COW snapshot isolation, chunk eviction, last_n
+    SharedRingBuffer<float, 5, 2> srb;
+    KTM_EXPECT_TRUE(srb.empty());
+    KTM_EXPECT_EQ(srb.size(), 0u);
+    KTM_EXPECT_NEAR(srb.latest(), 0.0f, 1e-5);
+
+    for (int i = 1; i <= 5; ++i) srb.push(static_cast<float>(i * 10));
+    KTM_EXPECT_EQ(srb.size(), 5u);
+    KTM_EXPECT_NEAR(srb[0], 10.0f, 1e-5);
+    KTM_EXPECT_NEAR(srb.latest(), 50.0f, 1e-5);
+
+    // Snapshot copy shares chunks; subsequent pushes must NOT mutate snapshot
+    const auto snap = srb;
+    srb.push(60.0f);
+    srb.push(70.0f); // Triggers head chunk eviction (head_offset reaches ChunkSize=2)
+    srb.push(80.0f);
+    KTM_EXPECT_EQ(srb.size(), 5u);
+    auto svec = srb.to_vector();
+    KTM_EXPECT_EQ(svec.size(), 5u);
+    KTM_EXPECT_NEAR(svec[0], 40.0f, 1e-5);
+    KTM_EXPECT_NEAR(svec[4], 80.0f, 1e-5);
+    auto last3 = srb.last_n(3);
+    KTM_EXPECT_EQ(last3.size(), 3u);
+    KTM_EXPECT_NEAR(last3[0], 60.0f, 1e-5);
+    KTM_EXPECT_NEAR(last3[2], 80.0f, 1e-5);
+
+    // Verify COW snapshot remained intact
+    KTM_EXPECT_EQ(snap.size(), 5u);
+    KTM_EXPECT_NEAR(snap[0], 10.0f, 1e-5);
+    KTM_EXPECT_NEAR(snap[4], 50.0f, 1e-5);
+
+    srb.clear();
+    KTM_EXPECT_TRUE(srb.empty());
 }
 
 static void test_cpu_percent_formula() {

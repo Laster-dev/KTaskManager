@@ -1163,18 +1163,17 @@ size_t monitor_history_window_points(const UiAppState& state) {
 
 std::vector<float> history_window(const std::vector<float>& src, size_t n) {
     if (n == 0) return {};
+    std::vector<float> out(n, 0.0f);
     const size_t take = (n < src.size()) ? n : src.size();
-    std::vector<float> vals(src.end() - static_cast<ptrdiff_t>(take), src.end());
-    for (float& v : vals) {
+    const size_t src_off = src.size() - take;
+    const size_t dst_off = n - take;
+    for (size_t i = 0; i < take; ++i) {
+        float v = src[src_off + i];
         if (!std::isfinite(v) || v < 0.0f) v = 0.0f;
         else if (v > 1e9f) v = 1e9f;
+        out[dst_off + i] = v;
     }
-    if (vals.size() < n) {
-        std::vector<float> padded(n - vals.size(), 0.0f);
-        padded.insert(padded.end(), vals.begin(), vals.end());
-        return padded;
-    }
-    return vals;
+    return out;
 }
 
 std::string time_span_label(int seconds) {
@@ -1183,7 +1182,42 @@ std::string time_span_label(int seconds) {
             return KTMT(kTimeSpanOptions[i].label);
         }
     }
-    return std::to_string(seconds) + " s";
+    return format_duration_short(seconds);
+}
+
+std::string format_duration_short(int seconds) {
+    if (seconds < 0) seconds = 0;
+    char buf[80]{};
+    if (seconds < 60) {
+        std::snprintf(buf, sizeof(buf), KTMT("%d seconds"), seconds);
+        return std::string(buf);
+    }
+    const int mins = seconds / 60;
+    const int rem = seconds % 60;
+    if (rem == 0) {
+        if (mins == 1) return KTMT("1 minute");
+        std::snprintf(buf, sizeof(buf), KTMT("%d minutes"), mins);
+        return std::string(buf);
+    }
+    std::snprintf(buf, sizeof(buf), KTMT("%d m %d s"), mins, rem);
+    return std::string(buf);
+}
+
+std::string format_duration_ago(int seconds) {
+    if (seconds <= 0) return KTMT("Now");
+    char buf[80]{};
+    if (seconds < 60) {
+        std::snprintf(buf, sizeof(buf), KTMT("%d s ago"), seconds);
+        return std::string(buf);
+    }
+    const int mins = seconds / 60;
+    const int rem = seconds % 60;
+    if (rem == 0) {
+        std::snprintf(buf, sizeof(buf), KTMT("%d min ago"), mins);
+        return std::string(buf);
+    }
+    std::snprintf(buf, sizeof(buf), KTMT("%d m %d s ago"), mins, rem);
+    return std::string(buf);
 }
 
 ktui::MenuFlyoutItem make_time_span_submenu(UiAppState& state, ktui::State<int>& target, int max_seconds) {
@@ -1516,7 +1550,7 @@ void load_ui_config(UiAppState& state) {
                     return value;
                 }
             }
-            return 30;
+            return 60;
         };
         state.chart_time_span_sec.set(valid_span(cfg.perf_time_span_sec, 900));
         state.monitor_time_span_sec.set(valid_span(cfg.monitor_time_span_sec, 1800));
