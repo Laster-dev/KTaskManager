@@ -13,6 +13,7 @@
       "hero.title2": "Fluent 2 任务管理器",
       "hero.desc": "零外部运行时依赖、约 2.8 MB 单文件便携版。100% 对齐 Windows 原生系统指标，融合 Mica / Acrylic 视觉层次与 144Hz 丝滑渲染，内置单进程 ETW 监控、数字签名深度校验、文件锁检查器、WSL 进程监控与 AI MCP Server。",
       "hero.download": "直接下载 Windows x64",
+      "hero.download.arm64": "直接下载 Windows ARM64",
       "hero.trywasm": "在网页内直接体验 (WASM)",
       "hero.releases": "全部版本",
       "route.probing": "正在自动检测最快下载线路...",
@@ -94,8 +95,9 @@
       "btn.copied": "已复制",
       "dl.tag": "立即获取",
       "dl.title": "下载 KTaskManager",
-      "dl.req": "系统要求：Windows 10 1607 (Build 14393) / Windows Server 2016 及以上 (x64)，推荐 Windows 11 22H2+。",
+      "dl.req": "系统要求：Windows 10 1607 (Build 14393) / Windows Server 2016 及以上 (x64 / ARM64)，推荐 Windows 11 22H2+。",
       "dl.btn": "下载 KTaskManager-windows-x64.exe",
+      "dl.btn.arm64": "下载 KTaskManager-windows-arm64.exe",
       "dl.notes": "查看最新版本更新日志",
       "pol.tag": "透明与信任",
       "pol.signing.title": "代码签名声明 (Code Signing Policy)",
@@ -112,6 +114,7 @@
       "hero.title2": "Fluent 2 Task Manager",
       "hero.desc": "Zero runtime dependencies in a ~2.8 MB portable executable. 100% metric parity with Windows Task Manager, paired with Mica / Acrylic visuals, 144Hz rendering, per-process ETW monitoring, deep signature verification, File Lock Inspector, WSL monitoring, and a built-in AI MCP Server.",
       "hero.download": "Direct Download Windows x64",
+      "hero.download.arm64": "Direct Download Windows ARM64",
       "hero.trywasm": "Try Live (WASM)",
       "hero.releases": "All Releases",
       "route.probing": "Auto-detecting fastest download route...",
@@ -195,8 +198,9 @@
       "btn.copied": "Copied",
       "dl.tag": "Get Started",
       "dl.title": "Download KTaskManager",
-      "dl.req": "Requirements: Windows 10 1607 (Build 14393) / Windows Server 2016 or later (x64). Windows 11 22H2+ recommended.",
+      "dl.req": "Requirements: Windows 10 1607 (Build 14393) / Windows Server 2016 or later (x64 / ARM64). Windows 11 22H2+ recommended.",
       "dl.btn": "Download KTaskManager-windows-x64.exe",
+      "dl.btn.arm64": "Download KTaskManager-windows-arm64.exe",
       "dl.notes": "View latest release notes",
       "pol.tag": "Trust & Transparency",
       "pol.signing.title": "Code Signing Policy",
@@ -384,7 +388,22 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
     ghfast:  { id: "ghfast",  labelZh: "ghfast.top 加速",    labelEn: "ghfast.top Mirror",   prefix: "https://ghfast.top/",     probe: "https://ghfast.top/" }
   };
 
-  let rawExeUrl = `https://github.com/${REPO}/releases/latest/download/KTaskManager-windows-x64.exe`;
+  let latestTag = "v0.7.3";
+  let selectedArch = "x64"; // x64 | arm64 (default x64)
+  const archAssets = {
+    x64: {
+      name: "KTaskManager-windows-x64.exe",
+      url: `https://github.com/${REPO}/releases/latest/download/KTaskManager-windows-x64.exe`,
+      sizeMB: null,
+      sha256: null
+    },
+    arm64: {
+      name: "KTaskManager-windows-arm64.exe",
+      url: `https://github.com/${REPO}/releases/latest/download/KTaskManager-windows-arm64.exe`,
+      sizeMB: null,
+      sha256: null
+    }
+  };
   let rawShaUrl = `https://github.com/${REPO}/releases/latest/download/SHA256SUMS.txt`;
   let selectedRouteMode = "auto"; // auto | direct | ghproxy | ghfast
   let bestAutoRoute = "direct";
@@ -401,15 +420,44 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
 
   function updateDownloadLinksAndStatus() {
     const rid = effectiveRouteId();
-    const exeHref = buildDownloadUrl(rawExeUrl, rid);
+    const asset = archAssets[selectedArch] || archAssets.x64;
+    const exeHref = buildDownloadUrl(asset.url, rid);
     const shaHref = buildDownloadUrl(rawShaUrl, rid);
 
     const heroBtn = document.getElementById("hero-download-btn");
     const dlBtn = document.getElementById("dl-exe-btn");
     const shaLink = document.getElementById("dl-sha-link");
-    if (heroBtn) heroBtn.href = exeHref;
-    if (dlBtn) dlBtn.href = exeHref;
+    if (heroBtn) {
+      heroBtn.href = exeHref;
+      heroBtn.setAttribute("download", asset.name);
+      const heroLabel = heroBtn.querySelector("[data-i18n]");
+      if (heroLabel) {
+        const key = selectedArch === "arm64" ? "hero.download.arm64" : "hero.download";
+        heroLabel.textContent = I18N[currentLang][key] || heroLabel.textContent;
+      }
+    }
+    if (dlBtn) {
+      dlBtn.href = exeHref;
+      dlBtn.setAttribute("download", asset.name);
+    }
+    const dlLabel = document.getElementById("dl-exe-label");
+    if (dlLabel) {
+      const key = selectedArch === "arm64" ? "dl.btn.arm64" : "dl.btn";
+      dlLabel.textContent = I18N[currentLang][key] || `Download ${asset.name}`;
+    }
+    const heroSize = document.getElementById("hero-size");
+    if (heroSize) {
+      heroSize.textContent = asset.sizeMB ? `${latestTag} · ${asset.sizeMB} MB` : `${latestTag} · ~2.8 MB`;
+    }
+    const shaEl = document.getElementById("sha-value");
+    if (shaEl && asset.sha256) {
+      shaEl.textContent = asset.sha256;
+    }
     if (shaLink) shaLink.href = shaHref;
+
+    document.querySelectorAll("[data-arch]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-arch") === selectedArch);
+    });
 
     const dot = document.getElementById("route-dot");
     const txt = document.getElementById("route-status-text");
@@ -477,6 +525,16 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
     updateDownloadLinksAndStatus();
   }
 
+  document.querySelectorAll("[data-arch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const arch = btn.getAttribute("data-arch");
+      if (arch === "x64" || arch === "arm64") {
+        selectedArch = arch;
+        updateDownloadLinksAndStatus();
+      }
+    });
+  });
+
   document.querySelectorAll("[data-route]").forEach((btn) => {
     btn.addEventListener("click", () => {
       selectedRouteMode = btn.getAttribute("data-route") || "auto";
@@ -512,21 +570,32 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
 
       if (relRes.ok) {
         const rel = await relRes.json();
-        const tag = rel.tag_name || "v0.7.3";
+        latestTag = rel.tag_name || "v0.7.3";
         const navVer = document.getElementById("nav-version");
-        if (navVer) navVer.textContent = tag;
+        if (navVer) navVer.textContent = latestTag;
 
-        const exeAsset = (rel.assets || []).find((a) => a.name.endsWith(".exe"));
-        const shaAsset = (rel.assets || []).find((a) => a.name === "SHA256SUMS.txt");
+        const assets = rel.assets || [];
+        const x64Asset =
+          assets.find((a) => a.name.toLowerCase().includes("x64") && a.name.endsWith(".exe")) ||
+          assets.find((a) => a.name.endsWith(".exe") && !a.name.toLowerCase().includes("arm64"));
+        const arm64Asset =
+          assets.find((a) => a.name.toLowerCase().includes("arm64") && a.name.endsWith(".exe"));
+        const shaAsset = assets.find((a) => a.name === "SHA256SUMS.txt");
 
-        if (exeAsset) {
-          const sizeMB = (exeAsset.size / (1024 * 1024)).toFixed(2);
-          const heroSize = document.getElementById("hero-size");
-          if (heroSize) heroSize.textContent = `${tag} · ${sizeMB} MB`;
-          rawExeUrl = exeAsset.browser_download_url;
-          if (exeAsset.digest && exeAsset.digest.startsWith("sha256:")) {
-            const shaEl = document.getElementById("sha-value");
-            if (shaEl) shaEl.textContent = exeAsset.digest.slice(7);
+        if (x64Asset) {
+          archAssets.x64.name = x64Asset.name;
+          archAssets.x64.url = x64Asset.browser_download_url;
+          archAssets.x64.sizeMB = (x64Asset.size / (1024 * 1024)).toFixed(2);
+          if (x64Asset.digest && x64Asset.digest.startsWith("sha256:")) {
+            archAssets.x64.sha256 = x64Asset.digest.slice(7);
+          }
+        }
+        if (arm64Asset) {
+          archAssets.arm64.name = arm64Asset.name;
+          archAssets.arm64.url = arm64Asset.browser_download_url;
+          archAssets.arm64.sizeMB = (arm64Asset.size / (1024 * 1024)).toFixed(2);
+          if (arm64Asset.digest && arm64Asset.digest.startsWith("sha256:")) {
+            archAssets.arm64.sha256 = arm64Asset.digest.slice(7);
           }
         }
         if (shaAsset) {

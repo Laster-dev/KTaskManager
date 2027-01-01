@@ -88,8 +88,12 @@
           </button>
         </div>
 
-        <!-- Auto-Accelerated Download Route Selector -->
+        <!-- Auto-Accelerated Download Route & Architecture Selector -->
         <div class="route-bar" id="hero-route-bar">
+          <div class="route-pills" role="group" aria-label="CPU Architecture">
+            <button type="button" class="route-pill active" data-arch="x64">x64</button>
+            <button type="button" class="route-pill" data-arch="arm64">ARM64</button>
+          </div>
           <span class="route-status" id="route-status">
             <span class="route-dot probing" id="route-dot"></span>
             <span id="route-status-text" data-i18n="route.probing">正在自动检测最快下载线路...</span>
@@ -400,11 +404,15 @@
             <div class="card-tag" data-i18n="dl.tag">立即获取</div>
             <h2 data-i18n="dl.title">下载 KTaskManager</h2>
             <p class="dl-meta">
-              <span data-i18n="dl.req">系统要求：Windows 10 1607 (Build 14393) / Windows Server 2016 及以上 (x64)，推荐 Windows 11 22H2+。</span>
+              <span data-i18n="dl.req">系统要求：Windows 10 1607 (Build 14393) / Windows Server 2016 及以上 (x64 / ARM64)，推荐 Windows 11 22H2+。</span>
             </p>
             <div class="dl-actions">
+              <div class="segmented" role="group" aria-label="CPU Architecture">
+                <button type="button" class="seg-btn active" data-arch="x64">Windows x64</button>
+                <button type="button" class="seg-btn" data-arch="arm64">Windows ARM64</button>
+              </div>
               <a id="dl-exe-btn" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/KTaskManager-windows-x64.exe" download="KTaskManager-windows-x64.exe" class="btn btn-primary">
-                <span data-i18n="dl.btn">直接下载 KTaskManager-windows-x64.exe</span>
+                <span id="dl-exe-label" data-i18n="dl.btn">直接下载 KTaskManager-windows-x64.exe</span>
               </a>
               <a id="dl-sha-link" href="https://github.com/Laster-dev/KTaskManager/releases/latest/download/SHA256SUMS.txt" download="SHA256SUMS.txt" class="btn btn-glass">
                 SHA256SUMS.txt
