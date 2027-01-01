@@ -167,6 +167,14 @@ cmake --build --preset win-clang-arm64-release
 
 </details>
 
+## Feedback & Community
+
+Found a bug or have a feature request? Feel free to submit an issue on [GitHub Issues](https://github.com/Laster-dev/KTaskManager/issues) or join our QQ group:
+
+- **QQ Group**: `413776582` (KTaskManager)
+
+<img src="docs/assets/qq-group.png" alt="KTaskManager QQ Group QR Code" width="240" />
+
 ## Code Signing Policy
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

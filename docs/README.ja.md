@@ -93,6 +93,14 @@
 - **最小環境**：Windows 10 1607 (Build 14393) または Windows Server 2016 以降（64-bit x64 のみ）。
 - **推奨環境**：Windows 11 (22H2 以降)。
 
+## フィードバック・コミュニティ
+
+不具合の報告や機能のご要望は、[GitHub Issues](https://github.com/Laster-dev/KTaskManager/issues) または以下の QQ グループまでお寄せください：
+
+- **QQ グループ**：`413776582`（KTaskManager）
+
+<img src="assets/qq-group.png" alt="KTaskManager QQ Group QR Code" width="240" />
+
 ## Code Signing Policy
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

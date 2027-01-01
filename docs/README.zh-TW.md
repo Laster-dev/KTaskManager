@@ -93,6 +93,14 @@
 - **最低系統需求**：Windows 10 1607 (Build 14393) 或 Windows Server 2016 以上（僅 64 位元 x64）。
 - **建議系統**：Windows 11 (22H2+)。
 
+## 問題回饋與交流
+
+如果你在使用中遇到問題或有功能建議，歡迎前往 [GitHub Issues](https://github.com/Laster-dev/KTaskManager/issues) 提交回饋，或加入 QQ 群交流：
+
+- **QQ 群**：`413776582`（KTaskManager）
+
+<img src="assets/qq-group.png" alt="KTaskManager QQ 群組二維碼" width="240" />
+
 ## Code Signing Policy
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

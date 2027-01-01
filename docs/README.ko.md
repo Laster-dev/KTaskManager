@@ -93,6 +93,14 @@
 - **최소 사양**: Windows 10 1607 (Build 14393) 또는 Windows Server 2016 이상(64-bit x64 전용).
 - **권장 사양**: Windows 11 (22H2 이상).
 
+## 피드백 및 커뮤니티
+
+버그 제보나 기능 제안이 있다면 [GitHub Issues](https://github.com/Laster-dev/KTaskManager/issues)에 등록하거나 아래 QQ 그룹에 참여해 주세요:
+
+- **QQ 그룹**: `413776582` (KTaskManager)
+
+<img src="assets/qq-group.png" alt="KTaskManager QQ Group QR Code" width="240" />
+
 ## Code Signing Policy
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

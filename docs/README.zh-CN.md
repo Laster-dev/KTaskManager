@@ -158,6 +158,14 @@ ctest --preset win-msvc-release --output-on-failure
 
 </details>
 
+## 问题反馈与交流
+
+如果你在使用中遇到问题或有功能建议，欢迎前往 [GitHub Issues](https://github.com/Laster-dev/KTaskManager/issues) 提交反馈，或加入 QQ 群交流：
+
+- **QQ 群**：`413776582`（KTaskManager）
+
+<img src="assets/qq-group.png" alt="KTaskManager QQ 群二维码" width="240" />
+
 ## Code Signing Policy
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
