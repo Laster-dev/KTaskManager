@@ -388,7 +388,7 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
     ghfast:  { id: "ghfast",  labelZh: "ghfast.top 加速",    labelEn: "ghfast.top Mirror",   prefix: "https://ghfast.top/",     probe: "https://ghfast.top/" }
   };
 
-  let latestTag = "v0.7.3";
+  let latestTag = "v0.7.4";
   let selectedArch = "x64"; // x64 | arm64 (default x64)
   const archAssets = {
     x64: {
@@ -570,7 +570,7 @@ KTaskManager-windows-x64.exe --check-lock "C:\\path\\to\\locked.file"`
 
       if (relRes.ok) {
         const rel = await relRes.json();
-        latestTag = rel.tag_name || "v0.7.3";
+        latestTag = rel.tag_name || "v0.7.4";
         const navVer = document.getElementById("nav-version");
         if (navVer) navVer.textContent = latestTag;
 
